@@ -8,7 +8,7 @@ the time zone are arguments.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 import re
 from typing import TYPE_CHECKING, Final
 
@@ -250,9 +250,10 @@ def _status(event: CalendarEventData, now: datetime) -> EventStatus:
         EventStatus: ``FUTURE`` before the start, ``ONGOING`` until the (exclusive) end, then ``PAST``.
 
     """
-    if now < event.start:
+    now = now.astimezone(UTC)
+    if now < event.start.astimezone(UTC):
         return EventStatus.FUTURE
-    if now < event.end:
+    if now < event.end.astimezone(UTC):
         return EventStatus.ONGOING
     return EventStatus.PAST
 
@@ -279,7 +280,10 @@ def build_context(  # noqa: PLR0913, PLR0917
         dict[str, str]: The value of each marker, as text.
 
     """
-    start_day = event.start.astimezone(tz).date()
+    # Differences are taken in UTC: between datetimes sharing a time zone they would be wall-clock (autumn fold).
+    now = now.astimezone(UTC)
+    start = event.start.astimezone(UTC)
+    start_day = start.astimezone(tz).date()
     today = now.astimezone(tz).date()
     one_minute = timedelta(minutes=1)
 
@@ -288,7 +292,7 @@ def build_context(  # noqa: PLR0913, PLR0917
         last_day: date = event.end.astimezone(tz).date() - timedelta(days=1)
         event_end = format_when(datetime.combine(last_day, time(0), tzinfo=tz), all_day=True, tz=tz, lang=lang)
     else:
-        event_date = humanize_minutes(round(abs(event.start - now) / one_minute), lang)
+        event_date = humanize_minutes(round(abs(start - now) / one_minute), lang)
         event_end = format_when(event.end, all_day=False, tz=tz, lang=lang)
 
     context = {
@@ -300,8 +304,8 @@ def build_context(  # noqa: PLR0913, PLR0917
         "event_location": event.location,
         "calendar_name": calendar_name,
         "days_until": str((start_day - today).days),
-        "minutes_until": str(max(0, round((event.start - now) / one_minute))),
-        "minutes_ago": str(max(0, round((now - event.start) / one_minute))),
+        "minutes_until": str(max(0, round((start - now) / one_minute))),
+        "minutes_ago": str(max(0, round((now - start) / one_minute))),
         "status": _status(event, now).value,
     }
     if missed_by:

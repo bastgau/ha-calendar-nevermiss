@@ -366,6 +366,41 @@ def test_build_context_minutes_are_rounded() -> None:
     assert context["event_date"] == "11 min"
 
 
+def _paris(hour: int, minute: int, *, fold: int = 0) -> datetime:
+    """Return an aware datetime of the autumn change day (2026-10-25) in Paris; 02:xx happens twice."""
+    return datetime(2026, 10, 25, hour, minute, tzinfo=TZ, fold=fold)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "now", "status", "until", "ago"),
+    [
+        # Same time zone throughout: the first 02:xx is 00:xx UTC, the second one 01:xx UTC.
+        (_paris(2, 40, fold=1), _paris(3, 10), _paris(2, 10), "future", "90", "0"),
+        (_paris(2, 10), _paris(2, 50, fold=1), _paris(2, 10, fold=1), "ongoing", "0", "60"),
+        (_paris(2, 10), _paris(2, 20), _paris(2, 15, fold=1), "past", "0", "65"),
+        (_paris(2, 30, fold=1), _paris(2, 50, fold=1), _paris(2, 30), "future", "60", "0"),
+        (_paris(2, 10), _paris(2, 20, fold=1), _paris(2, 30), "ongoing", "0", "20"),
+    ],
+)
+def test_build_context_across_the_autumn_fold(
+    start: datetime, end: datetime, now: datetime, status: str, until: str, ago: str
+) -> None:
+    """The status and the minutes are exact elapsed times, even when the datetimes share a time zone."""
+    context = build_context(make_event(start, end), now, TZ, "c", "en")
+
+    assert context["status"] == status
+    assert context["minutes_until"] == until
+    assert context["minutes_ago"] == ago
+    assert context["days_until"] == "0"
+
+
+def test_build_context_event_date_across_the_autumn_fold() -> None:
+    """The humanised distance to the start is an elapsed time: 90 minutes, not the 30 of the wall clock."""
+    event = make_event(_paris(2, 40, fold=1), _paris(3, 10))
+
+    assert build_context(event, _paris(2, 10), TZ, "c", "en")["event_date"] == "1 h 30 min"
+
+
 def test_every_context_marker_is_a_known_marker() -> None:
     """The context holds exactly the known markers (and ``missed_by`` when asked)."""
     event = make_event(NOW)
