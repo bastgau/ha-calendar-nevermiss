@@ -1,0 +1,164 @@
+"""Constants, enums, defaults and limits of the Calendar NeverMiss integration.
+
+Pure module: it imports nothing from Home Assistant, so it can be used (and tested) without an instance.
+"""
+
+from datetime import timedelta
+from enum import StrEnum
+from typing import Final
+
+DOMAIN: Final = "calendar_nevermiss"
+# Platform names; __init__.py turns them into the Platform enum.
+PLATFORMS: Final = ("sensor", "binary_sensor")
+
+# Config entry data.
+CONF_CALENDAR_ENTITY: Final = "calendar_entity"
+
+# Config entry options.
+CONF_RECIPIENTS: Final = "recipients"
+CONF_FALLBACK_RECIPIENTS: Final = "fallback_recipients"
+CONF_REMINDERS: Final = "reminders"
+CONF_ALL_DAY_MODE: Final = "all_day_mode"
+CONF_ALL_DAY_TIME: Final = "all_day_time"
+CONF_ALL_DAY_REMINDERS: Final = "all_day_reminders"
+CONF_EXPIRY_HOURS: Final = "expiry_hours"
+CONF_MISSED_EXPIRY_HOURS: Final = "missed_expiry_hours"
+CONF_MISSED_ENABLED: Final = "missed_enabled"
+CONF_GROUP: Final = "group"
+CONF_CATCH_UP: Final = "catch_up"
+CONF_TITLE_TEXT: Final = "title_text"
+CONF_ONGOING_TEXT: Final = "ongoing_text"
+CONF_PAST_TEXT: Final = "past_text"
+CONF_MISSED_TEXT: Final = "missed_text"
+
+
+class AllDayMode(StrEnum):
+    """What to do with all-day events.
+
+    Attributes:
+        IGNORE (str): All-day events are never notified.
+        NOTIFY (str): All-day events are notified with the all-day reminders.
+
+    """
+
+    IGNORE = "ignore"
+    NOTIFY = "notify"
+
+
+class CatchUp(StrEnum):
+    """What to send when several steps of one event are due at once.
+
+    Attributes:
+        LATEST_ONLY (str): Only the latest due step is sent, the earlier ones are held.
+        ALL (str): Every due step is sent, in order.
+
+    """
+
+    LATEST_ONLY = "latest_only"
+    ALL = "all"
+
+
+class EventStatus(StrEnum):
+    """Where an event stands relative to the current time.
+
+    Attributes:
+        FUTURE (str): The event has not started.
+        ONGOING (str): The event has started and has not ended.
+        PAST (str): The event has ended.
+
+    """
+
+    FUTURE = "future"
+    ONGOING = "ongoing"
+    PAST = "past"
+
+
+class Outcome(StrEnum):
+    """How a step ended for one recipient (ledger entry).
+
+    Attributes:
+        SENT (str): The message was delivered.
+        SUPERSEDED (str): A later step of the event was delivered instead.
+        EXPIRED (str): The step expired without delivery.
+        CANCELLED (str): The step was cancelled (event deleted, moved or queue cleared).
+
+    """
+
+    SENT = "sent"
+    SUPERSEDED = "superseded"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+# Defaults. The expiry is in hours (0.5 = 30 minutes); reminder offsets stay in minutes.
+DEFAULT_EXPIRY_HOURS: Final = 0.5
+DEFAULT_MISSED_EXPIRY_HOURS: Final = 24.0
+DEFAULT_ALL_DAY_TIME: Final = "08:00:00"
+DEFAULT_ALL_DAY_MODE: Final = AllDayMode.NOTIFY
+DEFAULT_CATCH_UP: Final = CatchUp.LATEST_ONLY
+DEFAULT_GROUP: Final = False
+DEFAULT_MISSED_ENABLED: Final = True
+# The texts of the default rules come from DefaultTexts (language of Home Assistant).
+DEFAULT_REMINDER_OFFSETS: Final = (-15, 0)
+DEFAULT_ALL_DAY_DAYS: Final = (1, 0)
+# Language neutral, so a constant.
+DEFAULT_TITLE_TEXT: Final = "{calendar_name}"
+
+# Translation keys of the default texts, under "common" in strings.json.
+TK_REMINDER_BEFORE: Final = "default_reminder_before"
+TK_REMINDER_START: Final = "default_reminder_start"
+TK_ALL_DAY_BEFORE: Final = "default_all_day_before"
+TK_ALL_DAY_START: Final = "default_all_day_start"
+TK_ONGOING: Final = "default_ongoing"
+TK_PAST: Final = "default_past"
+TK_MISSED: Final = "default_missed"
+TK_TEST_TITLE: Final = "test_notification_title"
+TK_TEST_MESSAGE: Final = "test_notification_message"
+DEFAULT_TEXT_KEYS: Final = (
+    TK_REMINDER_BEFORE,
+    TK_REMINDER_START,
+    TK_ALL_DAY_BEFORE,
+    TK_ALL_DAY_START,
+    TK_ONGOING,
+    TK_PAST,
+    TK_MISSED,
+    TK_TEST_TITLE,
+    TK_TEST_MESSAGE,
+)
+# Used only if a key is absent even in English (a packaging bug).
+MISSING_TEXT_FALLBACK: Final = "{event_name}"
+
+# Limits.
+# Minutes: 28 days before the start, 7 days after it.
+OFFSET_MIN: Final = -40320
+OFFSET_MAX: Final = 10080
+DAYS_MIN: Final = 0
+DAYS_MAX: Final = 60
+# 6 minutes to 7 days, inclusive; the same bounds apply to missed_expiry_hours.
+EXPIRY_HOURS_MIN: Final = 0.1
+EXPIRY_HOURS_MAX: Final = 168.0
+# A read-window cap, not an expiry.
+OUTAGE_LOOKBACK_CAP: Final = timedelta(days=7)
+LEDGER_RETENTION: Final = OUTAGE_LOOKBACK_CAP + timedelta(days=1)
+READ_TIMEOUT_S: Final = 30
+SEND_TIMEOUT_S: Final = 20
+SAVE_DELAY_S: Final = 5
+# Per stored text option.
+TEXT_MAX_LEN: Final = 1000
+# Summary, description and location kept in snapshots.
+EVENT_FIELD_MAX_LEN: Final = 500
+MESSAGE_MAX_LEN: Final = 4000
+TITLE_MAX_LEN: Final = 250
+STATE_MAX_LEN: Final = 255
+ATTR_ITEMS_MAX: Final = 20
+
+# Bus events and actions.
+EVENT_SENT: Final = f"{DOMAIN}_sent"
+EVENT_FAILED: Final = f"{DOMAIN}_failed"
+EVENT_EXPIRED: Final = f"{DOMAIN}_expired"
+SERVICE_RUN_NOW: Final = "run_now"
+SERVICE_RESEND: Final = "resend"
+SERVICE_CLEAR_QUEUE: Final = "clear_queue"
+SERVICE_TEST_NOTIFICATION: Final = "test_notification"
+# Entity-targeted, needs an entity_id: not a recipient typed by name.
+EXCLUDED_NOTIFY_SERVICES: Final = frozenset({"send_message"})
