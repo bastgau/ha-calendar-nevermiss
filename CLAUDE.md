@@ -56,3 +56,9 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 - Branch: develop on the working branch, pull requests target `develop`; never open a pull request unless asked.
 - Commits: author `Bastien Gautier <contact@bastiengautier.com>`, format `type: subject` (types `feat fix docs style refactor test chore ci`, lowercase subject of 15 to 100 characters, no scope, no trailing period), **no body, no footer, no co-author, no trailer**.
 - One commit per function (one module, one feature or one test file at a time), never a big batch. Agents do not commit; the main session does.
+
+## Owner decisions from the review of the pure modules
+
+- F3: a step cancelled because its event vanished from a successful read is re-queued if the event comes back and the step is still due. `clear_queue` keeps its effect (what was cleared on purpose is not re-queued).
+- F8: a "missed" notice is still created for an event that already ended (plan rule kept); `{status}` lets the text say so.
+- F7: switching `missed_enabled` off drops the queued, unsent missed notices.
