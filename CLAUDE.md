@@ -21,14 +21,24 @@ Any `calendar.*` entity, read with the `calendar.get_events` action (response da
 - Any `calendar.*` entity, no provider dependency.
 - Timed events: a list of `(offset in minutes, text)`; negative = before start, 0 = start, positive = after. All-day events: a list of `(days before, text)` sent at a chosen time `all_day_time`; multi-day events use the first day only, `d0` only once.
 - Texts: simple `{marker}` substitution (no Jinja); one text per reminder plus three global texts `ongoing`, `past`, `missed`. Unknown marker refused at save time; a missing value renders as empty text.
-- Expiry is measured from each step's send moment (`expiry_minutes`, default 30). The "missed" notice has its **own** lifetime `missed_expiry_minutes` (default proposed 1440, to confirm), distinct from `expiry_minutes`.
+- Expiry is measured from each step's send moment, set **in hours**: `expiry_hours` (default 0.5 = 30 min). The "missed" notice has its **own** lifetime `missed_expiry_hours` (default 24), distinct from `expiry_hours`. Reminder offsets stay in minutes. (These replace `expiry_minutes` / `missed_expiry_minutes` of the plan.)
 - Catch-up `latest_only` by default (`all` optional). Retry every minute until expiry. Tracking per recipient: one failure never re-sends to the others.
 - Deleted or moved event: its pending steps are cancelled (only when the calendar read succeeded).
 - Grouping option: one message per event, or one grouped message per recipient.
 - Recipients are `notify.*` services typed by name (not `person` entities). `fallback_recipients` are kept, optional: they receive the "missed" notice immediately.
 - **Missed notice rule (owner, replaces the plan's proposal 1):** a "missed" notice is created only when the **start** step (`o0`, or `d0` for all-day events) expires without delivery. Other missed reminders never produce a notice. The options flow must therefore require an entry at offset 0 (and `0` days for all-day) when notices are wanted; the architect specifies the exact validation and flags it as an open question if unclear.
 - After an HA outage the backward read window extends to `meta.last_scan_at`, capped at 7 days (this is a read-window cap, not an expiry).
-- Defaults: expiry 30 min, all-day time 08:00, reminders `-15` and `0`, all-day reminders `1` and `0`, French default texts with `fr` and `en` translations. Distributed through HACS.
+- Defaults: expiry 0.5 h, missed expiry 24 h, all-day time 08:00, reminders `-15` and `0`, all-day reminders `1` and `0`. Default texts follow the Home Assistant language (`fr` and `en` translations). Distributed through HACS.
+
+## Owner decisions from the architecture review (answers to docs/architecture.md section 23)
+
+- Q1: the event key is a fingerprint including the title (no `uid` from `calendar.get_events`, per the architect); a title edit during a due step may re-send it. Accepted. Use the official action only, no internal calendar API.
+- Q2/Q3: keep the `missed_enabled` option (default on; then an entry at offset 0, and at 0 days for all-day events, is required). A notice is sent when the start step expires undelivered even if an earlier reminder was delivered.
+- Q4/Q5: in `latest_only`, earlier due steps are held and become superseded only when a later step is delivered; a pending missed notice is dropped when a later step of the same event reaches that recipient (not for fallback recipients).
+- Q7: add a `{missed_by}` marker (name of the service concerned) to the `missed` text. Q11: caps 4000 (message), 250 (title), 500 (event fields).
+- Q8/Q9: reminders edited as multi-line text `offset | text`; one notifier per calendar entity (unique id = the entity).
+- Q12/Q13: read the calendar every minute; events with status `CANCELLED` count as absent.
+- Q14-Q17: `resend` replays only a step still due; `clear_queue` also clears missed notices; `test_notification` also reaches fallback recipients; a service cannot be both recipient and fallback; no entity-based `notify.send_message` for now.
 
 ## Pipeline and agents
 
