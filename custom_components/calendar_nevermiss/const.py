@@ -80,7 +80,9 @@ class Outcome(StrEnum):
         SENT (str): The message was delivered.
         SUPERSEDED (str): A later step of the event was delivered instead.
         EXPIRED (str): The step expired without delivery.
-        CANCELLED (str): The step was cancelled (event deleted, moved or queue cleared).
+        CANCELLED (str): The step was cancelled as its event vanished from a read; it is queued again if the event
+        comes back while the step is still due.
+        DISMISSED (str): The step was removed on purpose by ``clear_queue``; it is not queued again.
 
     """
 
@@ -88,6 +90,7 @@ class Outcome(StrEnum):
     SUPERSEDED = "superseded"
     EXPIRED = "expired"
     CANCELLED = "cancelled"
+    DISMISSED = "dismissed"
 
 
 # Defaults. The expiry is in hours (0.5 = 30 minutes); reminder offsets stay in minutes.
