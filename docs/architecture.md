@@ -1,8 +1,10 @@
 # Calendar NeverMiss — Architecture
 
-Status: design, no code written yet. Source of requirements: `docs/plan.md` (owner, French) and the fixed decisions in
-`CLAUDE.md`, which win where they differ from the plan. Domain: `calendar_nevermiss`. Pinned Home Assistant:
-`homeassistant==2026.11.2` (`pyproject.toml`), minimum `2026.11.0` (`hacs.json`, `.copier-answers.yml`).
+Status: design, no code written yet. Revision 2 (2026-12-05): owner answers to the review recorded in section 23
+(expiry in hours, default texts in the HA language, `{missed_by}` marker). Source of requirements: `docs/plan.md`
+(owner, French) and the fixed decisions in `CLAUDE.md`, which win where they differ from the plan. Domain:
+`calendar_nevermiss`. Pinned Home Assistant: `homeassistant==2026.11.2` (`pyproject.toml`), minimum `2026.11.0`
+(`hacs.json`, `.copier-answers.yml`).
 
 ## 0. Verified versus deduced
 
@@ -30,6 +32,9 @@ on GitHub instead (same text). Core sources were read at the pinned tag:
 | `mobile/n`   | https://raw.githubusercontent.com/home-assistant/core/2026.11.2/homeassistant/components/mobile_app/notify.py                               |
 | `qs/action`  | https://raw.githubusercontent.com/home-assistant/developers.home-assistant/master/docs/core/integration-quality-scale/rules/action-setup.md |
 | `ha/pyproj`  | https://raw.githubusercontent.com/home-assistant/core/2026.11.2/pyproject.toml                                                              |
+| `h/transl`   | https://raw.githubusercontent.com/home-assistant/core/2026.11.2/homeassistant/helpers/translation.py                                        |
+| `hf/transl`  | https://raw.githubusercontent.com/home-assistant/core/2026.11.2/script/hassfest/translations.py                                             |
+| `core_cfg`   | https://raw.githubusercontent.com/home-assistant/core/2026.11.2/homeassistant/core_config.py                                                |
 
 ### 0.1 Facts that change the plan
 
@@ -37,8 +42,8 @@ on GitHub instead (same text). Core sources were read at the pinned tag:
    `dataclasses.asdict(event, dict_factory=list_events_dict_factory)` [VERIFIED: `cal/svc`], and that factory keeps only
    the fields in `LIST_EVENT_FIELDS = {"start", "end", "summary", "description", "location", "status"}` whose value is
    not `None` [VERIFIED: `cal/helper`, `cal/const`]. Consequence: the plan's `uid` key branch can never be used through
-   the action; the event key is always the fingerprint (section 4.3) and a **title change re-keys the event** (open
-   question Q1).
+   the action; the event key is always the fingerprint (section 4.3) and a **title change re-keys the event** (accepted
+   by the owner, decision Q1; only the official action is used).
 2. **Voluptuous is gone: Home Assistant 2026.11 uses `probatio`.** `homeassistant/pyproject.toml` depends on
    `probatio==0.13.0` and has no `voluptuous` [VERIFIED: `ha/pyproj`]; `config_validation.py` does `import probatio`
    [VERIFIED: `h/cv`]; the notify schema is written `probatio.Schema({probatio.Required(ATTR_MESSAGE): cv.string, ...})`
@@ -56,6 +61,19 @@ on GitHub instead (same text). Core sources were read at the pinned tag:
    `async_add_listener`, unscheduled when the last listener goes) [VERIFIED: `h/coord`]. If the user disabled all our
    entities, a coordinator-driven loop would stop. The one-minute loop therefore runs on its own timer (section 6),
    and the coordinator has `update_interval=None`.
+5. **Translation files can carry the default notification texts, under the `common` key, with hassfest limits.**
+   `async_get_translations(hass, language, category, integrations=None, config_flow=None) -> dict[str, str]` returns
+   flat keys `component.<domain>.<category>.<key>`; the category is a free-form string; English is always loaded first
+   and the requested language is overlaid on it, so a missing key or an unsupported language falls back to English
+   [VERIFIED: `h/transl`]. hassfest's `strings.json` schema has an optional top-level `common: {slug: value}` and
+   applies the same schema to custom integrations (it also validates `translations/en.json`) [VERIFIED: `hf/transl`].
+   Every translation value is checked by `validate_translation_value`: no HTML, **no placeholder in single quotes**
+   (regex `'{\w+}'`), placeholder names must be identifiers, no `[%...%]` reference, no leading/trailing whitespace,
+   no URL [VERIFIED: `hf/transl`]. Consequence: the old default `L'événement '{event_name}' commence.` would fail
+   hassfest; the defaults use `« {event_name} »` (fr) and `"{event_name}"` (en) instead (section 18.1).
+   `hass.config.language` is a `str`, default `"en"` [VERIFIED: `core_cfg`].
+6. **`NumberSelector` returns a `float`, accepts `step="any"`, checks only `min`/`max` (inclusive) and does not round
+   to the step** [VERIFIED: `h/selector`]. The hour fields (section 13) rely on this.
 
 ## 1. Goal and scope
 
@@ -90,6 +108,7 @@ custom_components/calendar_nevermiss/
   planner.py          pure read window, steps, status, text choice
   catchup.py          pure state machine: reconcile, expiry, catch-up, notices, deliveries, results
   store.py            HA   Store wrapper (schema v1)
+  i18n.py             HA   loads the default texts of hass.config.language from the translation files
   calendar_reader.py  HA   calls calendar.get_events, maps errors
   sender.py           HA   calls notify.<service>, timeout, maps errors
   coordinator.py      HA   the pass orchestration, timer, lock, snapshot for entities, action handlers
@@ -110,7 +129,8 @@ Rules:
   `datetime`) as arguments. Deviation from the plan, which put `templates.py` on the HA side: it needs nothing from HA,
   so it is pure and tested without an instance.
 - `coordinator` calls `calendar_reader`, `sender`, `store`, `planner`, `catchup`, `templates`; none of them call the
-  coordinator. `catchup` may import `planner` (for `is_start_step`, `event_status`) and `models`; `planner` imports
+  coordinator. `i18n` is called by `__init__.py` (setup) and `config_flow.py` (form pre-fill), never by pure code;
+  pure code receives the resulting `DefaultTexts` as an argument. `catchup` may import `planner` (for `is_start_step`, `event_status`) and `models`; `planner` imports
   `models` and `const`; nothing imports `catchup` except `coordinator`.
 - Platforms, `services.py` and `diagnostics.py` only talk to the coordinator (via `entry.runtime_data`).
 
@@ -125,8 +145,8 @@ CONF_CALENDAR_ENTITY: Final = "calendar_entity"
 # config entry options
 CONF_RECIPIENTS = "recipients"; CONF_FALLBACK_RECIPIENTS = "fallback_recipients"
 CONF_REMINDERS = "reminders"; CONF_ALL_DAY_MODE = "all_day_mode"; CONF_ALL_DAY_TIME = "all_day_time"
-CONF_ALL_DAY_REMINDERS = "all_day_reminders"; CONF_EXPIRY_MINUTES = "expiry_minutes"
-CONF_MISSED_EXPIRY_MINUTES = "missed_expiry_minutes"; CONF_MISSED_ENABLED = "missed_enabled"
+CONF_ALL_DAY_REMINDERS = "all_day_reminders"; CONF_EXPIRY_HOURS = "expiry_hours"
+CONF_MISSED_EXPIRY_HOURS = "missed_expiry_hours"; CONF_MISSED_ENABLED = "missed_enabled"
 CONF_GROUP = "group"; CONF_CATCH_UP = "catch_up"
 CONF_TITLE_TEXT = "title_text"; CONF_ONGOING_TEXT = "ongoing_text"; CONF_PAST_TEXT = "past_text"
 CONF_MISSED_TEXT = "missed_text"
@@ -136,33 +156,37 @@ class CatchUp(StrEnum): LATEST_ONLY = "latest_only"; ALL = "all"
 class EventStatus(StrEnum): FUTURE = "future"; ONGOING = "ongoing"; PAST = "past"
 class Outcome(StrEnum): SENT = "sent"; SUPERSEDED = "superseded"; EXPIRED = "expired"; CANCELLED = "cancelled"
 
-DEFAULT_EXPIRY_MINUTES = 30
-DEFAULT_MISSED_EXPIRY_MINUTES = 1440          # proposed, owner to confirm (Q6)
+DEFAULT_EXPIRY_HOURS = 0.5                    # 30 min (CLAUDE.md)
+DEFAULT_MISSED_EXPIRY_HOURS = 24.0            # CLAUDE.md, decision Q6
 DEFAULT_ALL_DAY_TIME = "08:00:00"
 DEFAULT_ALL_DAY_MODE = AllDayMode.NOTIFY
 DEFAULT_CATCH_UP = CatchUp.LATEST_ONLY
 DEFAULT_GROUP = False
 DEFAULT_MISSED_ENABLED = True
-DEFAULT_REMINDERS = ({"offset": -15, "text": "L'événement '{event_name}' se déroulera dans {event_date}."},
-                     {"offset": 0,   "text": "L'événement '{event_name}' commence."})
-DEFAULT_ALL_DAY_REMINDERS = ({"days": 1, "text": "L'événement '{event_name}' se déroulera dans {event_date}."},
-                             {"days": 0, "text": "L'événement '{event_name}' commence."})
-DEFAULT_TITLE_TEXT = "{calendar_name}"
-DEFAULT_ONGOING_TEXT = "L'événement '{event_name}' a commencé il y a {event_date}."
-DEFAULT_PAST_TEXT = "L'événement '{event_name}' est terminé."
-DEFAULT_MISSED_TEXT = "L'événement '{event_name}' n'a pas pu vous être notifié."
+DEFAULT_REMINDER_OFFSETS = (-15, 0)           # texts come from DefaultTexts (section 4.4)
+DEFAULT_ALL_DAY_DAYS = (1, 0)
+DEFAULT_TITLE_TEXT = "{calendar_name}"        # language-neutral, so a constant
+
+# translation keys of the default texts, under "common" in strings.json (section 18.1)
+TK_REMINDER_BEFORE = "default_reminder_before"; TK_REMINDER_START = "default_reminder_start"
+TK_ALL_DAY_BEFORE = "default_all_day_before"; TK_ALL_DAY_START = "default_all_day_start"
+TK_ONGOING = "default_ongoing"; TK_PAST = "default_past"; TK_MISSED = "default_missed"
+TK_TEST_TITLE = "test_notification_title"; TK_TEST_MESSAGE = "test_notification_message"
+DEFAULT_TEXT_KEYS: Final = (TK_REMINDER_BEFORE, TK_REMINDER_START, TK_ALL_DAY_BEFORE, TK_ALL_DAY_START,
+                            TK_ONGOING, TK_PAST, TK_MISSED, TK_TEST_TITLE, TK_TEST_MESSAGE)
+MISSING_TEXT_FALLBACK = "{event_name}"        # used only if a key is absent even in English (packaging bug)
 
 # limits
-OFFSET_MIN, OFFSET_MAX = -40320, 10080        # minutes: 28 days before, 7 days after
+OFFSET_MIN, OFFSET_MAX = -40320, 10080        # minutes: 28 days before, 7 days after (offsets stay in minutes)
 DAYS_MIN, DAYS_MAX = 0, 60
-EXPIRY_MIN, EXPIRY_MAX = 1, 10080
+EXPIRY_HOURS_MIN, EXPIRY_HOURS_MAX = 0.1, 168.0   # 6 min .. 7 days, inclusive; same bounds for missed_expiry_hours
 OUTAGE_LOOKBACK_CAP = timedelta(days=7)       # read-window cap, not an expiry (CLAUDE.md)
 LEDGER_RETENTION = OUTAGE_LOOKBACK_CAP + timedelta(days=1)
 READ_TIMEOUT_S = 30; SEND_TIMEOUT_S = 20
 SAVE_DELAY_S = 5
 TEXT_MAX_LEN = 1000           # per stored text option
 EVENT_FIELD_MAX_LEN = 500     # summary/description/location kept in snapshots
-MESSAGE_MAX_LEN = 4000; TITLE_MAX_LEN = 250   # (Q11)
+MESSAGE_MAX_LEN = 4000; TITLE_MAX_LEN = 250   # decision Q11
 STATE_MAX_LEN = 255
 ATTR_ITEMS_MAX = 20
 
@@ -176,6 +200,14 @@ EXCLUDED_NOTIFY_SERVICES = frozenset({"send_message"})   # entity-targeted, need
 [VERIFIED: `notify/c`]. `send_message` is excluded because it targets notify entities, not a named service [DEDUCED from
 the constant name and the owner's "services typed by name" rule]. `persistent_notification` is kept: it is a handy
 recipient for testing.
+
+**Hours to durations.** `expiry_hours` and `missed_expiry_hours` are stored in the options as `float` (what
+`NumberSelector` returns, fact 0.1.6). They are converted once, in `models.hours_to_timedelta(hours) ->
+timedelta(minutes=round(hours * 60))`, so every `expire_at` falls on a whole minute and lines up with the one-minute
+tick (`0.5` → 30 min, `24` → 1440 min, `0.1` → 6 min). Nothing else in the code handles hours; everything downstream
+uses `NotifierConfig.expiry` / `NotifierConfig.missed_expiry` (`timedelta`). The lower bound 0.1 h is our choice
+(below that a one-minute retry loop has almost no room) [DEDUCED, not owner-fixed]; the upper bound 168 h equals the
+7-day look-back cap.
 
 ## 4. Data models (`models.py`, pure)
 
@@ -208,8 +240,8 @@ class NotifierConfig:
     all_day_mode: AllDayMode
     all_day_time: time
     all_day_reminders: tuple[AllDayRule, ...]
-    expiry_minutes: int
-    missed_expiry_minutes: int
+    expiry_hours: float
+    missed_expiry_hours: float
     missed_enabled: bool
     group: bool
     catch_up: CatchUp
@@ -217,10 +249,39 @@ class NotifierConfig:
     ongoing_text: str
     past_text: str
     missed_text: str
+    @property
+    def expiry(self) -> timedelta: ...           # hours_to_timedelta(expiry_hours)
+    @property
+    def missed_expiry(self) -> timedelta: ...    # hours_to_timedelta(missed_expiry_hours)
     @classmethod
-    def from_entry(cls, data: Mapping[str, Any], options: Mapping[str, Any]) -> NotifierConfig: ...
-        # missing option -> default from const (so an entry created by an older version still loads)
+    def from_entry(cls, data: Mapping[str, Any], options: Mapping[str, Any],
+                   defaults: DefaultTexts) -> NotifierConfig: ...
+        # missing option -> default (numbers from const, texts and rule texts from `defaults`, section 4.4)
     def rule_for(self, step_id: str) -> ReminderRule | AllDayRule | None: ...
+
+def hours_to_timedelta(hours: float) -> timedelta: ...
+
+@dataclass(frozen=True, slots=True)
+class DefaultTexts:          # the default texts of one language, see 4.4
+    reminder_before: str     # default text of a negative offset / days >= 1 rule
+    reminder_start: str      # default text of offset 0
+    all_day_before: str
+    all_day_start: str       # default text of days 0
+    ongoing: str
+    past: str
+    missed: str
+    test_title: str
+    test_message: str
+    @classmethod
+    def from_translations(cls, flat: Mapping[str, str], domain: str) -> DefaultTexts: ...
+        # reads f"component.{domain}.common.{key}" for each key of DEFAULT_TEXT_KEYS;
+        # a missing key -> MISSING_TEXT_FALLBACK (the caller logs a warning)
+
+def default_options(defaults: DefaultTexts) -> dict[str, Any]: ...
+    # every option at its default in canonical stored form, e.g. "reminders": [{"offset": -15, "text":
+    # defaults.reminder_before}, {"offset": 0, "text": defaults.reminder_start}], "expiry_hours": 0.5, ...
+def strip_defaults(options: Mapping[str, Any], defaults: DefaultTexts) -> dict[str, Any]: ...
+    # drops every TEXT option and rule list equal to default_options(defaults)[key] (see 4.4)
 
 @dataclass(frozen=True, slots=True)
 class CalendarEventData:
@@ -265,9 +326,9 @@ class PendingItem:
 class MissedNotice:
     event_key: str; step_id: str; recipient: str
     event: CalendarEventData
-    created_at: datetime; expire_at: datetime      # expire_at = created_at + missed_expiry_minutes
+    created_at: datetime; expire_at: datetime      # expire_at = created_at + config.missed_expiry
     is_fallback: bool                               # True when recipient is a fallback recipient
-    missed_by: tuple[str, ...] = ()                 # original recipients (for diagnostics/bus events only)
+    missed_by: tuple[str, ...] = ()                 # recipients who missed the start step; rendered by {missed_by}
     attempts: int = 0; last_error: str | None = None; last_attempt_at: datetime | None = None
     @property
     def key(self) -> ItemKey: ...
@@ -337,7 +398,7 @@ summary      = str(item.get("summary") or "")[:EVENT_FIELD_MAX_LEN]
 description  = str(item.get("description") or "")[:EVENT_FIELD_MAX_LEN]
 location     = str(item.get("location") or "")[:EVENT_FIELD_MAX_LEN]
 status       = str(item.get("status") or "").upper()
-if status == "CANCELLED": return None                 # treat as absent [DEDUCED value name, Q13]
+if status == "CANCELLED": return None                 # treat as absent (decision Q13) [DEDUCED value name]
 start_raw, end_raw = item["start"], item["end"]        # missing -> return None (logged at debug by caller)
 if both look like dates (len 10, no "T"):  all_day = True
     start = datetime.combine(date.fromisoformat(start_raw), time(0), tzinfo=tz)
@@ -365,8 +426,53 @@ key = sha256(material.encode()).hexdigest()[:16]
 `start_utc`/`end_utc`: `astimezone(UTC).isoformat()` for timed events, `date.isoformat()` for all-day events (so a
 change of the HA time zone does not re-key all-day events). Because `uid` never arrives (fact 0.1.1), in practice a
 title change re-keys the event: pending steps of the old key are cancelled and still-due steps of the new key are
-added, i.e. a re-notification **only** if the title changes while a step is due (Q1). A time change re-keys too, as
+added, i.e. a re-notification **only** if the title changes while a step is due (accepted, decision Q1). A time change re-keys too, as
 the plan wants. sha256 rather than md5 avoids ruff `S324`.
+
+### 4.4 Default texts follow the Home Assistant language
+
+Chosen mechanism: **the defaults live in the translation files and are resolved at every setup; the config entry
+stores only texts the user changed.** Alternatives rejected: (a) writing the defaults into the entry at creation —
+they would stay in the creation language forever; (b) Python dicts per language in `const.py` — works, but keeps
+user-facing strings outside the translation files and needs code for a third language.
+
+1. **Source.** `strings.json`, `translations/en.json`, `translations/fr.json` carry the texts under the top-level
+   `common` key (keys `DEFAULT_TEXT_KEYS`, values in section 18.1). `common` is allowed by hassfest for custom
+   integrations and values must avoid `'{marker}'` [VERIFIED: `hf/transl`, fact 0.1.5].
+2. **Loading (`i18n.py`, HA side).**
+
+   ```python
+   async def async_load_default_texts(hass: HomeAssistant) -> DefaultTexts: ...
+       # flat = await translation.async_get_translations(hass, hass.config.language, "common", [DOMAIN])
+       # texts = DefaultTexts.from_translations(flat, DOMAIN); warning per missing key
+   ```
+
+   The signature and the English-first overlay are [VERIFIED: `h/transl`]; that the `common` category of a **custom**
+   integration's file is returned by this call is [DEDUCED from the free-form category and the generic flatten; a
+   `hass` test in `test_i18n.py` proves it with the real files]. HA caches translations after the first load; the
+   file read happens inside HA's loader, not in our code [DEDUCED]. Language `fr` → French, `en`, `en-GB`, `de`,
+   anything else → English (fallback overlay, VERIFIED). A future third language is one JSON file, no code.
+
+3. **Resolution.** `async_setup_entry` calls `async_load_default_texts` once, then
+   `NotifierConfig.from_entry(entry.data, entry.options, defaults)`: an absent text option takes the language default;
+   an absent `reminders` takes `DEFAULT_REMINDER_OFFSETS` with `reminder_before` for `-15` and `reminder_start` for
+   `0`; an absent `all_day_reminders` takes `DEFAULT_ALL_DAY_DAYS` with `all_day_before` / `all_day_start`.
+4. **Storage rule.** The config flow stores only `recipients` and `fallback_recipients` in `options`; every other
+   option is absent, i.e. "default". When the options flow saves, `strip_defaults(merged, defaults)` removes
+   `title_text`, `ongoing_text`, `past_text`, `missed_text` when equal to the current-language default, and
+   `reminders` / `all_day_reminders` when the **whole** canonical list (rules sorted by offset ascending / days
+   descending, texts stripped) equals the current-language default list. Numbers, booleans and enums are stored as
+   submitted (they have no language). Effect: a user who never edits a text sees it follow the HA language; a user
+   who edits a text (or a rule list) keeps exactly what they typed, in whatever language.
+5. **When a language change is seen.** At the next setup of the entry (HA restart, entry reload, options save). HA
+   does not reload config entries when the language changes [DEDUCED]; listening to `EVENT_CORE_CONFIG_UPDATE` to
+   reload is left out (rare event, a restart fixes it).
+6. **Other language uses.** `templates` keeps `lang: str` (`hass.config.language`) for humanised durations and date
+   formats (section 8); the `test_notification` action uses `DefaultTexts.test_title` / `test_message`. No pure module
+   reads translations.
+
+Accepted limit: a rule list edited by the user (e.g. a `-60` rule added) keeps the texts of all its rules, including
+the untouched default ones, in the language they were in when saved.
 
 ## 5. Store (`store.py`)
 
@@ -474,6 +580,12 @@ the current tz at load). `meta.last_scan_at` is the `meta.last_scan_at` of `CLAU
 `NotifierState.last_scan_at`. The schema version lives in the Store envelope, not in `meta` (the plan's
 `meta.schema version` is covered by Store's `version`/`minor_version`).
 
+The Store holds absolute instants (`notify_at`, `expire_at`), never the expiry settings: moving from minutes to
+`expiry_hours` / `missed_expiry_hours` changes nothing in schema v1. A changed `expiry_hours` reaches stored pending
+items at the next successful read (`reconcile` refreshes `expire_at`, 10.1); a stored notice keeps the `expire_at`
+computed at its creation. Nothing has been released with minute-based options, so there is no config entry
+migration (`VERSION = 1`, `MINOR_VERSION = 1`); `from_entry` ignores unknown option keys.
+
 ### 5.2 When we write
 
 - `await store.async_save(state)` right after any pass in which at least one send succeeded (at-least-once: a crash
@@ -509,7 +621,7 @@ class NotifierSnapshot:              # what entities read; recomputed after ever
 
 class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):
     def __init__(self, hass: HomeAssistant, entry: NeverMissConfigEntry, config: NotifierConfig,
-                 store: NeverMissStore, state: NotifierState) -> None: ...
+                 defaults: DefaultTexts, store: NeverMissStore, state: NotifierState) -> None: ...
         # super().__init__(hass, _LOGGER, config_entry=entry, name=f"{DOMAIN} {entry.title}", update_interval=None)
     @callback
     def async_start(self) -> None: ...        # registers the timer through async_at_started; unsubs via entry.async_on_unload
@@ -589,7 +701,7 @@ def choose_text(step_id: str, status: EventStatus, config: NotifierConfig) -> st
 when `all_day_mode == notify`; all-day events never use `reminders`), rule `days`:
 `notify_at = all_day_notify_at(start.date() in tz, days, all_day_time, tz)`, `step_id = f"d{days}"`. A multi-day
 all-day event uses its first day only; `d0` once. Timed events ignore `all_day_reminders`. `expire_at = notify_at +
-expiry_minutes` for every step. Offsets and days are unique (validated), so one event never has two steps at the same
+config.expiry` for every step (`expiry_hours` converted once, section 3). Offsets and days are unique (validated), so one event never has two steps at the same
 instant.
 
 **Local dates and DST.** `all_day_notify_at` = `datetime.combine(start_date - timedelta(days=days_before), at,
@@ -605,10 +717,10 @@ max_before = max(0, -min(offsets))                       # minutes, 0 if no nega
 max_after  = max(0,  max(offsets))                       # minutes
 end   = now + max_before min + 1 min
 if all-day notify: end = max(end, local midnight of (today_local + max(days) + 1 day))
-start = now - (expiry_minutes + max_after) min
-if all-day notify: start = min(start, local midnight of today_local - 1 day)   # covers d0 of today and expiry past midnight
+start = now - config.expiry - max_after min
+if all-day notify: start = min(start, local midnight of today_local - 1 day - config.expiry)   # d0 of yesterday may still be due
 if last_scan_at is not None and last_scan_at < start:
-    start = max(last_scan_at - expiry_minutes min, now - OUTAGE_LOOKBACK_CAP)
+    start = max(last_scan_at - config.expiry, now - OUTAGE_LOOKBACK_CAP)
 ```
 
 The `+ 1 min` and `expiry` margins make the window cover every event that can have a step in
@@ -632,13 +744,15 @@ overlap semantics verified in 4.1]. The 7-day cap is a read-window cap, not an e
 ```python
 KNOWN_MARKERS: Final = frozenset({"event_name", "event_date", "event_start", "event_end", "event_description",
     "event_location", "calendar_name", "days_until", "minutes_until", "minutes_ago", "status"})
+MISSED_MARKERS: Final = KNOWN_MARKERS | {"missed_by"}       # only `missed_text` may use {missed_by} (decision Q7)
 
 class TemplateError(ValueError):
     def __init__(self, code: str, marker: str | None = None) -> None: ...   # code: "unknown_marker" | "invalid_template"
 
-def validate_template(text: str) -> None: ...
+def validate_template(text: str, allowed: frozenset[str] = KNOWN_MARKERS) -> None: ...
 def render(text: str, context: Mapping[str, str]) -> str: ...          # never raises
-def build_context(event: CalendarEventData, now: datetime, tz: tzinfo, calendar_name: str, lang: str) -> dict[str, str]: ...
+def build_context(event: CalendarEventData, now: datetime, tz: tzinfo, calendar_name: str, lang: str,
+                  missed_by: Sequence[str] = ()) -> dict[str, str]: ...
 def humanize_minutes(minutes: int, lang: str) -> str: ...
 def humanize_days(days: int, lang: str) -> str: ...
 def format_when(value: datetime, all_day: bool, tz: tzinfo, lang: str) -> str: ...
@@ -647,7 +761,8 @@ def truncate(text: str, limit: int) -> str: ...                        # adds "�
 
 **Syntax.** Tokens: `{{` → literal `{`, `}}` → literal `}`, `{name}` with `name` matching `[a-z_]+`. Validation fails
 with `invalid_template` on any other `{` or `}` (unbalanced, `{event_name!r}`, `{x:>3}`, `{a.b}`), and with
-`unknown_marker` (placeholder `marker`) for a well-formed name outside `KNOWN_MARKERS`. Empty text after `strip()` is
+`unknown_marker` (placeholder `marker`) for a well-formed name outside `allowed` (`MISSED_MARKERS` for `missed_text`,
+`KNOWN_MARKERS` for every other text, so `{missed_by}` in a reminder text is refused at save time). Empty text after `strip()` is
 refused by `validation.py` (`empty_text`). Rendering uses the same tokenizer (one regex
 `\{\{|\}\}|\{([a-z_]+)\}`), replaces known markers from `context`, leaves anything else verbatim, and never raises:
 a missing value renders as `""`.
@@ -667,9 +782,15 @@ a missing value renders as `""`.
 | `minutes_until`     | `max(0, round((start - now) / 60 s))`                                                                              |
 | `minutes_ago`       | `max(0, round((now - start) / 60 s))`                                                                              |
 | `status`            | `future` / `ongoing` / `past`                                                                                      |
+| `missed_by`         | notices only: `", ".join(notice.missed_by)` — bare notify service names, e.g. `mobile_app_pixel, mobile_app_ipad`  |
+
+`{missed_by}` for a recipient's own notice is its own service name (`missed_by == (R,)`); for a fallback notice it is
+every recipient who missed the start step, in the order they were added (10.4). Service names are shown as typed
+(`notify.*` services have no friendly name [DEDUCED]). Outside notices the key is absent from the context and would
+render as `""`, but validation already refuses it there.
 
 **Humanised durations** (owner's examples "15 min", "1 h 30", "2 jours"; `lang` = `hass.config.language`, `fr` when it
-starts with `fr`, `en` otherwise) — [DEDUCED interpretation, Q10]:
+starts with `fr`, `en` otherwise) — [DEDUCED interpretation, open question N2]:
 
 | minutes `m`      | fr                                | en                             |
 | ---------------- | --------------------------------- | ------------------------------ |
@@ -679,7 +800,7 @@ starts with `fr`, `en` otherwise) — [DEDUCED interpretation, Q10]:
 | days (all-day)   | `0 jour`, `1 jour`, `2 jours`     | `0 days`, `1 day`, `2 days`    |
 
 `format_when`: fr `%d/%m/%Y %H:%M` (date only `%d/%m/%Y`), en `%Y-%m-%d %H:%M` (date only `%Y-%m-%d`), in `tz`. No
-locale-dependent `strftime` codes (Q10).
+locale-dependent `strftime` codes (N2).
 
 **Messages.**
 
@@ -687,7 +808,7 @@ locale-dependent `strftime` codes (Q10).
 - `group = True`: one message per recipient per pass for its step items: lines rendered as above, sorted by
   `notify_at`, joined with `"\n"`; `title = render(title_text, {"calendar_name": ...})` (event markers empty).
 - Missed notices: always one message per recipient per pass listing all its due notices (plan "Avis" point 5), one
-  `render(missed_text, ctx)` line per notice, title as in the grouped case. With `group = True`, notices are appended
+  `render(missed_text, ctx)` line per notice, each with its own `missed_by` in `ctx`; title as in the grouped case. With `group = True`, notices are appended
   to the same message as the steps (one message per recipient per pass).
 - `message = truncate(message, MESSAGE_MAX_LEN)`, `title = truncate(title, TITLE_MAX_LEN)`.
 
@@ -695,7 +816,7 @@ locale-dependent `strftime` codes (Q10).
 
 The form edits reminders as **multi-line text**, one rule per line, `offset | text` (and `days | text`); the options
 store the canonical list of dicts (`[{"offset": -15, "text": "..."}]`, `[{"days": 1, "text": "..."}]`), so the UI can
-switch to an `ObjectSelector` later without a migration (Q8). `ObjectSelectorConfig` supports `fields`, `multiple`,
+switch to an `ObjectSelector` later without a migration (decision Q8). `ObjectSelectorConfig` supports `fields`, `multiple`,
 `label_field`, `description_field`, `translation_key` [VERIFIED: `h/selector`] but how the frontend renders it inside a
 config flow was not checked [DEDUCED risk], hence the text form.
 
@@ -716,27 +837,31 @@ def format_all_day_lines(rules: Iterable[Mapping[str, Any]]) -> str: ...
 def normalize_service_name(value: str) -> str: ...                   # strip, lower, drop leading "notify."
 def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]: ...
 def validate_rules(user_input: Mapping[str, Any], missed_enabled: bool) -> list[FieldError]: ...
-def validate_texts(user_input: Mapping[str, Any]) -> list[FieldError]: ...
+def validate_texts(user_input: Mapping[str, Any]) -> list[FieldError]: ...   # missed_text with MISSED_MARKERS
 ```
 
 Line grammar: blank lines ignored; split on the **first** `|`; left side an integer (`+15`, `-15`, `0`), right side the
-text, stripped. Errors (field, code, placeholders):
+text, stripped. Parsed rules are returned in canonical order (offsets ascending, days descending), which is also the
+order `strip_defaults` compares (4.4). Errors (field, code, placeholders):
 
-| check                                                                       | field                      | code                                             |
-| --------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------ | ----------------------- |
-| line without `                                                              | ` or non-integer left side | `reminders` / `all_day_reminders`                | `invalid_line` `{line}` |
-| offset outside `OFFSET_MIN..OFFSET_MAX`                                     | `reminders`                | `invalid_offset` `{value}`                       |
-| days outside `DAYS_MIN..DAYS_MAX`                                           | `all_day_reminders`        | `invalid_days` `{value}`                         |
-| duplicate offset / days                                                     | same                       | `duplicate_offset` / `duplicate_days` `{value}`  |
-| no rule                                                                     | `reminders`                | `no_reminders`                                   |
-| no all-day rule while `all_day_mode == notify`                              | `all_day_reminders`        | `no_reminders`                                   |
-| text empty or longer than `TEXT_MAX_LEN`                                    | the field                  | `empty_text` / `text_too_long`                   |
-| template error                                                              | the field                  | `unknown_marker` `{marker}` / `invalid_template` |
-| **`missed_enabled` and no rule with offset `0`**                            | `reminders`                | `missed_requires_start_reminder`                 |
-| **`missed_enabled`, `all_day_mode == notify` and no rule with `0` days**    | `all_day_reminders`        | `missed_requires_day0_reminder`                  |
-| `expiry_minutes` / `missed_expiry_minutes` outside `EXPIRY_MIN..EXPIRY_MAX` | the field                  | `invalid_expiry`                                 |
-| `recipients` empty                                                          | `recipients`               | `no_recipients`                                  |
-| a name in both `recipients` and `fallback_recipients`                       | `fallback_recipients`      | `fallback_overlap` `{service}`                   |
+| check                                                                               | field                             | code                                             |
+| ----------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------ |
+| line without `\|` or non-integer left side                                          | `reminders` / `all_day_reminders` | `invalid_line` `{line}`                          |
+| offset outside `OFFSET_MIN..OFFSET_MAX`                                             | `reminders`                       | `invalid_offset` `{value}`                       |
+| days outside `DAYS_MIN..DAYS_MAX`                                                   | `all_day_reminders`               | `invalid_days` `{value}`                         |
+| duplicate offset / days                                                             | same                              | `duplicate_offset` / `duplicate_days` `{value}`  |
+| no rule                                                                             | `reminders`                       | `no_reminders`                                   |
+| no all-day rule while `all_day_mode == notify`                                      | `all_day_reminders`               | `no_reminders`                                   |
+| text empty or longer than `TEXT_MAX_LEN`                                            | the field                         | `empty_text` / `text_too_long`                   |
+| template error (`{missed_by}` outside `missed_text` is `unknown_marker`)            | the field                         | `unknown_marker` `{marker}` / `invalid_template` |
+| **`missed_enabled` and no rule with offset `0`**                                    | `reminders`                       | `missed_requires_start_reminder`                 |
+| **`missed_enabled`, `all_day_mode == notify` and no rule with `0` days**            | `all_day_reminders`               | `missed_requires_day0_reminder`                  |
+| `expiry_hours` / `missed_expiry_hours` outside `EXPIRY_HOURS_MIN..EXPIRY_HOURS_MAX` | the field                         | `invalid_expiry`                                 |
+| `recipients` empty                                                                  | `recipients`                      | `no_recipients`                                  |
+| a name in both `recipients` and `fallback_recipients`                               | `fallback_recipients`             | `fallback_overlap` `{service}`                   |
+
+The `invalid_expiry` check duplicates the selector's own `min`/`max` (fact 0.1.6) on purpose: pure validation must
+not trust the UI, and the bounds are needed in the error message (placeholders `{min}`, `{max}` = `0.1`, `168`).
 
 The existence check of each `notify` service (`hass.services.has_service("notify", name)` [VERIFIED signature: `core`])
 is HA-side, in `config_flow.py`, error `unknown_service` `{service}` on the field. Since a form error can carry only
@@ -745,7 +870,7 @@ one code per field, the first error per field wins; placeholders are merged into
 **The missed-notice rule (owner).** A notice can only ever come from `o0`/`d0` expiring. So with `missed_enabled =
 True` the form refuses a configuration without `0` in `reminders`, and without `0` days in `all_day_reminders` when
 all-day events are notified. With `missed_enabled = False` no notice is ever created and the `0` entries are optional.
-`missed_enabled` is a new option not in the plan (Q2).
+`missed_enabled` is a new option not in the plan, kept by the owner with default `True` (decision Q2).
 
 ## 10. Catch-up, expiry and notices (`catchup.py`, pure)
 
@@ -828,7 +953,7 @@ Always (also when `steps is None`):
   attempted; the earlier due ones are _held_ (not sent, kept). A held item becomes `SUPERSEDED` only when a later step
   of `(E, R)` is actually delivered (10.3). This is a refinement of the plan's "superseded when a later step is due":
   marking `o0` superseded as soon as `o30` is due, then failing `o30` until it expires, would lose the event without any
-  notice, which breaks the owner's start-step rule. Stated here, confirm (Q4).
+  notice, which breaks the owner's start-step rule. Confirmed by the owner (decision Q4).
 - `all`: every due pending item is attempted, in `notify_at` order.
 - Due missed notices of `R` (`created_at <= now < expire_at`) are attempted at every pass.
 - Grouping into `Delivery` objects: `group = False` → one `Delivery` per step item plus one `Delivery` holding all
@@ -841,7 +966,7 @@ Success, for every item of the delivery:
 - step item → removed from `pending`, ledger `SENT` (`purge_after = expire_at + LEDGER_RETENTION`), transition `SENT`,
   `state.last_success` updated. In `latest_only`, every pending item of `(E, R)` with an earlier `notify_at` → removed,
   ledger `SUPERSEDED`, transition `SUPERSEDED`. Any **non-fallback** notice of `(E, R)` still queued is dropped,
-  transition `NOTICE_DROPPED` (the recipient has now heard about the event; Q5).
+  transition `NOTICE_DROPPED` (the recipient has now heard about the event; decision Q5). Fallback notices are kept.
 - notice → removed, transition `SENT` (`is_notice=True`). Notices are not written to the ledger (they are keyed by the
   step ledger entry `EXPIRED`, which already prevents re-creation).
 
@@ -854,16 +979,18 @@ touches another recipient's items (items are per recipient).
 Triggered only by an `o0`/`d0` item (or never-seen step) of `(E, R)` reaching its expiry undelivered (owner rule in
 `CLAUDE.md`). Other expired steps only produce an `EXPIRED` transition and a bus event. When triggered:
 
-- `MissedNotice(recipient=R, is_fallback=False, created_at=now, expire_at=now + missed_expiry_minutes,
+- `MissedNotice(recipient=R, is_fallback=False, created_at=now, expire_at=now + config.missed_expiry,
 missed_by=(R,))` unless one exists for that key.
-- For each `F` in `fallback_recipients`: a notice keyed `(E, s, F)` with `is_fallback=True`; if it already exists
-  (another recipient missed the same event), append `R` to `missed_by` instead of creating a second one. So a fallback
-  recipient gets **one** notice per event, immediately (next send in the same pass), whatever the number of recipients
-  who missed it (Q7).
+- For each `F` in `fallback_recipients`: a notice keyed `(E, s, F)` with `is_fallback=True`, same `expire_at` rule;
+  if it already exists and is still queued (another recipient missed the same event in an earlier or the same pass),
+  append `R` to `missed_by` instead of creating a second one. So a fallback recipient gets **one** notice per event
+  and per pass in which it is still queued, immediately (next send in the same pass), and `{missed_by}` names every
+  recipient who missed the start (decision Q7). A recipient that misses after the fallback notice was already
+  delivered produces a new fallback notice with `missed_by=(R,)`.
 - Transition `NOTICE_CREATED` for each new notice.
 
-Known limit (plan): an event can stay unknown to a recipient up to `expiry_minutes + missed_expiry_minutes` after its
-start step; after that only the fallback recipients may know.
+Known limit (plan): an event can stay unknown to a recipient up to `expiry_hours + missed_expiry_hours` after its
+start step (default 0.5 h + 24 h); after that only the fallback recipients may know.
 
 ### 10.5 Ledger purge
 
@@ -968,25 +1095,30 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
 
 On submit: normalise names (`normalize_service_name`), `validate_general`, existence check per service
 (`unknown_service`). Then `await self.async_set_unique_id(calendar_entity)`; `self._abort_if_unique_id_configured()`
-(abort reason `already_configured`) — one notifier per calendar (Q9). Title: the calendar's `friendly_name` or the
-entity id. `data = {"calendar_entity": ...}`; `options = {recipients, fallback_recipients} + every default from const`.
+(abort reason `already_configured`) — one notifier per calendar (decision Q9). Title: the calendar's `friendly_name`
+or the entity id. `data = {"calendar_entity": ...}`; `options = {recipients, fallback_recipients}` only — every other
+option is absent and resolved at setup (numbers from const, texts from the HA language, section 4.4).
 
 **Options flow** — three forms in sequence, the entry is written only after the last one (values carried in
 `self._pending`), forms pre-filled with `add_suggested_values_to_schema(schema, current)` [DEDUCED: documented helper on
-the flow handler, seen in the options-flow docs search result]:
+the flow handler, seen in the options-flow docs search result]. `current = default_options(defaults) |
+dict(entry.options)` with `defaults = await i18n.async_load_default_texts(self.hass)` loaded once at the start of
+`async_step_init`, so the user sees the effective values (language defaults where nothing is stored).
 
-1. `init`: `recipients`, `fallback_recipients`, `expiry_minutes` (`NumberSelector` box, min 1, max 10080, unit
-   `min`), `missed_enabled` (`BooleanSelector`), `missed_expiry_minutes` (same as expiry), `group` (`BooleanSelector`),
-   `catch_up` (`SelectSelector` options `latest_only`/`all`, `translation_key="catch_up"`). Errors: as in the config
-   step plus `invalid_expiry`.
+1. `init`: `recipients`, `fallback_recipients`, `expiry_hours` (`NumberSelector(min=0.1, max=168, step="any",
+mode=box, unit_of_measurement="h")`), `missed_enabled` (`BooleanSelector`), `missed_expiry_hours` (same selector),
+   `group` (`BooleanSelector`), `catch_up` (`SelectSelector` options `latest_only`/`all`, `translation_key="catch_up"`).
+   Both hour values are stored as the `float` the selector returns (fact 0.1.6). Errors: as in the config step plus
+   `invalid_expiry`. The `data_description` of `expiry_hours` says "0.5 = 30 minutes".
 2. `reminders`: `reminders` (`TextSelector(multiline=True)`, pre-filled by `format_reminder_lines`), `all_day_mode`
    (`SelectSelector` `ignore`/`notify`, `translation_key="all_day_mode"`), `all_day_time` (`TimeSelector`, stored as
    `"HH:MM:SS"` [DEDUCED format]), `all_day_reminders` (multiline). `validate_rules(user_input, missed_enabled from
 step 1)`. When the start-entry rule fails, the error is shown here (and the description reminds the user that
    "missed notices" are on in the previous step).
-3. `texts`: `title_text`, `ongoing_text`, `past_text`, `missed_text` (`TextSelector`, multiline for the last three).
-   `validate_texts`. Then `self.async_create_entry(data=merged_options)`; `OptionsFlowWithReload` reloads the entry
-   and the queue survives through the Store (5.2).
+3. `texts`: `title_text`, `ongoing_text`, `past_text`, `missed_text` (`TextSelector`, multiline for the last three;
+   the `missed_text` description lists `{missed_by}`). `validate_texts`. Then
+   `self.async_create_entry(data=strip_defaults(merged_options, defaults))` (4.4); `OptionsFlowWithReload` reloads
+   the entry and the queue survives through the Store (5.2).
 
 The calendar entity is not editable (it is the unique id); to change it, delete and re-add (no reconfigure step, out
 of scope).
@@ -1003,7 +1135,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: NeverMissConfigEntry) -
 `CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)` [DEDUCED helper name; hassfest wants it when
 `async_setup` exists].
 
-`async_setup_entry`: `config = NotifierConfig.from_entry(entry.data, entry.options)`; `store = NeverMissStore(...)`;
+`async_setup_entry`: `defaults = await i18n.async_load_default_texts(hass)` (4.4); `config =
+NotifierConfig.from_entry(entry.data, entry.options, defaults)`; the coordinator keeps `defaults` for
+`test_notification`; `store = NeverMissStore(...)`;
 `state = await store.async_load(tz)`; `catchup.apply_config(state, config)`; build the coordinator,
 `coordinator.async_set_updated_data(snapshot)` (entities have data before the first pass); `entry.runtime_data =
 coordinator`; `await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)` [VERIFIED signature: `ce`];
@@ -1048,16 +1182,17 @@ Registered in `async_setup` with `hass.services.async_register` [VERIFIED rule: 
 found → `ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_found")`; not loaded →
 `entry_not_loaded` [VERIFIED pattern: `qs/action`].
 
-| action                                 | fields                                                            | effect                                                                                                                                                                         | response                                                       |
-| -------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ------------ |
-| `calendar_nevermiss.run_now`           | `config_entry_id` (optional: all loaded entries)                  | `await coordinator.async_refresh()` (skipped if a pass is running)                                                                                                             | none                                                           |
-| `calendar_nevermiss.resend`            | `config_entry_id`, `event_key`, `step_id`, `recipient` (optional) | `catchup.forget`: removes the ledger entries; if the step is still due the next pass (run right away) re-queues it. `0` removed → `ServiceValidationError` `nothing_to_resend` | none                                                           |
-| `calendar_nevermiss.clear_queue`       | `config_entry_id`                                                 | `catchup.clear_queue`: every pending item and notice removed, pending steps written to the ledger as `CANCELLED` so the next scan does not re-add them, no notice; saved       | none                                                           |
-| `calendar_nevermiss.test_notification` | `config_entry_id`                                                 | sends a fixed test text (fr/en by `hass.config.language`) to every recipient and fallback recipient, outside the queue                                                         | `SupportsResponse.OPTIONAL`: `{"results": {"<recipient>": "ok" | "<error>"}}` |
+| action                                 | fields                                                            | effect                                                                                                                                                                         | response                                                                       |
+| -------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| `calendar_nevermiss.run_now`           | `config_entry_id` (optional: all loaded entries)                  | `await coordinator.async_refresh()` (skipped if a pass is running)                                                                                                             | none                                                                           |
+| `calendar_nevermiss.resend`            | `config_entry_id`, `event_key`, `step_id`, `recipient` (optional) | `catchup.forget`: removes the ledger entries; if the step is still due the next pass (run right away) re-queues it. `0` removed → `ServiceValidationError` `nothing_to_resend` | none                                                                           |
+| `calendar_nevermiss.clear_queue`       | `config_entry_id`                                                 | `catchup.clear_queue`: every pending item and notice removed, pending steps written to the ledger as `CANCELLED` so the next scan does not re-add them, no notice; saved       | none                                                                           |
+| `calendar_nevermiss.test_notification` | `config_entry_id`                                                 | sends `DefaultTexts.test_title` / `test_message` (HA language, 4.4; `{calendar_name}` rendered) to every recipient and fallback recipient, outside the queue                   | `SupportsResponse.OPTIONAL`: `{"results": {"<recipient>": "ok" \| "<error>"}}` |
 
 Schemas: `probatio.Schema({probatio.Required("config_entry_id"): cv.string, ...})` (fact 0.1.2). The "resend"
 semantics are narrower than the plan's "remet une étape au stock": a step can only be re-sent while it is due (it needs
-its event from a calendar read) — Q14.
+its event from a calendar read) — accepted by the owner (decision Q14). `clear_queue` also clears missed notices and
+`test_notification` also reaches fallback recipients (decision Q15).
 
 ## 17. Diagnostics (`diagnostics.py`)
 
@@ -1078,8 +1213,35 @@ its event from a calendar read) — Q14.
 - `entity.sensor.{pending,last_error,last_success}.name`, `entity.binary_sensor.send_problem.name`.
 - `services.{run_now,resend,clear_queue,test_notification}` with `name`, `description`, `fields`.
 - `exceptions.{entry_not_found,entry_not_loaded,nothing_to_resend}.message`.
+- `common.*`: the default notification texts (18.1).
 
-Default reminder texts are French constants (owner: "French default texts"), whatever the UI language (Q10).
+Option field keys follow the option names: `options.step.init.data.expiry_hours` / `missed_expiry_hours` (labels
+"Expiry (hours)" / "Expiration (heures)", "Missed notice lifetime (hours)" / "Durée de vie de l'avis manqué
+(heures)"); there is no `expiry_minutes` key anywhere. `invalid_expiry` reads "Enter a value between {min} and {max}
+hours." / "Saisissez une valeur entre {min} et {max} heures.". Reminder offsets keep "minutes" in their descriptions.
+
+### 18.1 Default notification texts (`common`)
+
+Read at setup through `async_get_translations` (4.4); never shown by the frontend. Constraints from hassfest (fact
+0.1.5): no `'{marker}'`, no leading/trailing space, no HTML, no URL. Every value must also pass
+`templates.validate_template` (with `MISSED_MARKERS` for `default_missed`) — a unit test checks this for every
+language file.
+
+| key                         | `en` (also in `strings.json`)                                | `fr`                                                                  |
+| --------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `default_reminder_before`   | `Event "{event_name}" starts in {event_date}.`               | `L'événement « {event_name} » se déroulera dans {event_date}.`        |
+| `default_reminder_start`    | `Event "{event_name}" is starting.`                          | `L'événement « {event_name} » commence.`                              |
+| `default_all_day_before`    | `Event "{event_name}" is in {event_date}.`                   | `L'événement « {event_name} » aura lieu dans {event_date}.`           |
+| `default_all_day_start`     | `Event "{event_name}" is today.`                             | `L'événement « {event_name} » a lieu aujourd'hui.`                    |
+| `default_ongoing`           | `Event "{event_name}" started {event_date} ago.`             | `L'événement « {event_name} » a commencé il y a {event_date}.`        |
+| `default_past`              | `Event "{event_name}" has ended.`                            | `L'événement « {event_name} » est terminé.`                           |
+| `default_missed`            | `Event "{event_name}" could not be notified to {missed_by}.` | `L'événement « {event_name} » n'a pas pu être notifié à {missed_by}.` |
+| `test_notification_title`   | `Calendar NeverMiss`                                         | `Calendar NeverMiss`                                                  |
+| `test_notification_message` | `Test notification for {calendar_name}.`                     | `Notification de test pour {calendar_name}.`                          |
+
+The `default_missed` wording is neutral ("could not be notified to {missed_by}") because one `missed_text` serves both
+the recipient's own notice and the fallback notice (open question N1). Wording is a proposal; the owner may edit
+these strings without any code change.
 
 ## 19. Errors — who raises what, what the user sees
 
@@ -1111,21 +1273,22 @@ All tests live in `tests/` and count toward the one `integration` gate (`scripts
 `get_events_timed.json`, `get_events_all_day.json`, `get_events_multi_day.json`, `get_events_recurring.json`,
 `get_events_malformed.json`, shaped as section 4.1 (`{"calendar.test": {"events": [...]}}`, no `uid`).
 
-| file                                      | covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test_models.py`                          | rule step ids; `NotifierConfig.from_entry` defaults; parsing timed/all-day/mixed/naive/missing/cancelled items; malformed response → `ModelError`; `event_key` stable across tz representations, changes with time and title, uid branch; state `to_dict`/`from_dict` round trip, bad records dropped                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `test_templates.py`                       | validate: ok, unknown marker, `{{ }}`, unbalanced, format spec, attribute access; render: missing value → `""`, unknown left verbatim; humanize fr/en boundaries (0, 59, 60, 90, 1439, 1440, 1500, 2880 min; 0/1/2 days); `format_when` timed/all-day, all-day end shown inclusive; truncate                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `test_validation.py`                      | line grammar, `+15`, blanks, first `                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | ` split, every error code of section 9, missed-enabled rule for timed and all-day, all-day ignored, service name normalisation, round trip format/parse |
-| `test_planner.py`                         | steps for negative/zero/positive offsets, several rules, all-day d2/d1/d0 at 08:00, multi-day first day only, ignore mode, timed events ignore all-day rules; DST spring gap and autumn fold (Europe/Paris 2027-03-28, 2027-10-31), day rule crossing DST; read window with and without negative offsets, all-day, after outage, 7-day cap; status at start-1 s / start / end-1 s / end, all-day exclusive end; `choose_text` table                                                                                                                                                                                                                                                                                                            |
-| `test_catchup.py`                         | add due step; skip ledger; refresh copy; expiry at `expire_at - 1 s` / `expire_at`; latest_only with three due steps (only latest attempted, held ones superseded on success, held `o0` expiring with no later delivery → notice); `all` order; start step expiry → notice, non-start → none, `o-15` delivered then `o0` expired → notice; `missed_enabled=False` → none; fallback dedup with `missed_by`; notice dropped when a later step is delivered; outage: unseen expired `o0` with `notify_at > last_scan_at` → notice, `<=` or first run → nothing; cancellation only with a read and window coverage; read failure → no add/cancel; per-recipient failure isolation; grouping; `apply_config`; `clear_queue`; `forget`; ledger purge |
-| `test_calendar_reader.py`                 | (hass) a fake `calendar.get_events` handler registered on `hass.services` with `SupportsResponse.ONLY`: happy path through the real `async_call`; missing service, handler raising `HomeAssistantError`, timeout (patched constant), malformed response → `CalendarReadError`                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `test_sender.py`                          | (hass) fake `notify.alice` / `notify.bob`; success with `message`/`title`; `ServiceNotFound`; handler raising; timeout; `available_notify_services` excludes `send_message`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `test_init.py`                            | setup/unload/remove with `MockConfigEntry`; store removed on removal; queue saved at unload and reloaded; options change reloads without losing pending items                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `test_coordinator.py`                     | (hass, `freezer`, reader/sender patched at module boundary) pass at second 0; lock skip; one of three recipients failing → only it retried, others never duplicated; retry over minutes then success; retry until expiry then notice; calendar failing for several passes → nothing removed; event deleted/moved → cancelled; restart in the middle of a retry with `hass_storage` pre-filled → resumes with stored attempts; multi-hour outage (`last_scan_at` hours ago) → one grouped notice, no stale reminders; first pass waits for `async_at_started`; bus events payloads; unexpected exception → entities unavailable then recover                                                                                                    |
-| `test_config_flow.py`                     | user step: success (data/options/unique id/title), `no_recipients`, `unknown_service`, `fallback_overlap`, duplicate calendar → abort; options flow: three steps, each error code reachable, missed rule errors, values saved and entry reloaded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `test_sensor.py`, `test_binary_sensor.py` | states and attributes from a pre-filled store; items capped at 20; state truncated to 255; problem on/off                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `test_services.py`                        | each action: entry not found / not loaded; `run_now` all entries; `resend` nothing → error, due step re-sent; `clear_queue` writes `CANCELLED` and nothing returns next pass; `test_notification` response per recipient                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `test_diagnostics.py`                     | recipients redacted, counts present                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| file                                      | covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `test_models.py`                          | rule step ids; `hours_to_timedelta` (0.5 → 30 min, 24 → 1440 min, 0.1 → 6 min, rounding of 0.0083); `NotifierConfig.from_entry` defaults (numbers from const, texts and default rule lists from a `DefaultTexts` fixture, stored texts win, unknown keys such as `expiry_minutes` ignored), `expiry`/`missed_expiry`; `DefaultTexts.from_translations` (all keys, missing key → fallback); `default_options`; `strip_defaults` (equal text dropped, edited text kept, equal list dropped, list with one edited rule kept, numbers always kept); parsing timed/all-day/mixed/naive/missing/cancelled items; malformed response → `ModelError`; `event_key` stable across tz representations, changes with time and title, uid branch; state `to_dict`/`from_dict` round trip, bad records dropped                                                                                                                               |
+| `test_templates.py`                       | validate: ok, `{missed_by}` with `MISSED_MARKERS` ok and with `KNOWN_MARKERS` → `unknown_marker`, unknown marker, `{{ }}`, unbalanced, format spec, attribute access; render: missing value → `""`, unknown left verbatim; humanize fr/en boundaries (0, 59, 60, 90, 1439, 1440, 1500, 2880 min; 0/1/2 days); `format_when` timed/all-day, all-day end shown inclusive; truncate; `build_context` `missed_by` for one and for two recipients, absent by default                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `test_validation.py`                      | line grammar, `+15`, blanks, first `\|` split, every error code of section 9 (`invalid_expiry` at 0.09 / 0.1 / 168 / 168.01 h for both hour fields; `{missed_by}` accepted in `missed_text`, `unknown_marker` elsewhere), missed-enabled rule for timed and all-day, all-day ignored, service name normalisation, round trip format/parse, canonical rule order                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `test_planner.py`                         | steps for negative/zero/positive offsets, several rules, all-day d2/d1/d0 at 08:00, multi-day first day only, ignore mode, timed events ignore all-day rules; `expire_at` with `expiry_hours` 0.5 and 2.5; DST spring gap and autumn fold (Europe/Paris 2027-03-28, 2027-10-31), day rule crossing DST; read window with and without negative offsets, all-day (including a `d0` of two days ago still due with `expiry_hours` 72), after outage, 7-day cap; status at start-1 s / start / end-1 s / end, all-day exclusive end; `choose_text` table                                                                                                                                                                                                                                                                                                                                                                           |
+| `test_catchup.py`                         | add due step; skip ledger; refresh copy; expiry at `expire_at - 1 s` / `expire_at`; latest_only with three due steps (only latest attempted, held ones superseded on success, held `o0` expiring with no later delivery → notice); `all` order; start step expiry → notice, non-start → none, `o-15` delivered then `o0` expired → notice; `missed_enabled=False` → none; notice `expire_at = created_at + missed_expiry_hours` (24 h default); fallback dedup with `missed_by` (two recipients in the same pass → one fallback notice naming both; fallback already delivered → new one); notice dropped when a later step is delivered; outage: unseen expired `o0` with `notify_at > last_scan_at` → notice, `<=` or first run → nothing; cancellation only with a read and window coverage; read failure → no add/cancel; per-recipient failure isolation; grouping; `apply_config`; `clear_queue`; `forget`; ledger purge |
+| `test_calendar_reader.py`                 | (hass) a fake `calendar.get_events` handler registered on `hass.services` with `SupportsResponse.ONLY`: happy path through the real `async_call`; missing service, handler raising `HomeAssistantError`, timeout (patched constant), malformed response → `CalendarReadError`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `test_sender.py`                          | (hass) fake `notify.alice` / `notify.bob`; success with `message`/`title`; `ServiceNotFound`; handler raising; timeout; `available_notify_services` excludes `send_message`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `test_i18n.py`                            | (hass, real translation files) `hass.config.language = "fr"` → French defaults, `"en"` → English, `"de"` → English fallback; every `common` key present in `strings.json`, `en.json`, `fr.json`; every default text passes `validate_template` (`MISSED_MARKERS` for `default_missed`) and contains no `'{`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `test_init.py`                            | setup/unload/remove with `MockConfigEntry`; store removed on removal; queue saved at unload and reloaded; options change reloads without losing pending items; entry with no text options → texts in the HA language, change of `hass.config.language` + reload → texts follow, stored text kept                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `test_coordinator.py`                     | (hass, `freezer`, reader/sender patched at module boundary) pass at second 0; lock skip; one of three recipients failing → only it retried, others never duplicated; retry over minutes then success; retry until expiry then notice; calendar failing for several passes → nothing removed; event deleted/moved → cancelled; restart in the middle of a retry with `hass_storage` pre-filled → resumes with stored attempts; multi-hour outage (`last_scan_at` hours ago) → one grouped notice, no stale reminders; first pass waits for `async_at_started`; bus events payloads; unexpected exception → entities unavailable then recover                                                                                                                                                                                                                                                                                    |
+| `test_config_flow.py`                     | user step: success (data, options holding only `recipients`/`fallback_recipients`, unique id, title), `no_recipients`, `unknown_service`, `fallback_overlap`, duplicate calendar → abort; options flow: three steps, each error code reachable, missed rule errors, hour fields stored as float (`0.5`, `24.0`), forms pre-filled with language defaults, untouched defaults not stored and edited texts stored (`strip_defaults`), values saved and entry reloaded                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `test_sensor.py`, `test_binary_sensor.py` | states and attributes from a pre-filled store; items capped at 20; state truncated to 255; problem on/off                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `test_services.py`                        | each action: entry not found / not loaded; `run_now` all entries; `resend` nothing → error, due step re-sent; `clear_queue` writes `CANCELLED` and nothing returns next pass; `test_notification` response per recipient and fallback recipient, text in the HA language                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `test_diagnostics.py`                     | recipients redacted, counts present                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 Real-world checks that stay manual (plan "Niveau 3"): paste real `calendar.get_events` output for timed, all-day,
 recurring and multi-day events on the owner's calendar, confirm the date formats and the absence of `uid`, then turn
@@ -1136,55 +1299,72 @@ them into fixtures.
 Production items are for `ha-developer`; after each, `ha-test-writer` adds the matching test file as its own commit
 (`test: ...`). Pure modules first, so most logic is tested before any HA code exists.
 
-1. `const.py` — constants, enums, defaults, limits (and `manifest.json`: `config_flow`, `dependencies`, `iot_class`).
-2. `models.py` — dataclasses, (de)serialisation, `event_from_response_item`, `parse_get_events_response`, `event_key`.
-3. `templates.py` — tokenizer, validation, rendering, humanised durations, date formatting.
-4. `validation.py` — line parsing/formatting, option validation, error codes.
+1. `const.py` — constants, enums, defaults (`DEFAULT_EXPIRY_HOURS`, `DEFAULT_MISSED_EXPIRY_HOURS`, default offsets,
+   translation keys of the default texts), limits (and `manifest.json`: `config_flow`, `dependencies`, `iot_class`).
+2. `models.py` — dataclasses, `hours_to_timedelta`, `DefaultTexts`, `default_options`, `strip_defaults`,
+   (de)serialisation, `event_from_response_item`, `parse_get_events_response`, `event_key`.
+3. `templates.py` — tokenizer, validation with `KNOWN_MARKERS` / `MISSED_MARKERS`, rendering, `{missed_by}` context,
+   humanised durations, date formatting.
+4. `validation.py` — line parsing/formatting (canonical order), option validation (hour bounds), error codes.
 5. `planner.py` — read window, steps, all-day/DST, status, text choice.
-6. `catchup.py` — reconcile, expiry, notices, catch-up selection, results, purge, clear/forget.
+6. `catchup.py` — reconcile, expiry, notices (`missed_by`), catch-up selection, results, purge, clear/forget.
 7. `store.py` — `NeverMissStore`, schema v1, removal helper.
-8. `calendar_reader.py` — `calendar.get_events` call and error mapping.
-9. `sender.py` — notify call, timeout, error mapping, service listing.
-10. `coordinator.py` — snapshot, pass orchestration, timer, lock, bus events, action helpers.
-11. `__init__.py` — setup/unload/remove entry, runtime data, `CONFIG_SCHEMA` (platform list empty until 13–14).
-12. `config_flow.py` + `strings.json`/translations for config and options — user step and three-step options flow.
-13. `entity.py` + `sensor.py` + entity translations — three sensors.
-14. `binary_sensor.py` + translation — problem sensor.
-15. `services.py` + `services.yaml` + service/exception translations — four actions registered in `async_setup`.
-16. `diagnostics.py`.
-17. `translations/fr.json` complete review and `README.md` configuration section.
+8. `i18n.py` + `strings.json`, `translations/en.json`, `translations/fr.json` holding only the `common` default
+   texts (18.1) — `async_load_default_texts`.
+9. `calendar_reader.py` — `calendar.get_events` call and error mapping.
+10. `sender.py` — notify call, timeout, error mapping, service listing.
+11. `coordinator.py` — snapshot, pass orchestration, timer, lock, bus events, action helpers.
+12. `__init__.py` — setup/unload/remove entry, default texts loaded, runtime data, `CONFIG_SCHEMA` (platform list
+    empty until 14–15).
+13. `config_flow.py` + config/options sections of `strings.json`/translations — user step and three-step options
+    flow (hour selectors, pre-fill with language defaults, `strip_defaults` on save).
+14. `entity.py` + `sensor.py` + entity translations — three sensors.
+15. `binary_sensor.py` + translation — problem sensor.
+16. `services.py` + `services.yaml` + service/exception translations — four actions registered in `async_setup`.
+17. `diagnostics.py`.
+18. `translations/fr.json` complete review and `README.md` configuration section (hours, `{missed_by}`, default
+    texts following the HA language).
 
-## 23. Open questions for the owner
+Matching test files, one commit each after their item: `test_const.py` is not needed (constants are covered through
+the others); 2 → `test_models.py`, 3 → `test_templates.py`, 4 → `test_validation.py`, 5 → `test_planner.py`,
+6 → `test_catchup.py`, 7 → covered in `test_init.py`/`test_coordinator.py` (store round trip through `hass_storage`),
+8 → `test_i18n.py`, 9 → `test_calendar_reader.py`, 10 → `test_sender.py`, 11 → `test_coordinator.py`,
+12 → `test_init.py`, 13 → `test_config_flow.py`, 14/15 → `test_sensor.py`/`test_binary_sensor.py`,
+16 → `test_services.py`, 17 → `test_diagnostics.py`.
 
-- **Q1 — No `uid` from `calendar.get_events` (verified).** The event key is a fingerprint including the title, so
-  editing an event's title while one of its steps is due re-sends that step. Accept, or drop the title from the key
-  (risk: two events with the same start and end merge), or read the calendar entity directly (`async_get_events`,
-  internal API, gives `uid`) instead of the action — which `CLAUDE.md` currently excludes?
-- **Q2 — `missed_enabled` option.** Added so that the "entry at offset 0 / 0 days is required" rule applies only when
-  notices are wanted. OK, or should notices be always on (and `0` always required)?
-- **Q3 — Start step missed after an earlier reminder was delivered.** `o-15` delivered, `o0` expires undelivered →
-  this design sends a notice (literal reading of the owner rule). Confirm.
-- **Q4 — Held versus superseded.** In `latest_only`, earlier due steps are held and become "superseded" only when a
-  later step is delivered, so a failing `o30` cannot hide an undelivered `o0`. Confirm.
-- **Q5 — Drop a queued notice when a later step of the same event reaches the recipient.** Proposed yes (not for
-  fallback notices).
-- **Q6 — `missed_expiry_minutes` default 1440** (from `CLAUDE.md`, "to confirm").
-- **Q7 — Fallback recipients** get one notice per event, with the same `missed` text (no marker for who missed it).
-  Want a `{missed_by}` marker?
-- **Q8 — Reminder editing UI.** Multi-line `offset | text` text field (safe) versus `ObjectSelector` list (nicer,
-  rendering in config flows not verified). Storage format allows switching later.
-- **Q9 — One notifier per calendar** (unique id = calendar entity id). Or allow several notifiers per calendar (e.g.
-  different recipients), with a generated unique id? A renamed calendar entity requires re-creating the notifier.
-- **Q10 — Language of defaults and formats.** French default texts always, or chosen by the HA language? Duration
-  wording ("1 h 30", "1 jour 3 h", "0 jour") and date formats (`%d/%m/%Y %H:%M`) to confirm.
-- **Q11 — Length caps.** Message 4000 characters, title 250, event fields 500. Fine for your notify services?
-- **Q12 — Reading the calendar every minute.** Some providers may call a remote API on each `get_events` (not checked).
-  Accept 1440 reads per day per notifier, or read every N minutes while retries stay per minute?
-- **Q13 — Events with status `CANCELLED`** are treated as absent (their pending steps are cancelled). OK?
-- **Q14 — `resend` semantics.** Only re-sends a step that is still due (it forgets the delivery). The plan's "put a
-  step back in the queue" for an expired step would need the event copy in the ledger. Enough for testing?
-- **Q15 — `clear_queue`** also clears missed notices; `test_notification` also targets fallback recipients. OK?
-- **Q16 — A service both recipient and fallback** is refused by the form. OK?
-- **Q17 — Notify failures that HA does not report** (mobile app via cloud push logs errors instead of raising,
-  verified): nothing the integration can retry. Should we later support the entity-based `notify.send_message`, or is
-  the fallback recipient the answer?
+## 23. Decisions
+
+Owner answers to the questions of revision 1 (recorded in `CLAUDE.md`, section "Owner decisions from the architecture
+review"), and where each one lives in this document.
+
+| #   | question (revision 1)                                | decision                                                                                                                                     | sections        |
+| --- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| Q1  | no `uid` from `calendar.get_events`                  | Event key = fingerprint including the title; a title edit during a due step may re-send it, accepted. Official action only, no internal API. | 0.1.1, 4.3      |
+| Q2  | `missed_enabled` option                              | Kept, default on; when on, an entry at offset `0` (and at `0` days when all-day events are notified) is required.                            | 9, 13           |
+| Q3  | start missed after an earlier reminder was delivered | A notice is sent when the start step expires undelivered, even if an earlier reminder was delivered.                                         | 10.1, 10.4      |
+| Q4  | held versus superseded                               | In `latest_only`, earlier due steps are held and become superseded only when a later step is delivered.                                      | 10.2, 10.3      |
+| Q5  | drop a queued notice after a later delivery          | Yes, when a later step of the same event reaches that recipient; never for fallback notices.                                                 | 10.3            |
+| Q6  | lifetime of the missed notice                        | Own setting in hours: `missed_expiry_hours`, default 24. Step expiry also in hours: `expiry_hours`, default 0.5. Offsets stay in minutes.    | 3, 4, 9, 13, 18 |
+| Q7  | who missed it                                        | `{missed_by}` marker (service names) for `missed_text` only.                                                                                 | 8, 10.4, 18.1   |
+| Q8  | reminder editing UI                                  | Multi-line text, one `offset \| text` rule per line.                                                                                         | 9, 13           |
+| Q9  | notifiers per calendar                               | One; unique id = the calendar entity id.                                                                                                     | 13              |
+| Q10 | language of the default texts                        | Default texts follow the Home Assistant language (`fr`, `en`; anything else → `en`), loaded from the translation files at setup.             | 4.4, 18.1       |
+| Q11 | length caps                                          | Message 4000, title 250, event fields 500 characters.                                                                                        | 3, 8            |
+| Q12 | read frequency                                       | Read the calendar every minute.                                                                                                              | 6               |
+| Q13 | `CANCELLED` events                                   | Count as absent (pending steps cancelled).                                                                                                   | 4.2             |
+| Q14 | `resend` semantics                                   | Replays only a step that is still due.                                                                                                       | 16              |
+| Q15 | `clear_queue`, `test_notification` scope             | `clear_queue` also clears missed notices; `test_notification` also reaches fallback recipients.                                              | 16              |
+| Q16 | recipient and fallback at once                       | Refused (`fallback_overlap`).                                                                                                                | 9               |
+| Q17 | notify failures HA does not report                   | No entity-based `notify.send_message` for now; the fallback recipients are the answer.                                                       | 0.1.3, 1        |
+
+### 23.1 Open questions (new in revision 2)
+
+- **N1 — One `missed_text` for two audiences.** The same text serves the recipient's own notice (`{missed_by}` = its
+  own service) and the fallback notice (`{missed_by}` = the recipients who missed it). The proposed default is
+  therefore neutral: "L'événement « {event_name} » n'a pas pu être notifié à {missed_by}." Is that wording acceptable,
+  or do you want a separate `fallback_missed_text` option (one more text, one more translation key)?
+- **N2 — Duration wording and date formats** (left from Q10, which answered only the language): "15 min", "1 h 30",
+  "1 jour 3 h", "0 jour" / "1 h 30 min", "1 day 3 h", and dates `%d/%m/%Y %H:%M` (fr) / `%Y-%m-%d %H:%M` (en), section 8. Kept as designed unless you object.
+- **N3 — Bounds of the hour fields:** `0.1` to `168` hours for both `expiry_hours` and `missed_expiry_hours`
+  (section 3). The 168 h cap on the missed notice lifetime is our choice; raise it if a notice should wait longer
+  than a week.
