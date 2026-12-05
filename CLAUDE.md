@@ -1,0 +1,48 @@
+# CLAUDE.md — Calendar NeverMiss
+
+Home Assistant custom integration, domain `calendar_nevermiss` (`custom_components/calendar_nevermiss/`), built from the `ha-dev-environment` Copier template. No bundled client package, no Lovelace card.
+
+## What it does
+
+A "notifier" is one config entry: one `calendar.*` entity, a list of recipients (HA `notify.*` services), reminder rules. It notifies the recipients of the calendar's events, with several reminders per event, a retry every minute, catch-up after an outage and a "could not be notified to you" notice when the start of an event was missed.
+
+The full design is in `docs/plan.md` (French, written by the owner). It is the source of the requirements; the architect turns it into `docs/architecture.md`. Where the plan says `calendar_notifier` (services, bus events), the domain is `calendar_nevermiss`: `calendar_nevermiss.run_now`, `calendar_nevermiss_sent`, etc.
+
+## Convention: verified versus deduced
+
+Mark every claim about Home Assistant, a calendar provider or a library as **verified** (with the source: doc URL, source file, real output) or **deduced** (assumed, not checked). The plan's list of unverified hypotheses (section "Hypothèses non vérifiées") stays open until checked against real output of `calendar.get_events`. Do not code a hypothesis as a fact: isolate it behind one function so it is cheap to change.
+
+## Data source
+
+Any `calendar.*` entity, read with the `calendar.get_events` action (response data). Pitfalls known from the plan (unverified beyond the doc page): entity refresh is about every 15 minutes; CalDAV may return all-day events wrongly; fields `uid`, `recurrence_id`, end exclusivity for all-day events are not confirmed.
+
+## Fixed decisions (owner-approved, override the template defaults)
+
+- Any `calendar.*` entity, no provider dependency.
+- Timed events: a list of `(offset in minutes, text)`; negative = before start, 0 = start, positive = after. All-day events: a list of `(days before, text)` sent at a chosen time `all_day_time`; multi-day events use the first day only, `d0` only once.
+- Texts: simple `{marker}` substitution (no Jinja); one text per reminder plus three global texts `ongoing`, `past`, `missed`. Unknown marker refused at save time; a missing value renders as empty text.
+- Expiry is measured from each step's send moment (`expiry_minutes`, default 30). The "missed" notice has its **own** lifetime `missed_expiry_minutes` (default proposed 1440, to confirm), distinct from `expiry_minutes`.
+- Catch-up `latest_only` by default (`all` optional). Retry every minute until expiry. Tracking per recipient: one failure never re-sends to the others.
+- Deleted or moved event: its pending steps are cancelled (only when the calendar read succeeded).
+- Grouping option: one message per event, or one grouped message per recipient.
+- Recipients are `notify.*` services typed by name (not `person` entities). `fallback_recipients` are kept, optional: they receive the "missed" notice immediately.
+- **Missed notice rule (owner, replaces the plan's proposal 1):** a "missed" notice is created only when the **start** step (`o0`, or `d0` for all-day events) expires without delivery. Other missed reminders never produce a notice. The options flow must therefore require an entry at offset 0 (and `0` days for all-day) when notices are wanted; the architect specifies the exact validation and flags it as an open question if unclear.
+- After an HA outage the backward read window extends to `meta.last_scan_at`, capped at 7 days (this is a read-window cap, not an expiry).
+- Defaults: expiry 30 min, all-day time 08:00, reminders `-15` and `0`, all-day reminders `1` and `0`, French default texts with `fr` and `en` translations. Distributed through HACS.
+
+## Pipeline and agents
+
+Use the project agents in `.claude/agents/`, one role each:
+
+1. `ha-architect` — design in `docs/` (never code).
+2. `ha-developer` — production code in `custom_components/calendar_nevermiss/`; keeps `scripts/lint src` green.
+3. `ha-test-writer` — tests, coverage gate `coverage_fail_under` (95).
+4. `ha-reviewer` — read-only review before each commit batch.
+
+Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `homeassistant`, so it is tested without a HA instance. Dependency direction: `coordinator` calls the others, never the reverse.
+
+## Git rules
+
+- Branch: develop on the working branch, pull requests target `develop`; never open a pull request unless asked.
+- Commits: author `Bastien Gautier <contact@bastiengautier.com>`, format `type: subject` (types `feat fix docs style refactor test chore ci`, lowercase subject of 15 to 100 characters, no scope, no trailing period), **no body, no footer, no co-author, no trailer**.
+- One commit per function (one module, one feature or one test file at a time), never a big batch. Agents do not commit; the main session does.
