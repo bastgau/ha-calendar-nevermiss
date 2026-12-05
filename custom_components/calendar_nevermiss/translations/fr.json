@@ -1,0 +1,13 @@
+{
+  "common": {
+    "default_reminder_before": "L'événement « {event_name} » se déroulera dans {event_date}.",
+    "default_reminder_start": "L'événement « {event_name} » commence.",
+    "default_all_day_before": "L'événement « {event_name} » aura lieu dans {event_date}.",
+    "default_all_day_start": "L'événement « {event_name} » a lieu aujourd'hui.",
+    "default_ongoing": "L'événement « {event_name} » a commencé il y a {event_date}.",
+    "default_past": "L'événement « {event_name} » est terminé.",
+    "default_missed": "L'événement « {event_name} » n'a pas pu être notifié à {missed_by}.",
+    "test_notification_title": "Calendar NeverMiss",
+    "test_notification_message": "Notification de test pour {calendar_name}."
+  }
+}
