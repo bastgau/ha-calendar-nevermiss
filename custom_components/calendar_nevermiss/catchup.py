@@ -304,10 +304,16 @@ class _Reconciler:
             item.event = step.event
             item.expire_at = step.expire_at
             return []
-        if key in state.ledger:
-            return []
+        due = step.notify_at <= self.now < step.expire_at
+        entry = state.ledger.get(key)
+        if entry is not None:
+            # A step cancelled because its event vanished is queued again when the event is back and the step is
+            # still due; nothing was released for it. Every other outcome is final.
+            if entry.outcome != Outcome.CANCELLED or not due:
+                return []
+            del state.ledger[key]
 
-        if step.notify_at <= self.now < step.expire_at:
+        if due:
             if self.config.catch_up == CatchUp.LATEST_ONLY and _delivered_later(self.sent, key):
                 _ledger_put(state, key, Outcome.SUPERSEDED, self.now, step.expire_at)
                 return [_transition(TransitionKind.SUPERSEDED, key, step.event.summary)]
@@ -404,7 +410,8 @@ def apply_config(state: NotifierState, config: NotifierConfig) -> None:
 
     Pending items are dropped when their recipient is no longer a recipient, or when their step no longer exists (a rule
     was removed, or all-day events are now ignored). A notice is dropped when its recipient is no longer a recipient (or
-    no longer a fallback recipient, for a fallback notice). Dropped items get no notice and no ledger entry.
+    no longer a fallback recipient, for a fallback notice). When "missed" notices are disabled, every queued notice is
+    dropped. Dropped items get no notice and no ledger entry.
 
     Args:
         state (NotifierState): The state, changed in place.
@@ -421,7 +428,7 @@ def apply_config(state: NotifierState, config: NotifierConfig) -> None:
         if item.recipient not in recipients or item.step_id not in step_ids:
             del state.pending[key]
     for key, notice in list(state.missed.items()):
-        if notice.recipient not in (fallbacks if notice.is_fallback else recipients):
+        if not config.missed_enabled or notice.recipient not in (fallbacks if notice.is_fallback else recipients):
             del state.missed[key]
 
 
@@ -465,7 +472,8 @@ def select_deliveries(state: NotifierState, config: NotifierConfig, now: datetim
     """Choose what to send now.
 
     With ``latest_only``, only the latest due step of each event and recipient is attempted; the earlier due steps are
-    held, not sent. With ``all``, every due step is attempted in order. The due "missed" notices are always attempted.
+    held, not sent. With ``all``, every due step is attempted in order. The due "missed" notices are attempted, except
+    a recipient's own notice when a later step of the same event is selected for that recipient in the same pass.
     Without grouping, each step is its own delivery and the notices of a recipient make one more; with grouping, a
     recipient gets one delivery with all its steps and notices.
 
@@ -488,10 +496,7 @@ def select_deliveries(state: NotifierState, config: NotifierConfig, now: datetim
                 latest[group] = item
         due = list(latest.values())
     due.sort(key=_sort_key)
-    notices = sorted(
-        (notice for notice in state.missed.values() if notice.created_at <= now < notice.expire_at),
-        key=lambda notice: (notice.created_at, notice.event_key, notice.step_id),
-    )
+    notices = _due_notices(state, due, now)
 
     rank = {name: position for position, name in enumerate((*config.recipients, *config.fallback_recipients))}
     names = {item.recipient for item in due} | {notice.recipient for notice in notices}
@@ -506,6 +511,38 @@ def select_deliveries(state: NotifierState, config: NotifierConfig, now: datetim
         if notice_keys:
             deliveries.append(Delivery(recipient=recipient, step_keys=(), notice_keys=notice_keys))
     return deliveries
+
+
+def _due_notices(state: NotifierState, due: Sequence[PendingItem], now: datetime) -> list[MissedNotice]:
+    """Choose the "missed" notices to attempt now.
+
+    A recipient that gets a later step of the event in the same pass does not also get its own notice: the step drops it
+    once delivered (see ``_after_step_sent``). A fallback notice is always attempted.
+
+    Args:
+        state (NotifierState): The state.
+        due (Sequence[PendingItem]): The steps selected for this pass.
+        now (datetime): The current time.
+
+    Returns:
+        list[MissedNotice]: The notices, oldest first.
+
+    """
+    latest_order: dict[tuple[str, str], int] = {}
+    for item in due:
+        group = (item.event_key, item.recipient)
+        latest_order[group] = max(latest_order.get(group, _step_order(item.step_id)), _step_order(item.step_id))
+    notices = [
+        notice
+        for notice in state.missed.values()
+        if notice.created_at <= now < notice.expire_at
+        and (
+            notice.is_fallback
+            or latest_order.get((notice.event_key, notice.recipient), _step_order(notice.step_id))
+            <= _step_order(notice.step_id)
+        )
+    ]
+    return sorted(notices, key=lambda notice: (notice.created_at, notice.event_key, notice.step_id))
 
 
 def _sort_key(item: PendingItem) -> tuple[datetime, int, str]:
@@ -527,7 +564,7 @@ def _after_step_sent(
     """Tidy the queue of an event and a recipient after one of its steps was delivered.
 
     With ``latest_only`` the earlier queued steps become superseded. The recipient has now heard about the event, so its
-    own queued "missed" notices are dropped; fallback notices are kept.
+    own queued "missed" notices for an earlier step are dropped; fallback notices are kept.
 
     Args:
         state (NotifierState): The state, changed in place.
@@ -551,7 +588,12 @@ def _after_step_sent(
                 _ledger_put(state, key, Outcome.SUPERSEDED, now, item.expire_at)
                 transitions.append(_transition(TransitionKind.SUPERSEDED, key, item.event.summary))
     for key, notice in list(state.missed.items()):
-        if notice.event_key == sent.event_key and notice.recipient == sent.recipient and not notice.is_fallback:
+        if (
+            notice.event_key == sent.event_key
+            and notice.recipient == sent.recipient
+            and not notice.is_fallback
+            and _step_order(notice.step_id) < _step_order(sent.step_id)
+        ):
             del state.missed[key]
             transitions.append(_transition(TransitionKind.NOTICE_DROPPED, key, notice.event.summary))
     return transitions
@@ -705,7 +747,7 @@ def purge_ledger(state: NotifierState, now: datetime) -> None:
 def clear_queue(state: NotifierState, config: NotifierConfig, now: datetime) -> int:  # noqa: ARG001
     """Empty the queue: cancel every pending step and drop every "missed" notice.
 
-    A cancelled step is entered in the ledger as ``CANCELLED``, so it is not queued again.
+    A cleared step is entered in the ledger as ``DISMISSED``, so it is not queued again.
 
     Args:
         state (NotifierState): The state, changed in place.
@@ -718,7 +760,7 @@ def clear_queue(state: NotifierState, config: NotifierConfig, now: datetime) -> 
     """
     count = len(state.pending) + len(state.missed)
     for key, item in state.pending.items():
-        _ledger_put(state, key, Outcome.CANCELLED, now, item.expire_at)
+        _ledger_put(state, key, Outcome.DISMISSED, now, item.expire_at)
     state.pending.clear()
     state.missed.clear()
     return count

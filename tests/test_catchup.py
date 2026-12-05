@@ -212,11 +212,62 @@ def test_reconcile_is_idempotent() -> None:
     assert state.pending == before
 
 
-def test_reconcile_skips_a_step_found_in_the_ledger() -> None:
-    """A step that already ended for the recipient is never queued again."""
-    state = state_with(ledger("o-15", Outcome.SENT), ledger("o0", Outcome.CANCELLED))
+@pytest.mark.parametrize("outcome", [Outcome.SENT, Outcome.EXPIRED, Outcome.SUPERSEDED, Outcome.DISMISSED])
+def test_reconcile_skips_a_step_found_in_the_ledger(outcome: Outcome) -> None:
+    """A step that ended for the recipient, other than cancelled, is never queued again."""
+    state = state_with(ledger("o-15", outcome), ledger("o0", outcome))
 
     assert not run(state, at(5))
+    assert not state.pending
+    assert state.ledger[(KEY, "o0", "alice")].outcome == outcome
+
+
+def test_reconcile_requeues_a_cancelled_step_when_the_event_is_back() -> None:
+    """A step cancelled because its event vanished is queued again if the event returns while the step is due."""
+    state = state_with(ledger("o-15", Outcome.SENT), ledger("o0", Outcome.CANCELLED))
+
+    transitions = run(state, at(5))
+
+    assert kinds(transitions) == [("added", "o0", "alice")]
+    assert list(state.pending) == [(KEY, "o0", "alice")]
+    assert (KEY, "o0", "alice") not in state.ledger
+    assert (KEY, "o-15", "alice") in state.ledger
+
+
+@pytest.mark.parametrize("minutes", [-1, 30, 31])
+def test_reconcile_leaves_a_cancelled_step_that_is_not_due(minutes: float) -> None:
+    """A cancelled step stays in the ledger when it is not due yet, or its expiry has passed."""
+    state = state_with(ledger("o-15", Outcome.SENT), ledger("o0", Outcome.CANCELLED))
+
+    transitions = run(state, at(minutes))
+
+    assert ("added", "o0", "alice") not in kinds(transitions)
+    assert (KEY, "o0", "alice") not in state.pending
+    assert state.ledger[(KEY, "o0", "alice")].outcome == Outcome.CANCELLED
+
+
+def test_reconcile_cancel_then_event_back_round_trip() -> None:
+    """A deleted event cancels its step, and the event coming back while it is still due queues it again."""
+    state = NotifierState.empty()
+    run(state, at(5))
+    assert run(state, at(6), events=())
+    assert not state.pending
+
+    transitions = run(state, at(7))
+
+    assert ("added", "o0", "alice") in kinds(transitions)
+    assert (KEY, "o0", "alice") in state.pending
+    assert (KEY, "o0", "alice") not in state.ledger
+
+
+def test_reconcile_requeued_cancelled_step_is_superseded_by_a_later_delivered_step() -> None:
+    """With ``latest_only`` a cancelled step that returns is superseded when a later step was delivered."""
+    state = state_with(ledger("o-15", Outcome.CANCELLED), ledger("o0", Outcome.SENT))
+
+    transitions = run(state, at(5))
+
+    assert kinds(transitions) == [("superseded", "o-15", "alice")]
+    assert state.ledger[(KEY, "o-15", "alice")].outcome == Outcome.SUPERSEDED
     assert not state.pending
 
 
@@ -781,6 +832,91 @@ def test_select_notice_only_recipient_with_grouping() -> None:
     assert _step_keys(select_deliveries(state, config, at(31))) == [("carol", (), ("o0",))]
 
 
+def _notice_case(state: NotifierState, *, group: bool, catch_up: CatchUp, now: datetime) -> list[Delivery]:
+    """Return the deliveries of a state for a grouping and a catch-up mode."""
+    config = make_config(group=group, catch_up=catch_up, fallback_recipients=("carol",))
+    return select_deliveries(state, config, now)
+
+
+@pytest.mark.parametrize("catch_up", [CatchUp.LATEST_ONLY, CatchUp.ALL])
+@pytest.mark.parametrize("group", [False, True])
+def test_select_skips_the_own_notice_when_a_later_step_is_selected(group: bool, catch_up: CatchUp) -> None:
+    """A recipient that gets a later step of the event in the same pass does not also get its own earlier notice."""
+    state = state_with(pending("o30", 30), notice("alice", step_id="o0", created=10))
+
+    deliveries = _notice_case(state, group=group, catch_up=catch_up, now=at(35))
+
+    assert _step_keys(deliveries) == [("alice", ("o30",), ())]
+    assert (KEY, "o0", "alice") in state.missed
+
+
+@pytest.mark.parametrize("catch_up", [CatchUp.LATEST_ONLY, CatchUp.ALL])
+def test_select_skips_the_own_notice_when_one_of_several_steps_is_later(catch_up: CatchUp) -> None:
+    """The notice is skipped when any selected step of the event is later than its step, even if others are earlier."""
+    state = state_with(pending("o-15", -15, expiry=60), pending("o15", 15), notice("alice", step_id="o0", created=10))
+
+    deliveries = _notice_case(state, group=False, catch_up=catch_up, now=at(20))
+
+    assert all(not delivery.notice_keys for delivery in deliveries)
+    assert (KEY, "o15", "alice") in deliveries[-1].step_keys
+
+
+@pytest.mark.parametrize("catch_up", [CatchUp.LATEST_ONLY, CatchUp.ALL])
+def test_select_keeps_the_notice_when_the_due_step_is_earlier(catch_up: CatchUp) -> None:
+    """A due step earlier than the notice's step does not hide the notice (ungrouped: two deliveries)."""
+    state = state_with(pending("o0", 0, expiry=60), notice("alice", step_id="o30", created=10))
+
+    deliveries = _notice_case(state, group=False, catch_up=catch_up, now=at(20))
+
+    assert _step_keys(deliveries) == [("alice", ("o0",), ()), ("alice", (), ("o30",))]
+
+
+@pytest.mark.parametrize("catch_up", [CatchUp.LATEST_ONLY, CatchUp.ALL])
+def test_select_keeps_the_notice_when_the_due_step_is_earlier_grouped(catch_up: CatchUp) -> None:
+    """With grouping the earlier step and the notice travel in the same delivery."""
+    state = state_with(pending("o0", 0, expiry=60), notice("alice", step_id="o30", created=10))
+
+    deliveries = _notice_case(state, group=True, catch_up=catch_up, now=at(20))
+
+    assert _step_keys(deliveries) == [("alice", ("o0",), ("o30",))]
+
+
+def test_select_keeps_the_notice_of_the_same_step() -> None:
+    """A step and a notice of the same step id are both attempted."""
+    state = state_with(pending("o0", 0, expiry=60), notice("alice", step_id="o0", created=10))
+
+    deliveries = _notice_case(state, group=True, catch_up=CatchUp.LATEST_ONLY, now=at(20))
+
+    assert _step_keys(deliveries) == [("alice", ("o0",), ("o0",))]
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_select_keeps_a_fallback_notice_when_a_later_step_is_selected(group: bool) -> None:
+    """A fallback notice is always attempted, even when the same name gets a later step of the event."""
+    state = state_with(pending("o30", 30, "carol"), notice("carol", step_id="o0", is_fallback=True, created=10))
+
+    deliveries = _notice_case(state, group=group, catch_up=CatchUp.LATEST_ONLY, now=at(35))
+
+    assert [key for delivery in deliveries for key in delivery.notice_keys] == [(KEY, "o0", "carol")]
+
+
+def test_select_skips_only_the_notice_of_the_recipient_that_gets_the_later_step() -> None:
+    """Another recipient's notice, or another event's notice, is not affected by a later step."""
+    state = state_with(
+        pending("o30", 30),
+        notice("alice", step_id="o0", created=10),
+        notice("alice", step_id="o0", created=10, event=OTHER),
+        notice("bob", step_id="o0", created=10),
+    )
+    config = make_config(recipients=("alice", "bob"))
+
+    deliveries = select_deliveries(state, config, at(35))
+
+    assert sorted(key for delivery in deliveries for key in delivery.notice_keys) == sorted(
+        [(OTHER_KEY, "o0", "alice"), (KEY, "o0", "bob")]
+    )
+
+
 def test_select_nothing() -> None:
     """An empty state gives no delivery."""
     assert not select_deliveries(NotifierState.empty(), make_config(), at(0))
@@ -867,6 +1003,43 @@ def test_apply_success_drops_the_own_notices_but_not_the_fallback_ones() -> None
 
     assert kinds(transitions) == [("sent", "o30", "alice"), ("notice_dropped", "o0", "alice")]
     assert set(state.missed) == {(OTHER_KEY, "o0", "alice"), (KEY, "o0", "carol"), (KEY, "o0", "bob")}
+
+
+def test_apply_success_leaves_a_notice_of_a_later_step_alone() -> None:
+    """A delivered step does not drop the recipient's notice of a step that comes after it."""
+    state = state_with(pending("o-15", -15), notice("alice", step_id="o0"))
+    delivery = Delivery("alice", ((KEY, "o-15", "alice"),), ())
+
+    transitions = apply_result(state, delivery, OK, make_config(), at(3))
+
+    assert kinds(transitions) == [("sent", "o-15", "alice")]
+    assert list(state.missed) == [(KEY, "o0", "alice")]
+
+
+def test_apply_success_drops_a_notice_of_an_earlier_step() -> None:
+    """A delivered step drops the recipient's notice of an earlier step."""
+    state = state_with(pending("o15", 15), notice("alice", step_id="o0"))
+    delivery = Delivery("alice", ((KEY, "o15", "alice"),), ())
+
+    transitions = apply_result(state, delivery, OK, make_config(), at(16))
+
+    assert kinds(transitions) == [("sent", "o15", "alice"), ("notice_dropped", "o0", "alice")]
+    assert not state.missed
+
+
+def test_apply_success_grouped_early_step_and_later_notice() -> None:
+    """A grouped delivery of an early step and the notice of the start step sends both and drops nothing."""
+    state = state_with(pending("o-15", -15), notice("alice", step_id="o0", created=0))
+    delivery = Delivery("alice", ((KEY, "o-15", "alice"),), ((KEY, "o0", "alice"),))
+
+    transitions = apply_result(state, delivery, OK, make_config(group=True), at(3))
+
+    assert [(t.kind, t.step_id, t.is_notice) for t in transitions] == [
+        (TransitionKind.SENT, "o-15", False),
+        (TransitionKind.SENT, "o0", True),
+    ]
+    assert not state.missed
+    assert not state.pending
 
 
 def test_apply_success_skips_a_step_no_longer_queued() -> None:
@@ -1076,6 +1249,36 @@ def test_apply_config_recipient_turned_fallback() -> None:
     assert list(state.missed) == [(OTHER_KEY, "o0", "bob")]
 
 
+def test_apply_config_missed_disabled_empties_the_notices() -> None:
+    """Turning the notices off drops every queued notice, own and fallback, and leaves the pending steps alone."""
+    state = state_with(
+        pending("o0", 0),
+        pending("o-15", -15, "bob"),
+        notice("alice"),
+        notice("bob", event=OTHER),
+        notice("carol", is_fallback=True),
+    )
+    config = make_config(recipients=("alice", "bob"), fallback_recipients=("carol",), missed_enabled=False)
+    before = dict(state.pending)
+
+    apply_config(state, config)
+
+    assert not state.missed
+    assert state.pending == before
+    assert not state.ledger
+
+
+def test_apply_config_missed_enabled_keeps_the_notices() -> None:
+    """With the notices on, the notices of the current recipients stay."""
+    state = state_with(pending("o0", 0), notice("alice"), notice("carol", is_fallback=True))
+    config = make_config(fallback_recipients=("carol",), missed_enabled=True)
+
+    apply_config(state, config)
+
+    assert set(state.missed) == {(KEY, "o0", "alice"), (KEY, "o0", "carol")}
+    assert list(state.pending) == [(KEY, "o0", "alice")]
+
+
 @pytest.mark.parametrize(
     ("mode", "kept"),
     [(AllDayMode.NOTIFY, {"o0", "d1", "d0"}), (AllDayMode.IGNORE, {"o0"})],
@@ -1093,7 +1296,7 @@ def test_apply_config_all_day_mode(mode: AllDayMode, kept: set[str]) -> None:
 
 
 def test_clear_queue() -> None:
-    """Pending steps are cancelled in the ledger, notices are dropped, and the number removed is returned."""
+    """Pending steps are dismissed in the ledger, notices are dropped, and the number removed is returned."""
     state = state_with(pending("o0", 0), pending("o-15", -15, "bob"), notice("alice"), ledger("o30", Outcome.SENT))
 
     removed = clear_queue(state, make_config(), at(5))
@@ -1101,15 +1304,15 @@ def test_clear_queue() -> None:
     assert removed == 3
     assert not state.pending
     assert not state.missed
-    assert state.ledger[(KEY, "o0", "alice")].outcome == Outcome.CANCELLED
-    assert state.ledger[(KEY, "o-15", "bob")].outcome == Outcome.CANCELLED
+    assert state.ledger[(KEY, "o0", "alice")].outcome == Outcome.DISMISSED
+    assert state.ledger[(KEY, "o-15", "bob")].outcome == Outcome.DISMISSED
     assert state.ledger[(KEY, "o0", "alice")].at == at(5)
     assert state.ledger[(KEY, "o0", "alice")].purge_after == at(30) + LEDGER_RETENTION
     assert state.ledger[(KEY, "o30", "alice")].outcome == Outcome.SENT
 
 
 def test_clear_queue_prevents_the_steps_from_coming_back() -> None:
-    """After a clear, the next pass does not queue the cancelled steps again."""
+    """After a clear, the next pass does not queue the dismissed steps again, even with the event still there."""
     state = NotifierState.empty()
     run(state, at(5))
 
