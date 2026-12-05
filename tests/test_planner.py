@@ -252,8 +252,8 @@ def test_read_window_with_a_long_lead_and_a_late_reminder() -> None:
 
     window = read_window(config, NOW, None, TZ)
 
-    assert window.end == NOW + timedelta(days=28, minutes=1)
-    assert window.start == NOW - timedelta(minutes=150)
+    assert window.end == NOW.astimezone(UTC) + timedelta(days=28, minutes=1)
+    assert window.start == NOW.astimezone(UTC) - timedelta(minutes=150)
 
 
 def test_read_window_positive_offsets_only() -> None:
@@ -313,8 +313,8 @@ def test_read_window_all_day_does_not_shrink_a_wide_timed_window() -> None:
 
     window = read_window(config, NOW, None, TZ)
 
-    assert window.end == NOW + timedelta(days=28, minutes=1)
-    assert window.start == datetime(2027, 3, 9, 0, 0, tzinfo=TZ) - timedelta(hours=100)
+    assert window.end == NOW.astimezone(UTC) + timedelta(days=28, minutes=1)
+    assert window.start == datetime(2027, 3, 9, 0, 0, tzinfo=TZ).astimezone(UTC) - timedelta(hours=100)
 
 
 def test_read_window_after_an_outage_extends_back_to_the_last_scan() -> None:
@@ -370,6 +370,128 @@ def test_read_window_outage_with_all_day_events() -> None:
     assert window.start == last_scan - timedelta(minutes=30)
 
 
+def _paris(*args: int, fold: int = 0) -> datetime:
+    """Return an aware Paris datetime, with the fold given for an ambiguous time."""
+    return datetime(*args, tzinfo=TZ, fold=fold)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("now", "reminder", "expiry_hours", "start", "end"),
+    [
+        # Spring forward (2027-03-28, 02:00 CET -> 03:00 CEST): the day has 23 hours.
+        (
+            _paris(2027, 3, 27, 12, 0),
+            -1440,
+            0.5,
+            datetime(2027, 3, 27, 10, 30, tzinfo=UTC),
+            datetime(2027, 3, 28, 11, 1, tzinfo=UTC),
+        ),
+        (
+            _paris(2027, 3, 28, 12, 0),
+            -15,
+            24,
+            datetime(2027, 3, 27, 10, 0, tzinfo=UTC),
+            datetime(2027, 3, 28, 10, 16, tzinfo=UTC),
+        ),
+        (
+            _paris(2027, 3, 28, 3, 10),
+            -15,
+            0.5,
+            datetime(2027, 3, 28, 0, 40, tzinfo=UTC),
+            datetime(2027, 3, 28, 1, 26, tzinfo=UTC),
+        ),
+        # Autumn fall-back (2026-10-25, 03:00 CEST -> 02:00 CET): the day has 25 hours.
+        (
+            _paris(2026, 10, 24, 12, 0),
+            -1440,
+            0.5,
+            datetime(2026, 10, 24, 9, 30, tzinfo=UTC),
+            datetime(2026, 10, 25, 10, 1, tzinfo=UTC),
+        ),
+        (
+            _paris(2026, 10, 25, 12, 0),
+            -15,
+            24,
+            datetime(2026, 10, 24, 11, 0, tzinfo=UTC),
+            datetime(2026, 10, 25, 11, 16, tzinfo=UTC),
+        ),
+        (
+            _paris(2026, 10, 25, 2, 40, fold=1),
+            -15,
+            0.5,
+            datetime(2026, 10, 25, 1, 10, tzinfo=UTC),
+            datetime(2026, 10, 25, 1, 56, tzinfo=UTC),
+        ),
+    ],
+)
+def test_read_window_across_a_time_change(
+    now: datetime, reminder: int, expiry_hours: float, start: datetime, end: datetime
+) -> None:
+    """The window is exact elapsed time across a time change, and its bounds are in UTC."""
+    config = make_config(reminders=(ReminderRule(reminder, "x"),), expiry_hours=expiry_hours, **TIMED_ONLY)
+
+    window = read_window(config, now, None, TZ)
+
+    assert (window.start, window.end) == (start, end)
+    assert window.start.utcoffset() == timedelta(0)
+    assert window.end.utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize(
+    ("now", "last_scan", "start"),
+    [
+        # The outage reaches back across the autumn change; the extension is the last scan minus the expiry.
+        (
+            _paris(2026, 10, 25, 12, 0),
+            _paris(2026, 10, 24, 12, 0),
+            datetime(2026, 10, 24, 9, 30, tzinfo=UTC),
+        ),
+        # An older scan is capped at exactly 7 days of elapsed time (11:00 UTC), not 7 days of wall-clock.
+        (
+            _paris(2026, 10, 28, 12, 0),
+            _paris(2026, 10, 1, 12, 0),
+            datetime(2026, 10, 21, 11, 0, tzinfo=UTC),
+        ),
+        # Same, across the spring change.
+        (
+            _paris(2027, 3, 31, 12, 0),
+            _paris(2027, 3, 1, 12, 0),
+            datetime(2027, 3, 24, 10, 0, tzinfo=UTC),
+        ),
+    ],
+)
+def test_read_window_outage_across_a_time_change(now: datetime, last_scan: datetime, start: datetime) -> None:
+    """The outage extension and its 7-day cap are exact elapsed times in UTC."""
+    window = read_window(make_config(**TIMED_ONLY), now, last_scan, TZ)
+
+    assert window.start == start
+    assert window.start.utcoffset() == timedelta(0)
+
+
+def test_read_window_all_day_bounds_on_a_spring_forward_day() -> None:
+    """The all-day bounds are the local midnights, as exact UTC instants, on a 23-hour day."""
+    now = _paris(2027, 3, 28, 12, 0)
+
+    window = read_window(make_config(), now, None, TZ)
+
+    # Midnight of the 27th is CET (+1), midnight of the 30th is CEST (+2).
+    assert window.start == datetime(2027, 3, 26, 22, 30, tzinfo=UTC)
+    assert window.end == datetime(2027, 3, 29, 22, 0, tzinfo=UTC)
+    assert window.start.utcoffset() == timedelta(0)
+    assert window.end.utcoffset() == timedelta(0)
+
+
+def test_read_window_all_day_bounds_on_an_autumn_fall_back_day() -> None:
+    """The all-day bounds are the local midnights, as exact UTC instants, on a 25-hour day."""
+    now = _paris(2026, 10, 25, 12, 0)
+
+    window = read_window(make_config(), now, None, TZ)
+
+    # Midnight of the 24th is CEST (+2), midnight of the 27th is CET (+1).
+    assert window.start == datetime(2026, 10, 23, 21, 30, tzinfo=UTC)
+    assert window.end == datetime(2026, 10, 26, 23, 0, tzinfo=UTC)
+
+
 # --- ReadWindow.covers -----------------------------------------------------------------------------------------------
 
 
@@ -393,6 +515,59 @@ def test_read_window_outage_with_all_day_events() -> None:
 def test_read_window_covers(start: datetime, end: datetime, expected: bool) -> None:
     """An event is covered when it ends after the window start and starts before the window end (both exclusive)."""
     window = ReadWindow(start=datetime(2027, 3, 10, 11, 30, tzinfo=TZ), end=datetime(2027, 3, 10, 12, 16, tzinfo=TZ))
+
+    assert window.covers(make_event(start, end)) is expected
+
+
+@pytest.mark.parametrize(
+    ("window_start", "window_end", "start", "end", "expected"),
+    [
+        # The event is over before the window starts (00:30 UTC against 01:10 UTC); the wall clock says 02:40 > 02:10.
+        (
+            _paris(2026, 10, 25, 2, 10, fold=1),
+            _paris(2026, 10, 25, 2, 50, fold=1),
+            _paris(2026, 10, 25, 2, 30),
+            _paris(2026, 10, 25, 2, 40),
+            False,
+        ),
+        # The event starts after the window ends (01:15 UTC against 00:20 UTC); the wall clock says 02:15 < 02:20.
+        (
+            _paris(2026, 10, 25, 2, 10),
+            _paris(2026, 10, 25, 2, 20),
+            _paris(2026, 10, 25, 2, 15, fold=1),
+            _paris(2026, 10, 25, 2, 25, fold=1),
+            False,
+        ),
+        # The event starts in the first pass of 02:xx and ends in the second: it overlaps although it looks short.
+        (
+            _paris(2026, 10, 25, 2, 40, fold=1),
+            _paris(2026, 10, 25, 2, 50, fold=1),
+            _paris(2026, 10, 25, 2, 5),
+            _paris(2026, 10, 25, 2, 45, fold=1),
+            True,
+        ),
+        # The event ends at the window start exactly: not covered; one second later: covered.
+        (
+            _paris(2026, 10, 25, 2, 0, fold=1),
+            _paris(2026, 10, 25, 3, 0),
+            _paris(2026, 10, 25, 1, 0),
+            _paris(2026, 10, 25, 2, 0, fold=1),
+            False,
+        ),
+        (
+            _paris(2026, 10, 25, 2, 0, fold=1),
+            _paris(2026, 10, 25, 3, 0),
+            _paris(2026, 10, 25, 1, 0),
+            _paris(2026, 10, 25, 2, 0, 1, fold=1),
+            True,
+        ),
+    ],
+)
+def test_read_window_covers_across_the_autumn_fold(
+    window_start: datetime, window_end: datetime, start: datetime, end: datetime, expected: bool
+) -> None:
+    """Datetimes sharing a time zone are compared as instants, whatever their fold."""
+    window = ReadWindow(start=window_start, end=window_end)
 
     assert window.covers(make_event(start, end)) is expected
 
@@ -429,6 +604,50 @@ def test_event_status_timed(now: datetime, expected: EventStatus) -> None:
 def test_event_status_all_day_exclusive_end(now: datetime, expected: EventStatus) -> None:
     """The end of an all-day event is the local midnight after its last day, exclusive."""
     assert event_status(make_event(date(2027, 3, 12), all_day=True), now) == expected
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "now", "expected"),
+    [
+        # Same time zone, ambiguous 02:xx: the first pass is 00:xx UTC, the second 01:xx UTC.
+        (
+            _paris(2026, 10, 25, 2, 10, fold=1),
+            _paris(2026, 10, 25, 2, 40, fold=1),
+            _paris(2026, 10, 25, 2, 30),
+            EventStatus.FUTURE,
+        ),
+        (
+            _paris(2026, 10, 25, 2, 10),
+            _paris(2026, 10, 25, 2, 20, fold=1),
+            _paris(2026, 10, 25, 2, 30),
+            EventStatus.ONGOING,
+        ),
+        (
+            _paris(2026, 10, 25, 2, 10),
+            _paris(2026, 10, 25, 2, 20, fold=1),
+            _paris(2026, 10, 25, 2, 15, fold=1),
+            EventStatus.ONGOING,
+        ),
+        (
+            _paris(2026, 10, 25, 2, 10),
+            _paris(2026, 10, 25, 2, 20, fold=1),
+            _paris(2026, 10, 25, 2, 20, fold=1),
+            EventStatus.PAST,
+        ),
+        (
+            _paris(2026, 10, 25, 2, 10),
+            _paris(2026, 10, 25, 2, 20),
+            _paris(2026, 10, 25, 2, 15, fold=1),
+            EventStatus.PAST,
+        ),
+        (_paris(2026, 10, 25, 2, 10), _paris(2026, 10, 25, 2, 40), _paris(2026, 10, 25, 2, 10), EventStatus.ONGOING),
+    ],
+)
+def test_event_status_across_the_autumn_fold(
+    start: datetime, end: datetime, now: datetime, expected: EventStatus
+) -> None:
+    """The status compares instants, not wall-clock times, even when all three share a time zone."""
+    assert event_status(make_event(start, end), now) == expected
 
 
 # --- choose_text -----------------------------------------------------------------------------------------------------

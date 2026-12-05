@@ -47,7 +47,10 @@ class ReadWindow:
             bool: True when the event ends after the window start and starts before the window end.
 
         """
-        return event.end > self.start and event.start < self.end
+        # In UTC, so a comparison between datetimes sharing a time zone is never a wall-clock one (autumn fold).
+        start = self.start.astimezone(UTC)
+        end = self.end.astimezone(UTC)
+        return event.end.astimezone(UTC) > start and event.start.astimezone(UTC) < end
 
 
 def _local_midnight(day: date, tz: tzinfo) -> datetime:
@@ -81,6 +84,10 @@ def read_window(config: NotifierConfig, now: datetime, last_scan_at: datetime | 
         ReadWindow: The window.
 
     """
+    # Arithmetic on aware datetimes that share a zone is wall-clock; do it in UTC so it is exact across a DST change.
+    now = now.astimezone(UTC)
+    if last_scan_at is not None:
+        last_scan_at = last_scan_at.astimezone(UTC)
     offsets = [rule.offset for rule in config.reminders]
     max_before = max(0, -min(offsets)) if offsets else 0
     max_after = max(0, *offsets) if offsets else 0
@@ -91,9 +98,9 @@ def read_window(config: NotifierConfig, now: datetime, last_scan_at: datetime | 
     if config.all_day_mode == AllDayMode.NOTIFY and config.all_day_reminders:
         today = now.astimezone(tz).date()
         max_days = max(rule.days for rule in config.all_day_reminders)
-        end = max(end, _local_midnight(today + timedelta(days=max_days + 1), tz))
+        end = max(end, _local_midnight(today + timedelta(days=max_days + 1), tz).astimezone(UTC))
         # The d0 step of yesterday may still be due.
-        start = min(start, _local_midnight(today - _ONE_DAY, tz) - config.expiry)
+        start = min(start, _local_midnight(today - _ONE_DAY, tz).astimezone(UTC) - config.expiry)
 
     if last_scan_at is not None and last_scan_at < start:
         extended = last_scan_at - config.expiry - timedelta(minutes=max_after)
@@ -198,9 +205,10 @@ def event_status(event: CalendarEventData, now: datetime) -> EventStatus:
         EventStatus: ``FUTURE`` before the start, ``ONGOING`` from the start until the end, then ``PAST``.
 
     """
-    if now < event.start:
+    now = now.astimezone(UTC)
+    if now < event.start.astimezone(UTC):
         return EventStatus.FUTURE
-    if now < event.end:
+    if now < event.end.astimezone(UTC):
         return EventStatus.ONGOING
     return EventStatus.PAST
 
