@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 import re
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final
 
 from .const import (
     CONF_ALL_DAY_MODE,
@@ -35,15 +35,45 @@ from .const import (
     TEXT_MAX_LEN,
     AllDayMode,
 )
-from .models import AllDayRule, ReminderRule
+from .models import AllDayRule, ReminderRule, normalize_service_name, normalize_service_names
 from .templates import KNOWN_MARKERS, MISSED_MARKERS, TemplateError, truncate, validate_template
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+__all__ = [
+    "ERROR_DUPLICATE_DAYS",
+    "ERROR_DUPLICATE_OFFSET",
+    "ERROR_EMPTY_TEXT",
+    "ERROR_FALLBACK_OVERLAP",
+    "ERROR_INVALID_DAYS",
+    "ERROR_INVALID_EXPIRY",
+    "ERROR_INVALID_LINE",
+    "ERROR_INVALID_OFFSET",
+    "ERROR_INVALID_SERVICE",
+    "ERROR_INVALID_TEMPLATE",
+    "ERROR_MISSED_REQUIRES_DAY0",
+    "ERROR_MISSED_REQUIRES_START",
+    "ERROR_NO_RECIPIENTS",
+    "ERROR_NO_REMINDERS",
+    "ERROR_TEXT_TOO_LONG",
+    "ERROR_UNKNOWN_MARKER",
+    "FieldError",
+    "OptionsInvalid",
+    "format_all_day_lines",
+    "format_reminder_lines",
+    "normalize_service_name",
+    "normalize_service_names",
+    "parse_all_day_lines",
+    "parse_reminder_lines",
+    "validate_general",
+    "validate_rules",
+    "validate_texts",
+]
+
 _INTEGER: Final = re.compile(r"[+-]?[0-9]+")
 _LINE_PLACEHOLDER_MAX_LEN: Final = 60
-_NOTIFY_PREFIX: Final = "notify."
+_SERVICE_SLUG: Final = re.compile(r"[a-z0-9_]+")
 
 ERROR_INVALID_LINE: Final = "invalid_line"
 ERROR_INVALID_OFFSET: Final = "invalid_offset"
@@ -60,6 +90,7 @@ ERROR_MISSED_REQUIRES_DAY0: Final = "missed_requires_day0_reminder"
 ERROR_INVALID_EXPIRY: Final = "invalid_expiry"
 ERROR_NO_RECIPIENTS: Final = "no_recipients"
 ERROR_FALLBACK_OVERLAP: Final = "fallback_overlap"
+ERROR_INVALID_SERVICE: Final = "invalid_service"
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,20 +126,6 @@ class OptionsInvalid(ValueError):  # noqa: N818
         """
         super().__init__(", ".join(f"{error.field}: {error.code}" for error in errors))
         self.errors = errors
-
-
-def normalize_service_name(value: str) -> str:
-    """Normalise a notify service name typed by the user.
-
-    Args:
-        value (str): The name, e.g. `` Notify.Mobile_App_Pixel ``.
-
-    Returns:
-        str: The name stripped, in lower case, without a leading ``notify.``.
-
-    """
-    name = value.strip().lower()
-    return name.removeprefix(_NOTIFY_PREFIX)
 
 
 def _text_errors(field_name: str, text: str, allowed: frozenset[str]) -> list[FieldError]:
@@ -328,21 +345,6 @@ def _hours_text(value: float) -> str:
     return f"{value:g}"
 
 
-def _names(raw: Any) -> list[str]:
-    """Return the normalised service names of a form field.
-
-    Args:
-        raw (Any): The value of the field.
-
-    Returns:
-        list[str]: The names, empty when the value is absent or not a list.
-
-    """
-    if not isinstance(raw, list | tuple):
-        return []
-    return [normalize_service_name(str(name)) for name in cast("list[Any]", raw)]
-
-
 def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
     """Validate the recipients and the expiry fields.
 
@@ -357,13 +359,19 @@ def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
 
     """
     errors: list[FieldError] = []
-    recipients = _names(user_input.get(CONF_RECIPIENTS))
-    fallback = _names(user_input.get(CONF_FALLBACK_RECIPIENTS))
+    recipients = normalize_service_names(user_input.get(CONF_RECIPIENTS))
+    fallback = normalize_service_names(user_input.get(CONF_FALLBACK_RECIPIENTS))
     if not recipients:
         errors.append(FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS))
+    for key, names in ((CONF_RECIPIENTS, recipients), (CONF_FALLBACK_RECIPIENTS, fallback)):
+        errors.extend(
+            FieldError(key, ERROR_INVALID_SERVICE, {"service": name})
+            for name in names
+            if not _SERVICE_SLUG.fullmatch(name)
+        )
     errors.extend(
         FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_FALLBACK_OVERLAP, {"service": name})
-        for name in dict.fromkeys(fallback)
+        for name in fallback
         if name in recipients
     )
     for key in (CONF_EXPIRY_HOURS, CONF_MISSED_EXPIRY_HOURS):

@@ -45,6 +45,8 @@ from custom_components.calendar_nevermiss.models import (
     event_from_response_item,
     event_key,
     hours_to_timedelta,
+    normalize_service_name,
+    normalize_service_names,
     parse_get_events_response,
     strip_defaults,
 )
@@ -269,6 +271,7 @@ def test_from_entry_rules_not_a_list(raw: Any) -> None:
     [
         (CONF_RECIPIENTS, "alice", "recipients", ()),
         (CONF_RECIPIENTS, ("alice", 3), "recipients", ("alice", "3")),
+        (CONF_RECIPIENTS, ["Notify.Alice", " bob ", "alice", "", "notify."], "recipients", ("alice", "bob")),
         (CONF_FALLBACK_RECIPIENTS, None, "fallback_recipients", ()),
         (CONF_EXPIRY_HOURS, True, "expiry_hours", 0.5),
         (CONF_EXPIRY_HOURS, "2", "expiry_hours", 0.5),
@@ -291,6 +294,19 @@ def test_from_entry_malformed_scalars(option: str, raw: Any, attribute: str, exp
     assert getattr(config, attribute) == expected
 
 
+def test_from_entry_normalises_and_dedupes_the_names() -> None:
+    """The stored names are cleaned the same way as in the form, for the recipients and the fallbacks."""
+    options = {
+        CONF_RECIPIENTS: ["Notify.Alice", "bob", "ALICE", " "],
+        CONF_FALLBACK_RECIPIENTS: [" notify.Carol", "carol", "", "dave"],
+    }
+
+    config = NotifierConfig.from_entry(ENTRY_DATA, options, DEFAULT_TEXTS)
+
+    assert config.recipients == ("alice", "bob")
+    assert config.fallback_recipients == ("carol", "dave")
+
+
 def test_from_entry_time_drops_timezone_and_fold() -> None:
     """The all-day time is a naive local time."""
     config = NotifierConfig.from_entry(ENTRY_DATA, {CONF_ALL_DAY_TIME: time(9, 0, tzinfo=UTC, fold=1)}, DEFAULT_TEXTS)
@@ -311,6 +327,41 @@ def test_rule_for() -> None:
     assert config.rule_for("o99") is None
     assert config.rule_for("d9") is None
     assert config.rule_for("") is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("mobile_app_pixel", "mobile_app_pixel"),
+        ("  Notify.Mobile_App_Pixel ", "mobile_app_pixel"),
+        ("notify.", ""),
+    ],
+)
+def test_normalize_service_name(value: str, expected: str) -> None:
+    """A name is stripped, lower-cased and loses a leading ``notify.``."""
+    assert normalize_service_name(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (["a", "notify.A"], ["a"]),
+        (["b", "a", "B"], ["b", "a"]),
+        (["", "  ", "notify.", "a"], ["a"]),
+        ([" Notify.X ", "y"], ["x", "y"]),
+        (("a", "b", "a"), ["a", "b"]),
+        ([1, "1"], ["1"]),
+        ([], []),
+        (["", " "], []),
+        ("a", []),
+        (None, []),
+        (5, []),
+        ({"a": 1}, []),
+    ],
+)
+def test_normalize_service_names(raw: Any, expected: list[str]) -> None:
+    """Names are normalised, blanks dropped, duplicates removed in order; a non-list gives an empty list."""
+    assert normalize_service_names(raw) == expected
 
 
 # --- default_options and strip_defaults ------------------------------------------------------------------------------
@@ -825,6 +876,20 @@ def test_state_round_trip() -> None:
 
     assert rebuilt == state
     assert rebuilt.to_dict() == data
+
+
+def test_state_round_trip_dismissed_ledger_entry() -> None:
+    """A ``dismissed`` ledger entry is stored as text and read back as such."""
+    state = _full_state()
+    key = ("k9", "o0", "alice")
+    state.ledger[key] = LedgerEntry("k9", "o0", "alice", Outcome.DISMISSED, NOW, NOW + timedelta(days=8))
+
+    data = state.to_dict()
+    rebuilt = NotifierState.from_dict(data, TZ)
+
+    assert any(record["outcome"] == "dismissed" for record in data["ledger"])
+    assert rebuilt.ledger[key].outcome is Outcome.DISMISSED
+    assert rebuilt == state
 
 
 def test_state_to_dict_is_json_ready_and_in_utc() -> None:

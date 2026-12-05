@@ -65,6 +65,7 @@ _LOGGER = logging.getLogger(__name__)
 type ItemKey = tuple[str, str, str]
 
 _ISO_DATE_LEN = 10
+_NOTIFY_PREFIX = "notify."
 
 
 class ModelError(Exception):
@@ -249,19 +250,51 @@ def _parse_rules(raw: Any, default: list[dict[str, Any]], key: str, text_default
     return rules
 
 
+def normalize_service_name(value: str) -> str:
+    """Normalise a notify service name typed by the user.
+
+    Args:
+        value (str): The name, e.g. `` Notify.Mobile_App_Pixel ``.
+
+    Returns:
+        str: The name stripped, in lower case, without a leading ``notify.``.
+
+    """
+    name = value.strip().lower()
+    return name.removeprefix(_NOTIFY_PREFIX)
+
+
+def normalize_service_names(raw: Any) -> list[str]:
+    """Normalise a list of notify service names typed by the user.
+
+    Each name is normalised with ``normalize_service_name``; blank names are dropped and duplicates removed, keeping
+    the first occurrence, so ``["a", "notify.A"]`` is one recipient.
+
+    Args:
+        raw (Any): The value of the field or of the stored option.
+
+    Returns:
+        list[str]: The cleaned names; empty when the value is absent or not a list.
+
+    """
+    if not isinstance(raw, list | tuple):
+        return []
+    names = (normalize_service_name(str(name)) for name in cast("list[Any]", raw))
+    return list(dict.fromkeys(name for name in names if name))
+
+
 def _as_names(raw: Any) -> tuple[str, ...]:
-    """Return a stored list of service names as a tuple of strings.
+    """Return a stored list of service names as a tuple of cleaned names.
 
     Args:
         raw (Any): The stored option.
 
     Returns:
-        tuple[str, ...]: The names, empty when the option is absent or malformed.
+        tuple[str, ...]: The names normalised (see ``normalize_service_names``), empty when the option is absent or
+        malformed.
 
     """
-    if isinstance(raw, list | tuple):
-        return tuple(str(name) for name in cast("list[Any]", raw))
-    return ()
+    return tuple(normalize_service_names(raw))
 
 
 def _as_float(raw: Any, default: float) -> float:
