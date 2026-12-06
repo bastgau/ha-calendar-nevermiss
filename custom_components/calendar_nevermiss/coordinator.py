@@ -40,7 +40,7 @@ from .const import (
     MESSAGE_MAX_LEN,
     TITLE_MAX_LEN,
 )
-from .planner import build_steps, choose_text, event_status, read_window
+from .planner import build_steps, choose_text, event_status, ignored_events, read_window
 from .sender import async_send
 from .templates import build_context, render, truncate
 
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .models import (
+        CalendarEventData,
         DefaultTexts,
         ErrorInfo,
         MissedNotice,
@@ -115,6 +116,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         _read_failing (bool): True during a streak of failed reads, so the warning is logged once per streak.
         _plan_failing (bool): True during a streak of passes whose planning raised, so it is logged once per streak.
         _pass_failing (bool): True during a streak of passes that failed unexpectedly, so it is logged once per streak.
+        _ignored_logged (set[str]): The keys of the ignored events already logged; in memory only, cleared on unload.
         _stopping (bool): True once the timers are cancelled; nothing is started after that.
         _unsub_started (Callable[[], None] | None): Cancels the wait for the start of Home Assistant.
         _unsub_tick (Callable[[], None] | None): Cancels the minute timer.
@@ -152,6 +154,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         self._read_failing = False
         self._plan_failing = False
         self._pass_failing = False
+        self._ignored_logged: set[str] = set()
         self._stopping = False
         self._unsub_started: Callable[[], None] | None = None
         self._unsub_tick: Callable[[], None] | None = None
@@ -222,6 +225,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
     def _async_cancel_timers(self) -> None:
         """Cancel the start listener and the minute timer, once."""
         self._stopping = True
+        self._ignored_logged.clear()
         if self._unsub_started is not None:
             self._unsub_started()
             self._unsub_started = None
@@ -347,7 +351,28 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             _LOGGER.info("The calendar %s is readable again", self._config.calendar_entity_id)
             self._read_failing = False
         self._plan_failing = False
+        self._log_ignored(events, tz)
         return steps, window
+
+    def _log_ignored(self, events: list[CalendarEventData], tz: tzinfo) -> None:
+        """Log, at info level, the events of an ignored kind whose "log ignored events" option is on.
+
+        Once per event key until the entry is unloaded. Only the title, the start and the kind are logged, never the
+        recipients.
+
+        Args:
+            events (list[CalendarEventData]): The events read from the calendar.
+            tz (tzinfo): The time zone of Home Assistant.
+
+        """
+        for event in ignored_events(events, self._config, self._ignored_logged):
+            start = event.start.astimezone(tz)
+            _LOGGER.info(
+                'Ignored %s event "%s" starting %s',
+                "all-day" if event.all_day else "timed",
+                event.summary,
+                start.date().isoformat() if event.all_day else start.isoformat(),
+            )
 
     async def _async_deliver(
         self, deliveries: list[Delivery], now: datetime, tz: tzinfo
