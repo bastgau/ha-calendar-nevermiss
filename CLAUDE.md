@@ -104,3 +104,6 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 - Logging of ignored events: level info, once per event (by event key) per Home Assistant run (in-memory set), with the event title, start and kind (timed / all-day); never the recipients.
 - Both kinds ignored is refused (`nothing_to_notify`). The missed-notice requirement (an entry at 0) applies only to the kinds that are notified.
 - General rule (owner): no migration of any kind until a first release exists, since nobody uses the integration yet. Renamed or removed options and stored keys are simply dropped; do not write compatibility code for old stored data (config entries, options, store content).
+- Switching a kind to `ignore` also drops the queued, unsent missed notices of that kind (not only its pending steps), as switching `missed_enabled` off does.
+- Ignored events are logged at the moment they would have been handled (they enter the normal read window); the read window is not widened for ignored kinds.
+- Names in the code (owner-agnostic): the shared enum is `KindMode`; stored keys `timed_mode`, `all_day_mode`, `timed_ignored_log`, `all_day_ignored_log`, `expiry_minutes`, `missed_expiry_minutes`; form field names equal the stored keys.
