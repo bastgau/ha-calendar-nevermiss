@@ -50,7 +50,9 @@ Every other setting takes its default value (see [Default values](#default-value
 
 ### Options
 
-Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. The options are four forms in a row: General, Reminders - Timed events, Reminders - All-day events, and Texts (in French: Général, Rappels - Événements horaires, Rappels - Événements de journée entière, Textes). Nothing is saved until you submit the last one; the notifier then reloads, and its queue of pending reminders is kept.
+Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. A menu opens with five entries: General, Reminders - Timed events, Reminders - All-day events, Texts and Save (in French: Général, Rappels - Événements horaires, Rappels - Événements de journée entière, Textes, Enregistrer). Open any page, in any order: once its values are accepted you come back to the menu. Nothing is saved until you choose **Save**; closing the dialog before that discards the changes. After saving, the notifier reloads, and its queue of pending reminders is kept.
+
+Some rules span two pages, so the order of the edits matters in two cases. To turn on missed notices, first add the entry at `0` on each reminder page that is notified, then turn the option on in General. To swap which kind of event is ignored, first set the other kind back to notify. If the saved options already break one of these rules, **Save** opens the page to fix, with the error shown.
 
 #### 1. General
 
