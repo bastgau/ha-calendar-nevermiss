@@ -29,6 +29,17 @@
   "options": {
     "step": {
       "init": {
+        "title": "Notifier options",
+        "description": "Choose a page to edit. Each page comes back here once its values are valid. Nothing is saved until you choose Save; closing this window discards the changes.",
+        "menu_options": {
+          "general": "General",
+          "reminders": "Reminders - Timed events",
+          "all_day": "Reminders - All-day events",
+          "texts": "Texts",
+          "save": "Save"
+        }
+      },
+      "general": {
         "title": "General",
         "description": "Recipients, how long a reminder is retried, and how several due reminders are sent.",
         "data": {
@@ -44,7 +55,7 @@
           "recipients": "Notify services that receive the reminders, by name without the notify. prefix. Type a name to add one that is not listed.",
           "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event.",
           "expiry_minutes": "How long a reminder is retried every minute after it was due. Write a duration with a unit, from 6min to 7d, for example 15min, 2h or 1d. A bare number is refused.",
-          "missed_enabled": "Send a notice when the start of an event could not be notified. It needs a reminder at offset 0. Turning it off drops the notices that are queued and not yet sent.",
+          "missed_enabled": "Send a notice when the start of an event could not be notified. Each kind of event that is notified then needs a reminder at 0: add it on its reminders page before turning this on. Turning it off drops the notices that are queued and not yet sent.",
           "missed_expiry_minutes": "How long a missed notice is retried, written like the expiry, for example 12h or 1d (one day).",
           "group": "Send one message per recipient that groups the due reminders of several events, instead of one message per event.",
           "catch_up": "What to send when several reminders of one event are due at once, for example after an outage."
@@ -104,7 +115,7 @@
       "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient.",
       "invalid_duration": "This duration cannot be read. Write a number followed by a unit, without a sign, for example 15min, 2h, 1h30 or 1d. A bare number is not accepted.",
       "invalid_expiry": "The duration must be between {min} and {max}. Examples: 15min, 2h, 1d.",
-      "nothing_to_notify": "Timed events and all-day events are both ignored, so nothing would be notified. Notify at least one of them.",
+      "nothing_to_notify": "Timed events and all-day events would both be ignored, so nothing would be notified. Notify at least one of them: change the other page first if needed.",
       "invalid_line": "This reminder cannot be read: {line}. The duration must be a number with a unit, for example -15min, 2h, 4h35, 1d or 1j (a bare number is in minutes), or for all-day events a number of days such as 1d or 0.",
       "invalid_offset": "The offset {value} is out of bounds: it must be between -7d (-10080 minutes) and 7d (10080 minutes). Examples: -15min, -2h, 1d.",
       "invalid_days": "The number of days {value} is out of bounds: it must be between 0 and 7. Write for example 2 or 2d.",
@@ -115,8 +126,9 @@
       "text_too_long": "The text is too long (at most {max} characters).",
       "unknown_marker": "The marker {marker} does not exist.",
       "invalid_template": "The text has an unbalanced or invalid brace.",
-      "missed_requires_start_reminder": "Missed notices are on: add a reminder at offset 0.",
-      "missed_requires_day0_reminder": "Missed notices are on: add a reminder at 0 days."
+      "missed_requires_start_reminder": "Missed notices are on: add a reminder at offset 0, or first turn missed notices off on the General page.",
+      "missed_requires_day0_reminder": "Missed notices are on: add a reminder at 0 days, or first turn missed notices off on the General page.",
+      "missed_requires_zero_reminders": "Missed notices need a reminder at the start of each kind of event that is notified: offset 0 for timed events, 0 days for all-day events. Add it on the reminders page first, or leave missed notices off."
     }
   },
   "common": {

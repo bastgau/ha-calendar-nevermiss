@@ -1,10 +1,10 @@
 """Config flow and options flow of the Calendar NeverMiss integration.
 
 The config flow has one step: the calendar and the recipients; every other option takes its default at setup. The
-options flow has four steps (general, timed events, all-day events, texts); the entry is written only after the last
-one. Parsing and
-validation are done by ``validation.py``; this module only adds what needs Home Assistant (the real notify services,
-the selectors, the translations of the default texts).
+options flow opens on a menu of four pages (general, timed events, all-day events, texts) and a save option: each page,
+once valid, keeps its values in the flow and returns to the menu; only save writes the entry. Parsing and validation
+are done by ``validation.py``; this module only adds what needs Home Assistant (the real notify services, the
+selectors, the translations of the default texts).
 """
 
 from __future__ import annotations
@@ -76,7 +76,9 @@ from .validation import (
     parse_expiry_minutes,
     parse_reminders,
     validate_all_day,
+    validate_combination,
     validate_general,
+    validate_missed_enabled,
     validate_texts,
     validate_timed,
 )
@@ -90,9 +92,20 @@ if TYPE_CHECKING:
 # The only error code that needs Home Assistant (the notify services that exist); the others come from validation.py.
 ERROR_UNKNOWN_SERVICE: Final = "unknown_service"
 
+_STEP_INIT: Final = "init"  # the menu: the options flow always starts at init
+_STEP_GENERAL: Final = "general"
 _STEP_REMINDERS: Final = "reminders"
 _STEP_ALL_DAY: Final = "all_day"
 _STEP_TEXTS: Final = "texts"
+_STEP_SAVE: Final = "save"  # a menu option only, never a form of its own
+# The menu option ids are step ids: choosing one calls async_step_<id>. The labels come from the translations.
+_MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_SAVE)
+# The fields of the two pages that save may reopen with an error of the cross-page rules.
+_PAGE_FIELDS: Final = {
+    _STEP_REMINDERS: frozenset({CONF_TIMED_MODE, CONF_REMINDERS}),
+    _STEP_ALL_DAY: frozenset({CONF_ALL_DAY_MODE, CONF_ALL_DAY_REMINDERS}),
+}
+_TEXT_KEYS: Final = (CONF_TITLE_TEXT, CONF_ONGOING_TEXT, CONF_PAST_TEXT, CONF_MISSED_TEXT)
 _RECIPIENT_KEYS: Final = (CONF_RECIPIENTS, CONF_FALLBACK_RECIPIENTS)
 # The two expiries: stored as integer minutes, edited as a text duration, under the same keys.
 _EXPIRY_DEFAULTS: Final = {
@@ -324,12 +337,12 @@ class NeverMissConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class NeverMissOptionsFlow(OptionsFlowWithReload):
-    """Edit a notifier in four forms; the entry is written, and reloaded, after the last one.
+    """Edit a notifier from a menu of pages; the entry is written, and reloaded, only by the save option.
 
     Attributes:
         _defaults (DefaultTexts | None): The default texts of the language of Home Assistant, loaded once.
-        _current (dict[str, Any]): The effective options: the defaults, overlaid with what the entry stores.
-        _pending (dict[str, Any]): The values of the steps already validated.
+        _current (dict[str, Any]): The options as stored: the defaults, overlaid with what the entry stores.
+        _pending (dict[str, Any]): The values of the pages already accepted in this flow, in stored shape.
 
     """
 
@@ -341,7 +354,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         self._pending: dict[str, Any] = {}
 
     async def _async_defaults(self) -> DefaultTexts:
-        """Load the default texts and the effective options, once.
+        """Load the default texts and the stored options, once.
 
         Returns:
             DefaultTexts: The default texts of the language of Home Assistant.
@@ -352,14 +365,45 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             self._current = default_options(self._defaults) | dict(self.config_entry.options)
         return self._defaults
 
+    def _effective(self) -> dict[str, Any]:
+        """Return the effective options: what the pages accepted in this flow, else what the entry stores.
+
+        Returns:
+            dict[str, Any]: The stored options overlaid with the pending values, in stored shape.
+
+        """
+        return {**self._current, **self._pending}
+
+    def _missed_enabled(self) -> bool:
+        """Tell whether "missed" notices are enabled, as accepted on the general page or else as stored.
+
+        Returns:
+            bool: True when the notices are enabled.
+
+        """
+        return bool(self._effective()[CONF_MISSED_ENABLED])
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Edit the recipients, the expiries, the grouping and the catch-up mode.
+        """Show the menu: the four pages and the save option.
+
+        Args:
+            user_input (dict[str, Any] | None): Unused: Home Assistant never passes input to a menu step.
+
+        Returns:
+            ConfigFlowResult: The menu.
+
+        """
+        await self._async_defaults()
+        return self.async_show_menu(step_id=_STEP_INIT, menu_options=list(_MENU_OPTIONS))
+
+    async def async_step_general(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Edit the recipients, the expiries, the "missed" notices, the grouping and the catch-up mode.
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
 
         Returns:
-            ConfigFlowResult: The form (with errors if any), then the next step.
+            ConfigFlowResult: The form (with errors if any), or the menu once the values are valid.
 
         """
         await self._async_defaults()
@@ -370,12 +414,38 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             stored = {name for key in _RECIPIENT_KEYS for name in self._current[key]}
             found = _general_errors(self.hass, values, stored)
             if not found:
-                self._pending.update(self._general_options(values))
-                return await self.async_step_reminders()
+                options = self._general_options(values)
+                found = validate_missed_enabled({**self._effective(), **options})
+                if not found:
+                    self._pending.update(options)
+                    return await self.async_step_init()
             errors, placeholders = _form_errors(found)
 
+        effective = self._effective()
+        return self._general_form({**effective, **_expiry_texts(effective), **(user_input or {})}, errors, placeholders)
+
+    def _general_form(
+        self, suggested: Mapping[str, Any], errors: dict[str, str], placeholders: dict[str, str]
+    ) -> ConfigFlowResult:
+        """Show the general page.
+
+        The dropdown of the recipients offers the notify services that exist, the names stored in the entry and the
+        names accepted earlier in this flow.
+
+        Args:
+            suggested (Mapping[str, Any]): The values to pre-fill, in form shape.
+            errors (dict[str, str]): The error code per field.
+            placeholders (dict[str, str]): The placeholders of the errors shown.
+
+        Returns:
+            ConfigFlowResult: The form of the general page.
+
+        """
+        effective = self._effective()
         services = sorted(
-            set(available_notify_services(self.hass)).union(*(self._current[key] for key in _RECIPIENT_KEYS))
+            set(available_notify_services(self.hass)).union(
+                *(self._current[key] for key in _RECIPIENT_KEYS), *(effective[key] for key in _RECIPIENT_KEYS)
+            )
         )
         schema = probatio.Schema(
             {
@@ -395,10 +465,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             }
         )
         return self.async_show_form(
-            step_id="init",
-            data_schema=self.add_suggested_values_to_schema(
-                schema, {**self._current, **_expiry_texts(self._current), **(user_input or {})}
-            ),
+            step_id=_STEP_GENERAL,
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
             description_placeholders=placeholders,
             last_step=False,
@@ -424,14 +492,19 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 options[key] = minutes
         return options
 
-    def _missed_enabled(self) -> bool:
-        """Tell whether "missed" notices are enabled, as submitted on the general form or else as stored.
+    def _reminders_suggested(self) -> dict[str, Any]:
+        """Return the pre-fill of the timed events page, from the effective options.
 
         Returns:
-            bool: True when the notices are enabled.
+            dict[str, Any]: The mode, the log flag and the reminders as the items of the form.
 
         """
-        return bool(self._pending.get(CONF_MISSED_ENABLED, self._current[CONF_MISSED_ENABLED]))
+        effective = self._effective()
+        return {
+            CONF_TIMED_MODE: effective[CONF_TIMED_MODE],
+            CONF_TIMED_IGNORED_LOG: effective[CONF_TIMED_IGNORED_LOG],
+            CONF_REMINDERS: format_reminders(effective[CONF_REMINDERS]),
+        }
 
     async def async_step_reminders(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Edit the timed events: notify or ignore, the log option and the reminders (a duration and a text each).
@@ -440,26 +513,37 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
 
         Returns:
-            ConfigFlowResult: The form (with errors if any), then the next step.
+            ConfigFlowResult: The form (with errors if any), or the menu once the values are valid.
 
         """
         await self._async_defaults()
         errors: dict[str, str] = {}
-        placeholders: dict[str, str] = {"markers": _markers_text(KNOWN_MARKERS)}
-        suggested: dict[str, Any] = {
-            CONF_TIMED_MODE: self._current[CONF_TIMED_MODE],
-            CONF_TIMED_IGNORED_LOG: self._current[CONF_TIMED_IGNORED_LOG],
-            CONF_REMINDERS: format_reminders(self._current[CONF_REMINDERS]),
-        }
+        placeholders: dict[str, str] = {}
+        suggested = self._reminders_suggested()
         if user_input is not None:
-            found = validate_timed(user_input, self._missed_enabled())
+            all_day_mode = KindMode(self._effective()[CONF_ALL_DAY_MODE])
+            found = validate_timed(user_input, self._missed_enabled(), all_day_mode)
             if not found:
                 self._pending.update(self._timed_options(user_input))
-                return await self.async_step_all_day()
+                return await self.async_step_init()
             suggested.update(user_input)
-            errors, error_placeholders = _form_errors(found)
-            placeholders.update(error_placeholders)
+            errors, placeholders = _form_errors(found)
+        return self._reminders_form(suggested, errors, placeholders)
 
+    def _reminders_form(
+        self, suggested: Mapping[str, Any], errors: dict[str, str], placeholders: dict[str, str]
+    ) -> ConfigFlowResult:
+        """Show the timed events page.
+
+        Args:
+            suggested (Mapping[str, Any]): The values to pre-fill, in form shape.
+            errors (dict[str, str]): The error code per field.
+            placeholders (dict[str, str]): The placeholders of the errors shown; the markers are added.
+
+        Returns:
+            ConfigFlowResult: The form of the timed events page.
+
+        """
         schema = probatio.Schema(
             {
                 probatio.Required(CONF_TIMED_MODE): _mode_selector(CONF_TIMED_MODE),
@@ -471,7 +555,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             step_id=_STEP_REMINDERS,
             data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
-            description_placeholders=placeholders,
+            description_placeholders={"markers": _markers_text(KNOWN_MARKERS), **placeholders},
             last_step=False,
         )
 
@@ -479,7 +563,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         """Turn the validated timed events form into stored options.
 
         When timed events are ignored their field is not validated: it is stored only if it parses, otherwise the
-        stored rules are kept.
+        effective rules are kept.
 
         Args:
             user_input (Mapping[str, Any]): The submitted values, already validated by ``validate_timed``.
@@ -488,7 +572,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             dict[str, Any]: The mode, the log flag and the rules as a list of dictionaries.
 
         """
-        rules = self._current[CONF_REMINDERS]
+        rules = self._effective()[CONF_REMINDERS]
         with contextlib.suppress(OptionsInvalid):  # only when timed events are ignored: the field was not validated
             rules = [
                 {ITEM_OFFSET: rule.offset, ITEM_TEXT: rule.text}
@@ -500,6 +584,21 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             CONF_REMINDERS: rules,
         }
 
+    def _all_day_suggested(self) -> dict[str, Any]:
+        """Return the pre-fill of the all-day events page, from the effective options.
+
+        Returns:
+            dict[str, Any]: The mode, the log flag, the time and the reminders as the items of the form.
+
+        """
+        effective = self._effective()
+        return {
+            CONF_ALL_DAY_MODE: effective[CONF_ALL_DAY_MODE],
+            CONF_ALL_DAY_IGNORED_LOG: effective[CONF_ALL_DAY_IGNORED_LOG],
+            CONF_ALL_DAY_TIME: effective[CONF_ALL_DAY_TIME],
+            CONF_ALL_DAY_REMINDERS: format_all_day_reminders(effective[CONF_ALL_DAY_REMINDERS]),
+        }
+
     async def async_step_all_day(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Edit the all-day events: notify or ignore, the log option, the time and the reminders (days and text each).
 
@@ -507,28 +606,37 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
 
         Returns:
-            ConfigFlowResult: The form (with errors if any), then the next step.
+            ConfigFlowResult: The form (with errors if any), or the menu once the values are valid.
 
         """
         await self._async_defaults()
         errors: dict[str, str] = {}
-        placeholders: dict[str, str] = {"markers": _markers_text(KNOWN_MARKERS)}
-        suggested: dict[str, Any] = {
-            CONF_ALL_DAY_MODE: self._current[CONF_ALL_DAY_MODE],
-            CONF_ALL_DAY_IGNORED_LOG: self._current[CONF_ALL_DAY_IGNORED_LOG],
-            CONF_ALL_DAY_TIME: self._current[CONF_ALL_DAY_TIME],
-            CONF_ALL_DAY_REMINDERS: format_all_day_reminders(self._current[CONF_ALL_DAY_REMINDERS]),
-        }
+        placeholders: dict[str, str] = {}
+        suggested = self._all_day_suggested()
         if user_input is not None:
-            timed_mode = KindMode(self._pending.get(CONF_TIMED_MODE, self._current[CONF_TIMED_MODE]))
+            timed_mode = KindMode(self._effective()[CONF_TIMED_MODE])
             found = validate_all_day(user_input, self._missed_enabled(), timed_mode)
             if not found:
                 self._pending.update(self._all_day_options(user_input))
-                return await self.async_step_texts()
+                return await self.async_step_init()
             suggested.update(user_input)
-            errors, error_placeholders = _form_errors(found)
-            placeholders.update(error_placeholders)
+            errors, placeholders = _form_errors(found)
+        return self._all_day_form(suggested, errors, placeholders)
 
+    def _all_day_form(
+        self, suggested: Mapping[str, Any], errors: dict[str, str], placeholders: dict[str, str]
+    ) -> ConfigFlowResult:
+        """Show the all-day events page.
+
+        Args:
+            suggested (Mapping[str, Any]): The values to pre-fill, in form shape.
+            errors (dict[str, str]): The error code per field.
+            placeholders (dict[str, str]): The placeholders of the errors shown; the markers are added.
+
+        Returns:
+            ConfigFlowResult: The form of the all-day events page.
+
+        """
         schema = probatio.Schema(
             {
                 probatio.Required(CONF_ALL_DAY_MODE): _mode_selector(CONF_ALL_DAY_MODE),
@@ -541,7 +649,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             step_id=_STEP_ALL_DAY,
             data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
-            description_placeholders=placeholders,
+            description_placeholders={"markers": _markers_text(KNOWN_MARKERS), **placeholders},
             last_step=False,
         )
 
@@ -549,7 +657,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         """Turn the validated all-day events form into stored options.
 
         When all-day events are ignored their field is not validated: it is stored only if it parses, otherwise the
-        stored rules are kept.
+        effective rules are kept.
 
         Args:
             user_input (Mapping[str, Any]): The submitted values, already validated by ``validate_all_day``.
@@ -558,7 +666,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             dict[str, Any]: The mode, the log flag, the time as ``HH:MM:SS`` and the rules as a list of dictionaries.
 
         """
-        rules = self._current[CONF_ALL_DAY_REMINDERS]
+        rules = self._effective()[CONF_ALL_DAY_REMINDERS]
         with contextlib.suppress(OptionsInvalid):  # only when all-day events are ignored: the field was not validated
             rules = [
                 {ITEM_DAYS: rule.days, ITEM_TEXT: rule.text}
@@ -573,40 +681,43 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         }
 
     async def async_step_texts(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Edit the title and the three global texts, then save the options.
-
-        What is left at the default text, or at the default rule list, is not stored (``strip_defaults``), so it keeps
-        following the language of Home Assistant.
+        """Edit the title and the three global texts.
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
 
         Returns:
-            ConfigFlowResult: The form (with errors if any), or the end of the flow.
+            ConfigFlowResult: The form (with errors if any), or the menu once the values are valid.
 
         """
-        defaults = await self._async_defaults()
+        await self._async_defaults()
         errors: dict[str, str] = {}
-        placeholders: dict[str, str] = {
-            "markers": _markers_text(KNOWN_MARKERS),
-            "missed_by": "{missed_by}",
-        }
-        suggested: dict[str, Any] = {
-            key: self._current[key] for key in (CONF_TITLE_TEXT, CONF_ONGOING_TEXT, CONF_PAST_TEXT, CONF_MISSED_TEXT)
-        }
+        placeholders: dict[str, str] = {}
+        effective = self._effective()
+        suggested: dict[str, Any] = {key: effective[key] for key in _TEXT_KEYS}
         if user_input is not None:
             found = validate_texts(user_input)
             if not found:
-                texts = {key: str(value).strip() for key, value in user_input.items()}
-                known = default_options(defaults)
-                merged = {
-                    key: value for key, value in {**self._current, **self._pending, **texts}.items() if key in known
-                }
-                return self.async_create_entry(data=strip_defaults(merged, defaults))
+                self._pending.update({key: str(value).strip() for key, value in user_input.items()})
+                return await self.async_step_init()
             suggested.update(user_input)
-            errors, error_placeholders = _form_errors(found)
-            placeholders.update(error_placeholders)
+            errors, placeholders = _form_errors(found)
+        return self._texts_form(suggested, errors, placeholders)
 
+    def _texts_form(
+        self, suggested: Mapping[str, Any], errors: dict[str, str], placeholders: dict[str, str]
+    ) -> ConfigFlowResult:
+        """Show the texts page.
+
+        Args:
+            suggested (Mapping[str, Any]): The values to pre-fill.
+            errors (dict[str, str]): The error code per field.
+            placeholders (dict[str, str]): The placeholders of the errors shown; the markers are added.
+
+        Returns:
+            ConfigFlowResult: The form of the texts page.
+
+        """
         schema = probatio.Schema(
             {
                 probatio.Required(CONF_TITLE_TEXT): TextSelector(),
@@ -619,6 +730,37 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             step_id=_STEP_TEXTS,
             data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
-            description_placeholders=placeholders,
-            last_step=True,
+            description_placeholders={
+                "markers": _markers_text(KNOWN_MARKERS),
+                "missed_by": "{missed_by}",
+                **placeholders,
+            },
+            last_step=False,
         )
+
+    async def async_step_save(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Save the options, or reopen the page that breaks a cross-page rule.
+
+        What is left at the default text, or at the default rule list, is not stored (``strip_defaults``), so it keeps
+        following the language of Home Assistant; stored keys the integration no longer knows are dropped. A menu
+        cannot show errors, so an invalid combination (only possible when the entry was already invalid when the flow
+        opened) reopens the page of the first error, with that error on its field.
+
+        Args:
+            user_input (dict[str, Any] | None): Unused: the step is reached from the menu, without input.
+
+        Returns:
+            ConfigFlowResult: The end of the flow with the options, or the page to fix.
+
+        """
+        defaults = await self._async_defaults()
+        known = default_options(defaults)
+        merged = {key: value for key, value in self._effective().items() if key in known}
+        found = validate_combination(merged)
+        if not found:
+            return self.async_create_entry(data=strip_defaults(merged, defaults))
+        page = _STEP_REMINDERS if found[0].field == CONF_REMINDERS else _STEP_ALL_DAY
+        errors, placeholders = _form_errors([error for error in found if error.field in _PAGE_FIELDS[page]])
+        if page == _STEP_REMINDERS:
+            return self._reminders_form(self._reminders_suggested(), errors, placeholders)
+        return self._all_day_form(self._all_day_suggested(), errors, placeholders)

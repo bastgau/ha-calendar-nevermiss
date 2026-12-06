@@ -29,6 +29,17 @@
   "options": {
     "step": {
       "init": {
+        "title": "Options du notificateur",
+        "description": "Choisissez une page à modifier. Chaque page revient ici une fois ses valeurs valides. Rien n'est enregistré avant de choisir Enregistrer ; fermer cette fenêtre abandonne les modifications.",
+        "menu_options": {
+          "general": "Général",
+          "reminders": "Rappels - Événements horaires",
+          "all_day": "Rappels - Événements de journée entière",
+          "texts": "Textes",
+          "save": "Enregistrer"
+        }
+      },
+      "general": {
         "title": "Général",
         "description": "Les destinataires, la durée pendant laquelle un rappel est réessayé, et l'envoi de plusieurs rappels dus en même temps.",
         "data": {
@@ -44,7 +55,7 @@
           "recipients": "Services notify qui reçoivent les rappels, par leur nom sans le préfixe notify. Saisissez un nom pour en ajouter un qui n'est pas listé.",
           "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement.",
           "expiry_minutes": "Durée pendant laquelle un rappel est réessayé chaque minute après son échéance. Écrivez une durée avec une unité, de 6min à 7j, par exemple 15min, 2h ou 1j. Un nombre seul est refusé.",
-          "missed_enabled": "Envoyer un avis quand le début d'un événement n'a pas pu être notifié. Un rappel au décalage 0 est alors obligatoire. Désactiver cette option supprime les avis en file d'attente et pas encore envoyés.",
+          "missed_enabled": "Envoyer un avis quand le début d'un événement n'a pas pu être notifié. Chaque type d'événement notifié doit alors avoir un rappel à 0 : ajoutez-le dans sa page de rappels avant d'activer cette option. Désactiver cette option supprime les avis en file d'attente et pas encore envoyés.",
           "missed_expiry_minutes": "Durée pendant laquelle un avis manqué est réessayé, écrite comme l'expiration, par exemple 12h ou 1j (un jour).",
           "group": "Envoyer un message par destinataire qui regroupe les rappels dus de plusieurs événements, au lieu d'un message par événement.",
           "catch_up": "Que faire quand plusieurs rappels d'un même événement sont dus en même temps, par exemple après une panne."
@@ -104,7 +115,7 @@
       "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours.",
       "invalid_duration": "Cette durée est illisible. Écrivez un nombre suivi d'une unité, sans signe, par exemple 15min, 2h, 1h30 ou 1j. Un nombre seul n'est pas accepté.",
       "invalid_expiry": "La durée doit être comprise entre {min} et {max}. Exemples : 15min, 2h, 1j.",
-      "nothing_to_notify": "Les événements horaires et les événements de journée entière sont tous deux ignorés : rien ne serait notifié. Notifiez-en au moins un.",
+      "nothing_to_notify": "Les événements horaires et les événements de journée entière seraient tous deux ignorés : rien ne serait notifié. Notifiez-en au moins un, en modifiant d'abord l'autre page si besoin.",
       "invalid_line": "Ce rappel est illisible : {line}. La durée doit être un nombre avec une unité, par exemple -15min, 2h, 4h35, 1j ou 1d (un nombre seul est en minutes), ou pour les événements de journée entière un nombre de jours comme 1j ou 0.",
       "invalid_offset": "Le décalage {value} est hors limites : il doit être compris entre -7j (-10080 minutes) et 7j (10080 minutes). Exemples : -15min, -2h, 1j.",
       "invalid_days": "Le nombre de jours {value} est hors limites : il doit être compris entre 0 et 7. Écrivez par exemple 2 ou 2j.",
@@ -115,8 +126,9 @@
       "text_too_long": "Le texte est trop long ({max} caractères au maximum).",
       "unknown_marker": "Le marqueur {marker} n'existe pas.",
       "invalid_template": "Le texte contient une accolade invalide ou non appariée.",
-      "missed_requires_start_reminder": "Les avis manqués sont activés : ajoutez un rappel au décalage 0.",
-      "missed_requires_day0_reminder": "Les avis manqués sont activés : ajoutez un rappel à 0 jour."
+      "missed_requires_start_reminder": "Les avis manqués sont activés : ajoutez un rappel au décalage 0, ou désactivez d'abord les avis manqués dans la page Général.",
+      "missed_requires_day0_reminder": "Les avis manqués sont activés : ajoutez un rappel à 0 jour, ou désactivez d'abord les avis manqués dans la page Général.",
+      "missed_requires_zero_reminders": "Les avis manqués exigent un rappel au début de chaque type d'événement notifié : décalage 0 pour les événements horaires, 0 jour pour les événements de journée entière. Ajoutez-le d'abord dans la page de rappels, ou laissez les avis manqués désactivés."
     }
   },
   "common": {
