@@ -77,3 +77,9 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 
 - Options flow: the existence of a `notify.*` service is checked only for recipients newly added; recipients already stored are accepted even if their service is not registered right now.
 - Read frequency stays every minute. Hypothesis to check on the owner's real Google or local calendar (deduced from HA source, not run): every `calendar.get_events` also forces an update of the calendar entity at its provider (`should_poll`), which may be costly for polling providers such as CalDAV.
+
+## Owner decisions from the final alignment (docs/architecture.md section 23.3)
+
+- D1: keep the `last_scan_at < start` guard in `planner.read_window`; accepted effect: after a short outage an expired positive-offset step of an already ended event may leave no ledger entry and no `_expired` event (missed notices unaffected).
+- D2: leave the double normalisation of recipient names as is; `notify. foo` is refused with `unknown_service`.
+- D4: a persistent planner failure stays visible in the logs and in the diagnostics only (`last_read_ok`); add an entity only if the real trial shows the need.
