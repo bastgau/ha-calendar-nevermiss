@@ -14,6 +14,10 @@ from custom_components.calendar_nevermiss.const import (
     CONF_RECIPIENTS,
     CONF_REMINDERS,
     CONF_TITLE_TEXT,
+    DAYS_MAX,
+    DAYS_MIN,
+    OFFSET_MAX,
+    OFFSET_MIN,
     TEXT_MAX_LEN,
     AllDayMode,
 )
@@ -38,9 +42,13 @@ from custom_components.calendar_nevermiss.validation import (
     FieldError,
     OptionsInvalid,
     format_all_day_lines,
+    format_days,
+    format_duration_minutes,
     format_reminder_lines,
     normalize_service_name,
     parse_all_day_lines,
+    parse_days,
+    parse_duration_minutes,
     parse_reminder_lines,
     validate_general,
     validate_rules,
@@ -91,7 +99,8 @@ def test_parse_reminder_lines_ignores_blank_lines_and_splits_on_first_bar() -> N
 
 
 @pytest.mark.parametrize(
-    "line", ["no bar", "abc | text", "1.5 | text", " | text", "| text", "1 2 | text", "0x10 | text", "--5 | x"]
+    "line",
+    ["no bar", "abc | text", "1.5 | text", " | text", "| text", "1d30 | text", "0x10 | text", "--5 | x", "-- | x"],
 )
 def test_parse_reminder_lines_invalid_line(line: str) -> None:
     """A line without a bar or with a non-integer offset is invalid, and quoted in the placeholder."""
@@ -109,15 +118,23 @@ def test_parse_reminder_lines_invalid_line_placeholder_is_truncated() -> None:
 
 
 @pytest.mark.parametrize(
-    ("value", "ok"), [(-40321, False), (-40320, True), (10080, True), (10081, False), (99999, False)]
+    ("value", "ok", "shown"),
+    [
+        (-40321, False, "-28d1min"),
+        (-40320, True, "-28d"),
+        (10080, True, "7d"),
+        (10081, False, "7d1min"),
+        (99999, False, "69d10h39"),
+    ],
 )
-def test_parse_reminder_lines_offset_bounds(value: int, ok: bool) -> None:
-    """Offsets run from 28 days before to 7 days after the start, both included."""
+def test_parse_reminder_lines_offset_bounds(value: int, ok: bool, shown: str) -> None:
+    """Offsets run from 28 days before to 7 days after the start, both included; the error shows a readable value."""
     if ok:
         assert parse_reminder_lines(f"{value} | x")[0].offset == value
+        assert parse_reminder_lines(f"{shown} | x")[0].offset == value
     else:
         assert _errors_of(f"{value} | x", parse_reminder_lines) == [
-            FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": str(value)})
+            FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": shown})
         ]
 
 
@@ -195,6 +212,251 @@ def test_field_error_default_placeholders_are_not_shared() -> None:
     assert not second.placeholders
 
 
+@pytest.mark.parametrize(
+    ("left", "minutes"),
+    [
+        # The examples of the owner's specification.
+        ("-15 min", -15),
+        ("15min", 15),
+        ("2h", 120),
+        ("2 h", 120),
+        ("4h35", 275),
+        ("4 h 35", 275),
+        ("6d", 8640),
+        ("6 d", 8640),
+        ("1d2h", 1560),
+        ("1 d 2 h 30", 1590),
+        ("-1d12h", -2160),
+        # A bare number is minutes; the sign is optional.
+        ("15", 15),
+        ("-15", -15),
+        ("+15", 15),
+        ("0", 0),
+        ("-0", 0),
+        ("007", 7),
+        # Whitespace anywhere, any case.
+        ("  - 1 D 2 H 30 MIN ", -1590),
+        ("1\td\t2h", 1560),
+        ("15 MIN", 15),
+        ("+ 2 H", 120),
+        # Minutes after hours: bare, with ``min``, one or two digits.
+        ("4h35min", 275),
+        ("4h5", 245),
+        ("4h05", 245),
+        ("0h15", 15),
+        ("1h60", 120),
+        ("1d2h5min", 1565),
+        ("1d2h05", 1565),
+        # Minutes after days need ``min``.
+        ("1d5min", 1445),
+        ("2h5min", 125),
+        # Zero in every unit.
+        ("0min", 0),
+        ("0h", 0),
+        ("0d", 0),
+        ("0j", 0),
+        # ``j`` (jour) is a synonym of ``d``.
+        ("6j", 8640),
+        ("1j2h", 1560),
+        ("2 j", 2880),
+        ("1J", 1440),
+        ("-1 j 12 h", -2160),
+        # The longest numbers read (the bounds are checked later).
+        ("9" * 18, int("9" * 18)),
+        ("9" * 18 + "min", int("9" * 18)),
+    ],
+)
+def test_parse_duration_minutes_accepted_forms(left: str, minutes: int) -> None:
+    """Every notation of the duration syntax gives its value in minutes."""
+    assert parse_duration_minutes(left) == minutes
+
+
+@pytest.mark.parametrize(
+    "left",
+    [
+        "1d30",
+        "35min4h",
+        "h",
+        "d",
+        "j",
+        "min",
+        "",
+        "   ",
+        "-",
+        "+",
+        "+-5",
+        "-+5",
+        "--5",
+        "1.5h",
+        "1,5h",
+        "15m",
+        "m",
+        "jour",
+        "2jours",
+        "2 days",
+        "1d2",
+        "1h2h",
+        "2h1d",
+        "5min1d",
+        "1d 2 min 3",
+        "abc",
+        "0x10",
+        "1_0",
+        "٣",
+        "9" * 19,
+        "9" * 19 + "min",
+        "9" * 19 + "h",
+        "9" * 19 + "d",
+        "1d" + "9" * 19 + "h",
+    ],
+)
+def test_parse_duration_minutes_refused_forms(left: str) -> None:
+    """Anything outside the syntax is not a duration, and a number of 19 digits or more never reaches ``int``."""
+    assert parse_duration_minutes(left) is None
+
+
+@pytest.mark.parametrize(("left", "days"), [("2", 2), ("2d", 2), ("2j", 2), ("-1 D", -1), ("+3", 3), ("0", 0)])
+def test_parse_days_accepted_forms(left: str, days: int) -> None:
+    """A day count is a bare number or ``<n>d``, signed or not; the bounds are not checked here."""
+    assert parse_days(left) == days
+
+
+@pytest.mark.parametrize("left", ["", "-", "d", "j", "2h", "5min", "1d2h", "1.5d", "2days", "9" * 19, "9" * 19 + "d"])
+def test_parse_days_refused_forms(left: str) -> None:
+    """Hours, minutes, words and numbers of 19 digits or more are not day counts."""
+    assert parse_days(left) is None
+
+
+@pytest.mark.parametrize("left", ["15min", "0h15", "+15", "-15 min", "1d2h", "-1d12h", "4h05", "2 j", "1j2h30"])
+def test_parse_reminder_lines_accepts_the_notations(left: str) -> None:
+    """The same parser serves the form: the offset of the rule is the value in minutes."""
+    rules = parse_reminder_lines(f"{left} | x")
+
+    assert rules == [ReminderRule(parse_duration_minutes(left) or 0, "x")]
+    assert parse_duration_minutes(left) is not None
+
+
+def test_parse_reminder_lines_mixed_notations_sorted_by_minutes() -> None:
+    """Lines in several notations are sorted on the value in minutes."""
+    rules = parse_reminder_lines("1d | a\n0 | b\n-1d12h | c\n2h | d\n-15 min | e\n4h35 | f")
+
+    assert [rule.offset for rule in rules] == [-2160, -15, 0, 120, 275, 1440]
+    assert [rule.text for rule in rules] == ["c", "e", "b", "d", "f", "a"]
+
+
+@pytest.mark.parametrize("line", ["9" * 19 + " | x", "9" * 19 + "min | x", "1d" + "9" * 19 + "h | x"])
+def test_parse_reminder_lines_huge_numbers_are_unreadable_not_out_of_bounds(line: str) -> None:
+    """A number of 19 digits or more is an invalid line (never an exception), unlike 18 digits, out of bounds."""
+    assert _errors_of(line, parse_reminder_lines) == [FieldError(CONF_REMINDERS, ERROR_INVALID_LINE, {"line": line})]
+    errors = _errors_of("9" * 18 + " | x", parse_reminder_lines)
+    assert [error.code for error in errors] == [ERROR_INVALID_OFFSET]
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("15min | a\n0h15 | b", "15min"),
+        ("2h | a\n1h60 | b", "2h"),
+        ("1d | a\n1j | b", "1d"),
+        ("1440 | a\n1d | b", "1d"),
+        ("15 | a\n+15min | b", "15min"),
+        ("-15 | a\n- 15 min | b", "-15min"),
+    ],
+)
+def test_parse_reminder_lines_duplicates_across_notations(text: str, shown: str) -> None:
+    """The same value in minutes written two ways is a duplicate, shown in the canonical notation."""
+    assert _errors_of(text, parse_reminder_lines) == [
+        FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": shown})
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "shown"),
+    [
+        ("-28d1min | x", "-28d1min"),
+        ("7d1min | x", "7d1min"),
+        ("-29d | x", "-29d"),
+        ("8d | x", "8d"),
+        ("10081 | x", "7d1min"),
+    ],
+)
+def test_parse_reminder_lines_out_of_bounds_in_any_notation(line: str, shown: str) -> None:
+    """The bounds apply to the value in minutes, whatever the notation; the message reads like the form."""
+    assert _errors_of(line, parse_reminder_lines) == [
+        FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": shown})
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "offset"), [("-28d | x", -40320), ("-28 d | x", -40320), ("7d | x", 10080), ("7j | x", 10080)]
+)
+def test_parse_reminder_lines_bounds_in_days_are_included(line: str, offset: int) -> None:
+    """The limits of 28 days before and 7 days after are accepted in days too."""
+    assert parse_reminder_lines(line) == [ReminderRule(offset, "x")]
+
+
+@pytest.mark.parametrize(
+    ("minutes", "text"),
+    [
+        (-15, "-15min"),
+        (0, "0"),
+        (120, "2h"),
+        (125, "2h05"),
+        (245, "4h05"),
+        (275, "4h35"),
+        (8640, "6d"),
+        (1500, "1d1h"),
+        (1505, "1d1h05"),
+        (1470, "1d30min"),
+        (1445, "1d5min"),
+        (-40320, "-28d"),
+        (30, "30min"),
+        (1, "1min"),
+        (-1, "-1min"),
+        (59, "59min"),
+        (60, "1h"),
+        (-90, "-1h30"),
+        (10080, "7d"),
+    ],
+)
+def test_format_duration_minutes_canonical_form(minutes: int, text: str) -> None:
+    """The form writes the compact canonical notation: sign ``-`` only, largest exact units, two-digit minutes after ``h``."""
+    assert format_duration_minutes(minutes) == text
+
+
+@pytest.mark.parametrize(("days", "text"), [(2, "2d"), (0, "0"), (1, "1d"), (60, "60d"), (-1, "-1d")])
+def test_format_days_canonical_form(days: int, text: str) -> None:
+    """All-day counts are written ``<n>d``, and ``0`` for zero."""
+    assert format_days(days) == text
+
+
+def test_format_duration_minutes_round_trip_on_the_whole_range() -> None:
+    """Reading what the form writes gives back the stored value, for every offset the options accept."""
+    for minutes in range(OFFSET_MIN, OFFSET_MAX + 1):
+        text = format_duration_minutes(minutes)
+        assert parse_duration_minutes(text) == minutes, text
+
+
+def test_format_days_round_trip_on_the_whole_range() -> None:
+    """Reading what the form writes gives back the stored value, for every day count the options accept."""
+    for days in range(DAYS_MIN, DAYS_MAX + 1):
+        text = format_days(days)
+        assert parse_days(text) == days, text
+
+
+def test_round_trip_through_the_lines_keeps_every_offset() -> None:
+    """Writing then parsing a field holding many notations keeps the stored numbers and is stable."""
+    stored = [
+        {"offset": minutes, "text": f"t{minutes}"} for minutes in (-40320, -2160, -90, -15, 0, 5, 245, 1470, 10080)
+    ]
+
+    text = format_reminder_lines(stored)
+    rules = parse_reminder_lines(text)
+
+    assert [{"offset": rule.offset, "text": rule.text} for rule in rules] == stored
+    assert format_reminder_lines([{"offset": rule.offset, "text": rule.text} for rule in rules]) == text
+
+
 # --- all-day reminder lines ------------------------------------------------------------------------------------------
 
 
@@ -205,26 +467,69 @@ def test_parse_all_day_lines_sorts_by_days_descending() -> None:
     assert rules == [AllDayRule(2, "in two days"), AllDayRule(1, "tomorrow"), AllDayRule(0, "today")]
 
 
-@pytest.mark.parametrize(("value", "ok"), [(-1, False), (0, True), (60, True), (61, False)])
-def test_parse_all_day_lines_bounds(value: int, ok: bool) -> None:
-    """Days run from 0 to 60, both included."""
+@pytest.mark.parametrize(
+    ("value", "ok", "shown"), [(-1, False, "-1d"), (0, True, "0"), (60, True, "60d"), (61, False, "61d")]
+)
+def test_parse_all_day_lines_bounds(value: int, ok: bool, shown: str) -> None:
+    """Days run from 0 to 60, both included; the error shows the value in the canonical notation."""
     if ok:
         assert parse_all_day_lines(f"{value} | x")[0].days == value
     else:
         assert _errors_of(f"{value} | x", parse_all_day_lines) == [
-            FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS, {"value": str(value)})
+            FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS, {"value": shown})
         ]
 
 
 def test_parse_all_day_lines_other_errors() -> None:
     """Duplicates, an empty field and a bad line carry the code of the all-day field."""
     assert _errors_of("1 | a\n1 | b", parse_all_day_lines) == [
-        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_DUPLICATE_DAYS, {"value": "1"})
+        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_DUPLICATE_DAYS, {"value": "1d"})
     ]
     assert _errors_of("", parse_all_day_lines) == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
     assert _errors_of("tomorrow", parse_all_day_lines) == [
         FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": "tomorrow"})
     ]
+
+
+@pytest.mark.parametrize(
+    ("line", "days"),
+    [
+        ("2 | x", 2),
+        ("2d | x", 2),
+        ("2j | x", 2),
+        ("2 J | x", 2),
+        ("2 D | x", 2),
+        ("+1 | x", 1),
+        ("+1d | x", 1),
+        ("0d | x", 0),
+        ("0j | x", 0),
+        ("007d | x", 7),
+        ("  3  d  | x", 3),
+    ],
+)
+def test_parse_all_day_lines_accepted_forms(line: str, days: int) -> None:
+    """A day count is a bare number or ``<n>d`` (``j`` too), with any spaces and case, and an optional ``+``."""
+    assert parse_all_day_lines(line) == [AllDayRule(days, "x")]
+
+
+@pytest.mark.parametrize(
+    "left", ["2h", "5min", "1d2h", "1d2h30", "4h35", "2h5", "d", "j", "-", "1.5d", "2days", "2 jours"]
+)
+def test_parse_all_day_lines_refuses_hours_and_minutes(left: str) -> None:
+    """Hours, minutes and anything else than days make an unreadable line, quoted in the placeholder."""
+    line = f"{left} | x"
+
+    assert _errors_of(line, parse_all_day_lines) == [
+        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": line})
+    ]
+
+
+@pytest.mark.parametrize("text", ["1 | a\n1d | b", "1d | a\n1j | b", "1j | a\n+1 | b", "0 | a\n0d | b"])
+def test_parse_all_day_lines_duplicates_across_notations(text: str) -> None:
+    """The same number of days in two notations is a duplicate."""
+    errors = _errors_of(text, parse_all_day_lines)
+
+    assert [error.code for error in errors] == [ERROR_DUPLICATE_DAYS]
 
 
 # --- formatting and round trip ---------------------------------------------------------------------------------------
@@ -241,14 +546,14 @@ def test_format_reminder_lines_canonical_order() -> None:
         {"text": "no offset"},
     ]
 
-    assert format_reminder_lines(rules) == "-15 | Soon\n0 | Now"
+    assert format_reminder_lines(rules) == "-15min | Soon\n0 | Now"
 
 
 def test_format_all_day_lines_canonical_order() -> None:
     """Stored all-day rules are written with the largest number of days first."""
     rules = [{"days": 0, "text": "Today"}, {"days": 2, "text": "Later"}, {"days": 1, "text": "Tomorrow"}]
 
-    assert format_all_day_lines(rules) == "2 | Later\n1 | Tomorrow\n0 | Today"
+    assert format_all_day_lines(rules) == "2d | Later\n1d | Tomorrow\n0 | Today"
 
 
 def test_format_of_nothing_is_empty() -> None:
@@ -518,6 +823,44 @@ def test_validate_rules_line_errors_are_reported_per_field() -> None:
         (CONF_REMINDERS, ERROR_INVALID_LINE),
         (CONF_REMINDERS, ERROR_MISSED_REQUIRES_START),
         (CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS),
+    ]
+
+
+@pytest.mark.parametrize("start", ["0", "0min", "0h", "0d", "+0", "-0", "0j", "0h0", "0 min"])
+def test_validate_rules_missed_start_in_any_notation(start: str) -> None:
+    """The start step is the offset 0, however it is written."""
+    assert not validate_rules(_rules_input(reminders=f"-15min | before\n{start} | start"), missed_enabled=True)
+
+
+@pytest.mark.parametrize("day_zero", ["0", "0d", "0j", "0 D", "+0"])
+def test_validate_rules_missed_day_zero_in_any_notation(day_zero: str) -> None:
+    """The all-day start step is 0 days, however it is written."""
+    assert not validate_rules(_rules_input(all_day=f"1d | tomorrow\n{day_zero} | today"), missed_enabled=True)
+
+
+@pytest.mark.parametrize("reminders", ["15min | x", "1h | x", "-1d | x"])
+def test_validate_rules_missed_requires_start_with_durations(reminders: str) -> None:
+    """A duration that is not zero does not satisfy the start requirement."""
+    errors = validate_rules(_rules_input(reminders=reminders), missed_enabled=True)
+
+    assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
+
+
+@pytest.mark.parametrize("left", ["2h", "5min", "1d2h"])
+def test_validate_rules_all_day_refuses_hours_and_minutes(left: str) -> None:
+    """Hours and minutes are an invalid line in the all-day field, and they do not count as the day-zero rule."""
+    errors = validate_rules(_rules_input(all_day=f"{left} | x"), missed_enabled=True)
+
+    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": f"{left} | x"})]
+
+
+def test_validate_rules_duration_errors_use_the_readable_value() -> None:
+    """Out-of-bounds and duplicate offsets are shown in the notation of the form."""
+    errors = validate_rules(_rules_input(reminders="8d | a\n0 | b\n0h | c"), missed_enabled=True)
+
+    assert errors == [
+        FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": "8d"}),
+        FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": "0"}),
     ]
 
 
