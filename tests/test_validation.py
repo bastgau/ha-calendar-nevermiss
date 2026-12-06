@@ -129,24 +129,30 @@ def test_parse_reminders_invalid_line_placeholder_at_the_limit_is_not_cut() -> N
 
 
 @pytest.mark.parametrize(
-    ("value", "ok", "shown"),
+    ("minutes", "ok", "shown"),
     [
+        (-11520, False, "-8d"),
         (-10081, False, "-7d1min"),
         (-10080, True, "-7d"),
         (10080, True, "7d"),
         (10081, False, "7d1min"),
+        (11520, False, "8d"),
         (99999, False, "69d10h39"),
     ],
+    ids=["8d_before", "7d1min_before", "7d_before", "7d_after", "7d1min_after", "8d_after", "far_after"],
 )
-def test_parse_reminders_offset_bounds(value: int, ok: bool, shown: str) -> None:
-    """Offsets run from 7 days before to 7 days after the start, both included; the error shows a readable value."""
-    if ok:
-        assert parse_reminders(timed_items((str(value), "x")))[0].offset == value
-        assert parse_reminders(timed_items((shown, "x")))[0].offset == value
-    else:
-        assert _errors_of(timed_items((str(value), "x")), parse_reminders) == [
-            FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": shown})
-        ]
+def test_parse_reminders_offset_bounds(minutes: int, ok: bool, shown: str) -> None:
+    """Offsets run from 7 days before to 7 days after, both included, in minutes or in the notation the form shows.
+
+    The error shows the value in the notation of the form.
+    """
+    for left in (str(minutes), shown):
+        if ok:
+            assert parse_reminders(timed_items((left, "x"))) == [ReminderRule(minutes, "x")]
+        else:
+            assert _errors_of(timed_items((left, "x")), parse_reminders) == [
+                FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": shown})
+            ]
 
 
 def test_parse_reminders_duplicate_offset() -> None:
@@ -171,28 +177,6 @@ def test_parse_reminders_out_of_bounds_is_not_a_duplicate() -> None:
 def test_parse_reminders_no_reminders(items: list[dict[str, Any]]) -> None:
     """A field with no item, or only blank items, is an error."""
     assert _errors_of(items, parse_reminders) == [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
-
-
-def test_parse_reminders_text_errors() -> None:
-    """The text of an item must be non-empty, short enough and a valid template."""
-    long_text = "x" * (TEXT_MAX_LEN + 1)
-
-    assert _errors_of(timed_items(("0", "   ")), parse_reminders) == [FieldError(CONF_REMINDERS, ERROR_EMPTY_TEXT)]
-    assert _errors_of(timed_items(("0", "")), parse_reminders) == [FieldError(CONF_REMINDERS, ERROR_EMPTY_TEXT)]
-    assert _errors_of(timed_items(("0", long_text)), parse_reminders) == [
-        FieldError(CONF_REMINDERS, ERROR_TEXT_TOO_LONG, {"max": str(TEXT_MAX_LEN)})
-    ]
-    assert _errors_of(timed_items(("0", "{nope}")), parse_reminders) == [
-        FieldError(CONF_REMINDERS, ERROR_UNKNOWN_MARKER, {"marker": "nope"})
-    ]
-    assert _errors_of(timed_items(("0", "{event_name")), parse_reminders) == [
-        FieldError(CONF_REMINDERS, ERROR_INVALID_TEMPLATE)
-    ]
-
-
-def test_parse_reminders_text_at_the_length_limit_is_valid() -> None:
-    """A text of exactly ``TEXT_MAX_LEN`` characters is accepted."""
-    assert parse_reminders(timed_items(("0", "x" * TEXT_MAX_LEN)))[0].text == "x" * TEXT_MAX_LEN
 
 
 def test_parse_reminders_missed_by_is_unknown_in_a_rule() -> None:
@@ -258,6 +242,31 @@ def test_an_item_that_is_not_a_mapping_is_skipped(parser: Any, field: str, key: 
     """An item that is not a mapping is left out: alone it leaves the field empty, beside a valid one it is ignored."""
     assert _errors_of([item], parser) == [FieldError(field, ERROR_NO_REMINDERS)]
     assert len(parser([item, {key: "0", "text": "x"}, item])) == 1
+
+
+@pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
+@pytest.mark.parametrize(
+    ("text", "code", "placeholders"),
+    [
+        ("   ", ERROR_EMPTY_TEXT, {}),
+        ("", ERROR_EMPTY_TEXT, {}),
+        ("x" * (TEXT_MAX_LEN + 1), ERROR_TEXT_TOO_LONG, {"max": str(TEXT_MAX_LEN)}),
+        ("{nope}", ERROR_UNKNOWN_MARKER, {"marker": "nope"}),
+        ("{event_name", ERROR_INVALID_TEMPLATE, {}),
+    ],
+    ids=["blank", "empty", "too_long", "unknown_marker", "invalid_template"],
+)
+def test_the_text_of_an_item_is_checked_on_the_field_of_its_kind(
+    parser: Any, field: str, key: str, text: str, code: str, placeholders: dict[str, str]
+) -> None:
+    """The text of an item must be non-empty, short enough and a valid template, whatever the kind of reminder."""
+    assert _errors_of([{key: "0", "text": text}], parser) == [FieldError(field, code, placeholders)]
+
+
+@pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
+def test_a_text_at_the_length_limit_is_valid(parser: Any, field: str, key: str) -> None:
+    """A text of exactly ``TEXT_MAX_LEN`` characters is accepted."""
+    assert parser([{key: "0", "text": "x" * TEXT_MAX_LEN}])[0].text == "x" * TEXT_MAX_LEN
 
 
 @pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
@@ -474,23 +483,6 @@ def test_parse_reminders_duplicates_across_notations(lefts: tuple[str, str], sho
 
 
 @pytest.mark.parametrize(
-    ("left", "shown"),
-    [
-        ("-7d1min", "-7d1min"),
-        ("7d1min", "7d1min"),
-        ("-8d", "-8d"),
-        ("8d", "8d"),
-        ("10081", "7d1min"),
-    ],
-)
-def test_parse_reminders_out_of_bounds_in_any_notation(left: str, shown: str) -> None:
-    """The bounds apply to the value in minutes, whatever the notation; the message reads like the form."""
-    assert _errors_of(timed_items((left, "x")), parse_reminders) == [
-        FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": shown})
-    ]
-
-
-@pytest.mark.parametrize(
     ("minutes", "text"),
     [
         (-15, "-15min"),
@@ -556,31 +548,22 @@ def test_parse_all_day_reminders_sorts_by_days_descending() -> None:
 
 
 @pytest.mark.parametrize(
-    ("value", "ok", "shown"),
-    [(-1, False, "-1d"), (0, True, "0"), (7, True, "7d"), (8, False, "8d"), (61, False, "61d")],
+    ("days", "ok", "other_notations"),
+    [(-1, False, ()), (0, True, ()), (7, True, ("7j", "7 D")), (8, False, ("8j",)), (61, False, ())],
+    ids=["minus_1d", "0d", "7d", "8d", "61d"],
 )
-def test_parse_all_day_reminders_bounds(value: int, ok: bool, shown: str) -> None:
-    """Days run from 0 to 7, both included; the error shows the value in the canonical notation."""
-    if ok:
-        assert parse_all_day_reminders(all_day_items((str(value), "x")))[0].days == value
-    else:
-        assert _errors_of(all_day_items((str(value), "x")), parse_all_day_reminders) == [
-            FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS, {"value": shown})
-        ]
+def test_parse_all_day_reminders_bounds(days: int, ok: bool, other_notations: tuple[str, ...]) -> None:
+    """Days run from 0 to 7, both included, written as a number, ``<n>d`` or ``<n>j``.
 
-
-@pytest.mark.parametrize(
-    ("left", "days", "ok"),
-    [("7d", 7, True), ("7j", 7, True), ("7 D", 7, True), ("8d", 8, False), ("8j", 8, False)],
-)
-def test_parse_all_day_reminders_bounds_in_days_notation(left: str, days: int, ok: bool) -> None:
-    """The limit of 7 days is the same written ``<n>d`` or ``<n>j``; one day more is ``invalid_days``."""
-    if ok:
-        assert parse_all_day_reminders(all_day_items((left, "x"))) == [AllDayRule(days, "x")]
-    else:
-        assert _errors_of(all_day_items((left, "x")), parse_all_day_reminders) == [
-            FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS, {"value": f"{days}d"})
-        ]
+    The error shows the value in the canonical notation.
+    """
+    for left in (str(days), f"{days}d", *other_notations):
+        if ok:
+            assert parse_all_day_reminders(all_day_items((left, "x"))) == [AllDayRule(days, "x")]
+        else:
+            assert _errors_of(all_day_items((left, "x")), parse_all_day_reminders) == [
+                FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS, {"value": f"{days}d"})
+            ]
 
 
 def test_parse_all_day_reminders_other_errors() -> None:
@@ -592,23 +575,6 @@ def test_parse_all_day_reminders_other_errors() -> None:
     assert _errors_of(all_day_items(("tomorrow", "x")), parse_all_day_reminders) == [
         FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": "tomorrow | x"})
     ]
-
-
-def test_parse_all_day_reminders_text_errors() -> None:
-    """The text of an all-day item is checked like the one of a timed item, on the all-day field."""
-    assert _errors_of(all_day_items(("0", " ")), parse_all_day_reminders) == [
-        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_EMPTY_TEXT)
-    ]
-    assert _errors_of(all_day_items(("0", "x" * (TEXT_MAX_LEN + 1))), parse_all_day_reminders) == [
-        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_TEXT_TOO_LONG, {"max": str(TEXT_MAX_LEN)})
-    ]
-    assert _errors_of(all_day_items(("0", "{nope}")), parse_all_day_reminders) == [
-        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_UNKNOWN_MARKER, {"marker": "nope"})
-    ]
-    assert _errors_of(all_day_items(("0", "{event_name")), parse_all_day_reminders) == [
-        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_TEMPLATE)
-    ]
-    assert parse_all_day_reminders(all_day_items(("0", "x" * TEXT_MAX_LEN)))[0].text == "x" * TEXT_MAX_LEN
 
 
 @pytest.mark.parametrize(
@@ -755,28 +721,62 @@ def test_normalize_service_name(value: str, expected: str) -> None:
 # --- validate_general ------------------------------------------------------------------------------------------------
 
 
-def test_validate_general_ok() -> None:
-    """Valid recipients and expiries give no error."""
-    user_input = {
-        CONF_RECIPIENTS: ["alice", "notify.bob"],
-        CONF_FALLBACK_RECIPIENTS: ["carol"],
-        CONF_EXPIRY_MINUTES: "30min",
-        CONF_MISSED_EXPIRY_MINUTES: "1d",
-    }
+@pytest.mark.parametrize(
+    "user_input",
+    [
+        {
+            CONF_RECIPIENTS: ["alice", "notify.bob"],
+            CONF_FALLBACK_RECIPIENTS: ["carol"],
+            CONF_EXPIRY_MINUTES: "30min",
+            CONF_MISSED_EXPIRY_MINUTES: "1d",
+        },
+        {CONF_RECIPIENTS: ["Mobile_App_2", "notify.a1"], CONF_FALLBACK_RECIPIENTS: ["_x_"]},
+        {CONF_RECIPIENTS: ["alice", " ", "notify."], CONF_FALLBACK_RECIPIENTS: ["", "carol"]},
+    ],
+    ids=["recipients_and_expiries", "valid_slugs_any_case", "blank_names_are_dropped"],
+)
+def test_validate_general_ok(user_input: dict[str, Any]) -> None:
+    """Valid recipients and expiries give no error.
 
+    Letters, digits and underscores are valid slugs, in any case, with or without ``notify.``. Blank names are dropped
+    before the check, so they are not reported as invalid services.
+    """
     assert not validate_general(user_input)
 
 
-@pytest.mark.parametrize("user_input", [{}, {CONF_RECIPIENTS: []}, {CONF_RECIPIENTS: "alice"}, {CONF_RECIPIENTS: None}])
+@pytest.mark.parametrize(
+    "user_input",
+    [
+        {},
+        {CONF_RECIPIENTS: []},
+        {CONF_RECIPIENTS: "alice"},
+        {CONF_RECIPIENTS: None},
+        {CONF_RECIPIENTS: [""]},
+        {CONF_RECIPIENTS: ["   "]},
+        {CONF_RECIPIENTS: ["notify."]},
+        {CONF_RECIPIENTS: ["  ", "notify."]},
+        {CONF_RECIPIENTS: [" ", "notify."], CONF_FALLBACK_RECIPIENTS: ["carol"]},
+        {CONF_FALLBACK_RECIPIENTS: ["carol"]},
+    ],
+    ids=[
+        "absent",
+        "empty_list",
+        "not_a_list",
+        "none",
+        "empty_name",
+        "blank_name",
+        "prefix_only",
+        "blank_names",
+        "blank_names_with_a_fallback",
+        "fallback_only",
+    ],
+)
 def test_validate_general_no_recipients(user_input: dict[str, Any]) -> None:
-    """Without a list of recipients there is one error; the expiry fields are optional."""
+    """Without a list of recipients, or with names that clean up to nothing, there is one ``no_recipients`` error.
+
+    A valid fallback does not change it (no overlap is possible), and the expiry fields are optional.
+    """
     assert validate_general(user_input) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
-
-
-@pytest.mark.parametrize("names", [[""], ["   "], ["notify."], ["  ", "notify."]])
-def test_validate_general_blank_recipient_names_are_no_recipients(names: list[str]) -> None:
-    """A recipient list holding only blank names is the same as no recipient."""
-    assert validate_general({CONF_RECIPIENTS: names}) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
 
 
 def test_validate_general_fallback_overlap() -> None:
@@ -804,13 +804,6 @@ def test_validate_general_invalid_service(key: str, name: str, shown: str) -> No
     assert validate_general(user_input) == [FieldError(key, ERROR_INVALID_SERVICE, {"service": shown})]
 
 
-def test_validate_general_valid_slugs_are_accepted() -> None:
-    """Letters, digits and underscores are valid, in any case, with or without ``notify.``."""
-    user_input = {CONF_RECIPIENTS: ["Mobile_App_2", "notify.a1"], CONF_FALLBACK_RECIPIENTS: ["_x_"]}
-
-    assert not validate_general(user_input)
-
-
 def test_validate_general_reports_each_invalid_service() -> None:
     """Every invalid name has its own error, recipients first."""
     user_input = {CONF_RECIPIENTS: ["ok", "a b", "c.d"], CONF_FALLBACK_RECIPIENTS: ["é"]}
@@ -822,13 +815,6 @@ def test_validate_general_reports_each_invalid_service() -> None:
     ]
 
 
-def test_validate_general_blank_names_are_not_invalid() -> None:
-    """Blank names are dropped before the check: they are not reported as invalid services."""
-    user_input = {CONF_RECIPIENTS: ["alice", " ", "notify."], CONF_FALLBACK_RECIPIENTS: ["", "carol"]}
-
-    assert not validate_general(user_input)
-
-
 def test_validate_general_overlap_is_computed_on_cleaned_lists() -> None:
     """``Notify.A`` as a recipient and ``a`` as a fallback overlap, reported once even when repeated."""
     user_input = {CONF_RECIPIENTS: ["Notify.A", "notify.a"], CONF_FALLBACK_RECIPIENTS: ["a", "A", "notify.a"]}
@@ -836,18 +822,6 @@ def test_validate_general_overlap_is_computed_on_cleaned_lists() -> None:
     assert validate_general(user_input) == [
         FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_FALLBACK_OVERLAP, {"service": "a"}),
     ]
-
-
-def test_validate_general_no_recipients_is_computed_on_cleaned_list() -> None:
-    """Recipients that clean up to nothing are no recipients, even with a valid fallback."""
-    user_input = {CONF_RECIPIENTS: [" ", "notify."], CONF_FALLBACK_RECIPIENTS: ["carol"]}
-
-    assert validate_general(user_input) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
-
-
-def test_validate_general_fallback_without_recipients() -> None:
-    """Both errors apply when there is a fallback but no recipient (no overlap possible)."""
-    assert validate_general({CONF_FALLBACK_RECIPIENTS: ["carol"]}) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
 
 
 EXPIRY_BOUNDS = {"min": "6min", "max": "7d"}
@@ -995,25 +969,6 @@ def test_validate_timed_missed_disabled_needs_no_start_step() -> None:
     assert not validate_timed(_timed_input(timed_items(("-15", "x"))), missed_enabled=False)
 
 
-@pytest.mark.parametrize("mode", [IGNORE, "ignore"])
-@pytest.mark.parametrize(
-    "reminders",
-    [
-        timed_items(("garbage", "x")),
-        [],
-        None,
-        "garbage",
-        timed_items(("-15", "x")),
-        timed_items(("bad", "x"), ("-5", "x")),
-        [5],
-    ],
-    ids=["garbage", "empty", "none", "string", "no_start", "mixed", "not_a_mapping"],
-)
-def test_validate_timed_ignored_skips_parsing_and_the_start_rule(mode: Any, reminders: Any) -> None:
-    """When timed events are ignored, the field is neither parsed nor held to the missed-start rule."""
-    assert not validate_timed(_timed_input(reminders, mode), missed_enabled=True)
-
-
 def test_validate_timed_ignored_without_the_field() -> None:
     """The reminders field may be absent altogether when timed events are ignored."""
     assert not validate_timed({CONF_TIMED_MODE: "ignore"}, missed_enabled=True)
@@ -1083,6 +1038,31 @@ def test_validate_timed_text_errors_are_on_the_reminders_field() -> None:
     assert errors == [FieldError(CONF_REMINDERS, ERROR_UNKNOWN_MARKER, {"marker": "nope"})]
 
 
+@pytest.mark.parametrize("kind", ["timed", "all_day"])
+@pytest.mark.parametrize("mode", [IGNORE, "ignore"])
+@pytest.mark.parametrize(
+    "reminders",
+    [
+        {"timed": timed_items(("garbage", "x")), "all_day": all_day_items(("garbage", "x"))},
+        {"timed": [], "all_day": []},
+        {"timed": None, "all_day": None},
+        {"timed": "garbage", "all_day": "garbage"},
+        {"timed": timed_items(("-15", "x")), "all_day": all_day_items(("1", "x"))},
+        {"timed": timed_items(("bad", "x"), ("-5", "x")), "all_day": all_day_items(("99", "x"))},
+        {"timed": [5], "all_day": [5]},
+    ],
+    ids=["garbage", "empty", "none", "string", "no_start_step", "invalid_items", "not_a_mapping"],
+)
+def test_validate_ignored_kind_skips_parsing_and_the_start_rule(
+    kind: str, mode: Any, reminders: dict[str, Any]
+) -> None:
+    """When a kind of event is ignored (the other one notified), its field is neither parsed nor held to the start rule."""
+    if kind == "timed":
+        assert not validate_timed(_timed_input(reminders[kind], mode), missed_enabled=True)
+    else:
+        assert not validate_all_day(_all_day_input(reminders[kind], mode), missed_enabled=True, timed_mode=NOTIFY)
+
+
 @pytest.mark.parametrize("timed_mode", [NOTIFY, IGNORE])
 @pytest.mark.parametrize("missed_enabled", [True, False])
 def test_validate_all_day_ok(timed_mode: KindMode, missed_enabled: bool) -> None:
@@ -1103,17 +1083,6 @@ def test_validate_all_day_missed_requires_day_zero(timed_mode: KindMode) -> None
 def test_validate_all_day_missed_disabled_needs_no_day_zero() -> None:
     """Without notices, no entry is required at 0 days."""
     assert not validate_all_day(_all_day_input(all_day_items(("1", "x"))), missed_enabled=False, timed_mode=NOTIFY)
-
-
-@pytest.mark.parametrize("mode", [IGNORE, "ignore"])
-@pytest.mark.parametrize(
-    "all_day",
-    [all_day_items(("garbage", "x")), [], None, "garbage", all_day_items(("1", "x")), all_day_items(("99", "x")), [5]],
-    ids=["garbage", "empty", "none", "string", "no_day_zero", "out_of_bounds", "not_a_mapping"],
-)
-def test_validate_all_day_ignored_skips_parsing_and_the_day_zero_rule(mode: Any, all_day: Any) -> None:
-    """When all-day events are ignored (timed ones notified), the field is neither parsed nor checked."""
-    assert not validate_all_day(_all_day_input(all_day, mode), missed_enabled=True, timed_mode=NOTIFY)
 
 
 @pytest.mark.parametrize("mode", [IGNORE, "ignore"])
