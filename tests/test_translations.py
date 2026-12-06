@@ -49,7 +49,6 @@ OPTIONS_STEPS = {
         "missed_enabled",
         "missed_expiry_minutes",
         "group",
-        "catch_up",
     },
     "reminders": {"timed_mode", "timed_ignored_log", "start_reminder", "start_text", "reminders"},
     "all_day": {
@@ -65,8 +64,6 @@ OPTIONS_STEPS = {
 # The two reminder lists (object selectors): the key of the field, which is also its translation key, and the fields of
 # one item (the duration, then the text).
 REMINDER_SELECTORS = {"reminders": (ITEM_OFFSET, ITEM_TEXT), "all_day_reminders": (ITEM_DAYS, ITEM_TEXT)}
-# The only error code of the options flow that does not come from validation.py.
-FLOW_ERRORS = {"unknown_service"}
 # Wordings that explained a duration of 0 as "at the start" / "the day itself" (the reminder boxes name it instead):
 # none may come back in the texts about the reminders.
 FORBIDDEN_ZERO_WORDINGS = ("0 (", "at 0", "à 0", "0 jour", "0 day", "offset 0", "décalage 0", " or 0", " ou 0")
@@ -290,7 +287,7 @@ def test_every_error_code_of_the_validation_is_translated(name: str) -> None:
     translated = set(load_translation(name)["options"]["error"])
 
     assert {"invalid_duration", "invalid_expiry", "nothing_to_notify", "missed_requires_zero_reminders"} <= translated
-    assert translated == codes | FLOW_ERRORS
+    assert translated == codes
 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
@@ -320,7 +317,30 @@ def test_the_config_flow_keeps_its_one_form(name: str) -> None:
     config = load_translation(name)["config"]
 
     assert set(config["step"]) == {"user"}
-    assert set(config["error"]) == {"no_recipients", "invalid_service", "unknown_service", "fallback_overlap"}
+    assert set(config["error"]) == {"no_recipients", "fallback_overlap"}
+    assert set(config["abort"]) == {"already_configured", "no_notify_services"}
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_the_no_notify_services_abort_is_translated_in_every_file(name: str) -> None:
+    """The abort of a flow started without any notify service has a message, without placeholder, in the three files."""
+    message = load_translation(name)["config"]["abort"]["no_notify_services"]
+
+    assert message.strip()
+    assert not _placeholders(message)
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_the_removed_recipient_and_catch_up_keys_are_gone(name: str) -> None:
+    """Nothing is left of the catch-up option, the free typing errors or the service checks, anywhere."""
+    translation = load_translation(name)
+    paths = set(_flatten(translation))
+
+    assert "selector" in translation
+    assert "catch_up" not in translation["selector"]
+    for flow in ("config", "options"):
+        assert not {"invalid_service", "unknown_service"} & set(translation[flow]["error"])
+    assert not {path for path in paths if "catch_up" in path or "invalid_service" in path or "unknown_service" in path}
 
 
 # --- the reminder lists (object selectors) ---------------------------------------------------------------------------
@@ -351,10 +371,10 @@ def test_the_reminder_selector_strings_have_no_placeholder(name: str, selector: 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
 def test_the_selectors_of_the_options_flow_are_all_translated(name: str) -> None:
-    """The translated selectors are the two modes, the catch-up list and the two reminder lists, nothing else."""
+    """The translated selectors are the two modes and the two reminder lists, nothing else."""
     selectors = load_translation(name)["selector"]
 
-    assert set(selectors) == {"timed_mode", "all_day_mode", "catch_up", *REMINDER_SELECTORS}
+    assert set(selectors) == {"timed_mode", "all_day_mode", *REMINDER_SELECTORS}
 
 
 # --- the start reminder boxes (revision 14) ---------------------------------------------------------------------------
