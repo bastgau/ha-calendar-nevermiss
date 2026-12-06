@@ -22,10 +22,10 @@ Any `calendar.*` entity, read with the `calendar.get_events` action (response da
 - Timed events: a list of `(offset in minutes, text)`; negative = before start, 0 = start, positive = after. All-day events: a list of `(days before, text)` sent at a chosen time `all_day_time`; multi-day events use the first day only, `d0` only once.
 - Texts: simple `{marker}` substitution (no Jinja); one text per reminder plus three global texts `ongoing`, `past`, `missed`. Unknown marker refused at save time; a missing value renders as empty text.
 - Expiry is measured from each step's send moment, set **in hours**: `expiry_hours` (default 0.5 = 30 min). The "missed" notice has its **own** lifetime `missed_expiry_hours` (default 24), distinct from `expiry_hours`. Reminder offsets stay in minutes. (These replace `expiry_minutes` / `missed_expiry_minutes` of the plan.)
-- Catch-up `latest_only` by default (`all` optional). Retry every minute until expiry. Tracking per recipient: one failure never re-sends to the others.
+- Catch-up: only the latest due reminder of an event is sent to a recipient (the former `latest_only`); there is no catch-up option and no `all` mode (owner decision on recipients and catch-up, below). Retry every minute until expiry. Tracking per recipient: one failure never re-sends to the others.
 - Deleted or moved event: its pending steps are cancelled (only when the calendar read succeeded).
 - Grouping option: one message per event, or one grouped message per recipient.
-- Recipients are `notify.*` services typed by name (not `person` entities). `fallback_recipients` are kept, optional: they receive the "missed" notice immediately.
+- Recipients are `notify.*` services chosen in a selection list (not `person` entities, no free typing; see "Owner decisions on recipients and catch-up"). `fallback_recipients` are kept, optional: they receive the "missed" notice immediately.
 - **Missed notice rule (owner, replaces the plan's proposal 1):** a "missed" notice is created only when the **start** step (`o0`, or `d0` for all-day events) expires without delivery. Other missed reminders never produce a notice. The options flow must therefore require an entry at offset 0 (and `0` days for all-day) when notices are wanted; the architect specifies the exact validation and flags it as an open question if unclear.
 - After an HA outage the backward read window extends to `meta.last_scan_at`, capped at 7 days (this is a read-window cap, not an expiry).
 - Defaults: expiry 0.5 h, missed expiry 24 h, all-day time 08:00, reminders `-15` and `0`, all-day reminders `1` and `0`. Default texts follow the Home Assistant language (`fr` and `en` translations). Distributed through HACS.
@@ -81,7 +81,7 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 ## Owner decisions from the final alignment (docs/architecture.md section 23.3)
 
 - D1: keep the `last_scan_at < start` guard in `planner.read_window`; accepted effect: after a short outage an expired positive-offset step of an already ended event may leave no ledger entry and no `_expired` event (missed notices unaffected).
-- D2: leave the double normalisation of recipient names as is; `notify. foo` is refused with `unknown_service`.
+- D2: superseded by the owner decisions on recipients and catch-up (recipients come from a selection list, names are kept as chosen, no normalisation and no `unknown_service`).
 - D4: a persistent planner failure stays visible in the logs and in the diagnostics only (`last_read_ok`); add an entity only if the real trial shows the need.
 
 ## Owner decisions on the duration syntax of reminder lines (after PR #1)
@@ -124,3 +124,11 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 - Owner request: "Le 0 dans le rappel n'est pas très clair, pourrait-on le remplacer par autre chose." Choice: a dedicated box outside the list on each reminder page, "Rappel au début" (timed, form fields `start_reminder` + `start_text`) and "Rappel le jour même" (all-day, `same_day_reminder` + `same_day_text`), placed before the list, with its text; the list keeps the other reminders and refuses a duration of 0 (`start_in_list` / `same_day_in_list`).
 - Storage unchanged: the stored rules keep the 0 entry (steps `o0` / `d0`); planner, catch-up, `strip_defaults` and the missed-notice rule are unchanged. The requirement "an entry at offset 0 / 0 days when missed notices are on" is expressed in the form as "the box is ticked" for each notified kind; its errors are on the box.
 - Pre-fill: box ticked with the stored text when a 0 rule exists, else unticked with the language default text; the text of an unticked box is not stored. No user-facing text (strings, translations, README) explains 0 as "at the start" any more. Spec: docs/architecture.md revision 14 (9.4, 13.3, 18, 21, 22, 23.8).
+
+## Owner decisions on recipients and catch-up
+
+- Owner answer (verbatim): "1 et 2 ... Je veux une liste de selection uniquement, on choisit un notify puis add pour le suivant, etc, etc pas de champ libre. On reformule les descriptions en fonction de cela. / oui on conserve que le lastest. / On nettoie le code en conséquence, on ne conserve pas de code mort."
+- Recipients and fallback recipients (config step `user` and options page `general`) are chosen from a selection list only: pick one notify service, then add the next; no free typing (`custom_value` off, `mode` dropdown). This replaces "typed by name" in the fixed decisions above. The descriptions (strings, translations, README) describe a pick list.
+- The checks that only served typed names are removed with their code, translations and tests: `invalid_service` (slug), `unknown_service` (existence check), the name normalisation (`normalize_service_name(s)`). This supersedes D2 and the existence-check mechanism of the Home Assistant side review; its effect is kept: names already stored stay in the list and selectable even when their service is not registered right now. `no_recipients` and `fallback_overlap` stay.
+- Catch-up: only the latest due reminder of an event is sent (the former `latest_only`). The `catch_up` option, the `all` mode, the `CatchUp` enum and every branch on the mode are removed; a stored `catch_up` key is simply dropped (no migration).
+- No dead code is kept. Spec: docs/architecture.md revision 15 (10.6, 13.4, 18, 21, 22, 23.9).
