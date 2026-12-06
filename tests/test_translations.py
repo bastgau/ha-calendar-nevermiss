@@ -5,14 +5,36 @@ from pathlib import Path
 import re
 from typing import Any
 
-from custom_components.calendar_nevermiss.const import DOMAIN, ISSUE_UNSUPPORTED_STORAGE
+from custom_components.calendar_nevermiss.const import (
+    DOMAIN,
+    ISSUE_UNSUPPORTED_STORAGE,
+    SERVICE_CLEAR_QUEUE,
+    SERVICE_RESEND,
+    SERVICE_RUN_NOW,
+    SERVICE_TEST_NOTIFICATION,
+)
+from custom_components.calendar_nevermiss.sensor import SENSORS
 import pytest
+import yaml
 
 COMPONENT = Path(__file__).parent.parent / "custom_components" / DOMAIN
 FILES = {
     "strings": COMPONENT / "strings.json",
     "en": COMPONENT / "translations" / "en.json",
     "fr": COMPONENT / "translations" / "fr.json",
+}
+SERVICES_YAML = COMPONENT / "services.yaml"
+ACTIONS = (SERVICE_RUN_NOW, SERVICE_RESEND, SERVICE_CLEAR_QUEUE, SERVICE_TEST_NOTIFICATION)
+# The exceptions raised by the integration, and the placeholders each message is filled with.
+EXCEPTIONS = {
+    "entry_not_found": {"entry_id"},
+    "entry_not_loaded": {"title"},
+    "nothing_to_resend": set(),
+    "unsupported_storage_version": {"storage_key"},
+}
+ENTITY_NAMES = {
+    "sensor": {"pending", "last_error", "last_success"},
+    "binary_sensor": {"send_problem"},
 }
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 # Sections whose strings are shown by Home Assistant: their placeholders are filled by the integration.
@@ -101,3 +123,72 @@ def test_every_brace_belongs_to_a_well_formed_placeholder(name: str) -> None:
         stripped = re.sub(r"\{[a-z_]+\}", "", text)
         assert "{" not in stripped
         assert "}" not in stripped, path
+
+
+# --- entities, actions and exceptions ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_every_entity_has_a_name(name: str) -> None:
+    """Each entity is named from its translation key, in every file, with a non-empty name and nothing else."""
+    entities = _load(name)["entity"]
+
+    assert {platform: set(keys) for platform, keys in entities.items()} == ENTITY_NAMES
+    for platform, keys in entities.items():
+        for key, translated in keys.items():
+            assert set(translated) == {"name"}, f"{platform}.{key}"
+            assert translated["name"].strip(), f"{platform}.{key}"
+
+
+def test_entity_keys_are_the_translation_keys_of_the_code() -> None:
+    """The keys the sensors are built with are the ones that are translated."""
+    assert {description.translation_key for description in SENSORS} == ENTITY_NAMES["sensor"]
+    assert {description.key for description in SENSORS} == ENTITY_NAMES["sensor"]
+
+
+def test_services_yaml_describes_the_four_actions() -> None:
+    """``services.yaml`` holds exactly the four actions of the integration."""
+    declared = yaml.safe_load(SERVICES_YAML.read_text(encoding="utf-8"))
+
+    assert set(declared) == set(ACTIONS)
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_every_action_and_field_of_services_yaml_is_translated(name: str) -> None:
+    """Each action has a name and a description, each of its fields too; no translated field is left over."""
+    declared = yaml.safe_load(SERVICES_YAML.read_text(encoding="utf-8"))
+    translated = _load(name)["services"]
+
+    assert set(translated) == set(declared)
+    for action, definition in declared.items():
+        assert translated[action]["name"].strip(), action
+        assert translated[action]["description"].strip(), action
+        fields = translated[action]["fields"]
+        assert set(fields) == set(definition["fields"]), action
+        for field, texts in fields.items():
+            assert texts["name"].strip(), f"{action}.{field}"
+            assert texts["description"].strip(), f"{action}.{field}"
+            assert set(texts) == {"name", "description"}, f"{action}.{field}"
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_exceptions_exist_with_their_placeholders(name: str) -> None:
+    """Every exception of the integration has a message that uses exactly the placeholders the code fills in."""
+    exceptions = _load(name)["exceptions"]
+
+    assert set(exceptions) == set(EXCEPTIONS)
+    for key, placeholders in EXCEPTIONS.items():
+        assert set(exceptions[key]) == {"message"}, key
+        assert _placeholders(exceptions[key]["message"]) == placeholders, f"{name}: {key}"
+
+
+def test_every_translation_key_raised_by_the_code_exists() -> None:
+    """A ``translation_key`` written in a module is a key of the exceptions, issues or sensors of the translations."""
+    english = _load("en")
+    keys: set[str] = set()
+    for module in COMPONENT.glob("*.py"):
+        keys.update(re.findall(r'translation_key="([a-z_]+)"', module.read_text(encoding="utf-8")))
+
+    known = set(english["exceptions"]) | set(english["issues"]) | ENTITY_NAMES["sensor"]
+    assert keys - known == set()
+    assert {"entry_not_found", "entry_not_loaded", "nothing_to_resend", "unsupported_storage_version"} <= keys
