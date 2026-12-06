@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 import re
 from typing import TYPE_CHECKING, Final
 
-from .const import MINUTES_PER_DAY, MINUTES_PER_HOUR
+from .const import MESSAGE_MAX_LEN, MINUTES_PER_DAY, MINUTES_PER_HOUR, TITLE_MAX_LEN
 from .models import local_midnight
 from .planner import event_status
 
@@ -236,6 +236,34 @@ def truncate(text: str, limit: int) -> str:
     if limit <= 0:
         return ""
     return text[: limit - 1] + "…"
+
+
+def render_title(text: str, context: Mapping[str, str]) -> str:
+    """Render a title template and cap it to the title length.
+
+    Args:
+        text (str): The title template.
+        context (Mapping[str, str]): The value of each marker.
+
+    Returns:
+        str: The rendered title, at most ``TITLE_MAX_LEN`` characters.
+
+    """
+    return truncate(render(text, context), TITLE_MAX_LEN)
+
+
+def render_message(text: str, context: Mapping[str, str]) -> str:
+    """Render a message template and cap it to the message length.
+
+    Args:
+        text (str): The message template.
+        context (Mapping[str, str]): The value of each marker.
+
+    Returns:
+        str: The rendered message, at most ``MESSAGE_MAX_LEN`` characters.
+
+    """
+    return truncate(render(text, context), MESSAGE_MAX_LEN)
 
 
 def build_context(  # noqa: PLR0913, PLR0917
