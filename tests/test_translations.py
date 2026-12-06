@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from custom_components.calendar_nevermiss import validation
 from custom_components.calendar_nevermiss.const import (
     DOMAIN,
     ISSUE_UNSUPPORTED_STORAGE,
@@ -12,6 +13,7 @@ from custom_components.calendar_nevermiss.const import (
     SERVICE_RESEND,
     SERVICE_RUN_NOW,
     SERVICE_TEST_NOTIFICATION,
+    KindMode,
 )
 from custom_components.calendar_nevermiss.sensor import SENSORS
 import pytest
@@ -37,6 +39,23 @@ ENTITY_NAMES = {
     "sensor": {"pending", "last_error", "last_success"},
     "binary_sensor": {"send_problem"},
 }
+# The forms of the options flow, and the fields each one shows (the form field names are the stored keys).
+OPTIONS_STEPS = {
+    "init": {
+        "recipients",
+        "fallback_recipients",
+        "expiry_minutes",
+        "missed_enabled",
+        "missed_expiry_minutes",
+        "group",
+        "catch_up",
+    },
+    "reminders": {"timed_mode", "timed_ignored_log", "reminders"},
+    "all_day": {"all_day_mode", "all_day_ignored_log", "all_day_time", "all_day_reminders"},
+    "texts": {"title_text", "ongoing_text", "past_text", "missed_text"},
+}
+# The only error code of the options flow that does not come from validation.py.
+FLOW_ERRORS = {"unknown_service"}
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 # Sections whose strings are shown by Home Assistant: their placeholders are filled by the integration.
 SHOWN_SECTIONS = ("config", "options", "exceptions", "issues")
@@ -199,3 +218,98 @@ def test_every_translation_key_raised_by_the_code_exists() -> None:
         "storage_unreadable",
         "unsupported_storage_version",
     } <= keys
+
+
+# --- the options flow -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_options_steps_are_the_four_forms_with_their_fields(name: str) -> None:
+    """The options flow has exactly the forms init, reminders, all_day and texts, each labelled field by field."""
+    steps = _load(name)["options"]["step"]
+
+    assert set(steps) == set(OPTIONS_STEPS)
+    for step, fields in OPTIONS_STEPS.items():
+        assert steps[step]["title"].strip(), step
+        assert steps[step]["description"].strip(), step
+        assert set(steps[step]["data"]) == fields, step
+        assert set(steps[step]["data_description"]) == fields, step
+        for field in fields:
+            assert steps[step]["data"][field].strip(), f"{step}.{field}"
+            assert steps[step]["data_description"][field].strip(), f"{step}.{field}"
+
+
+def test_options_step_titles_in_english() -> None:
+    """The two reminder pages are titled for their kind of events."""
+    steps = _load("en")["options"]["step"]
+
+    assert steps["reminders"]["title"] == "Reminders - Timed events"
+    assert steps["all_day"]["title"] == "Reminders - All-day events"
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_the_all_day_time_is_on_the_all_day_page_only(name: str) -> None:
+    """The time of the all-day reminders moved from the timed page to the all-day page."""
+    steps = _load(name)["options"]["step"]
+
+    assert "all_day_time" in steps["all_day"]["data"]
+    assert "all_day_time" not in steps["reminders"]["data"]
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_the_former_hour_keys_are_gone(name: str) -> None:
+    """No string is left under the former expiry keys, in the forms or anywhere else."""
+    flat = _flatten(_load(name))
+
+    assert [path for path in flat if "expiry_hours" in path] == []
+    assert [path for path in flat if path.endswith((".expiry_minutes", ".missed_expiry_minutes"))] != []
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_option_steps_that_take_markers_say_so(name: str) -> None:
+    """The three forms that take texts show the list of markers; the others do not use the placeholder."""
+    steps = _load(name)["options"]["step"]
+
+    for step in ("reminders", "all_day", "texts"):
+        assert "markers" in _placeholders(steps[step]["description"]), step
+    assert "missed_by" in _placeholders(steps["texts"]["description"])
+    assert not _placeholders(steps["init"]["description"])
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_every_error_code_of_the_validation_is_translated(name: str) -> None:
+    """Each ``ERROR_*`` of ``validation.py`` (and the notify service one) has a message, and no message is unused."""
+    codes = {value for key, value in vars(validation).items() if key.startswith("ERROR_") and isinstance(value, str)}
+    translated = set(_load(name)["options"]["error"])
+
+    assert {"invalid_duration", "invalid_expiry", "nothing_to_notify"} <= translated
+    assert translated == codes | FLOW_ERRORS
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_expiry_errors_have_the_placeholders_the_flow_fills(name: str) -> None:
+    """``invalid_expiry`` shows the bounds; ``invalid_duration`` and ``nothing_to_notify`` have no placeholder."""
+    errors = _load(name)["options"]["error"]
+
+    assert _placeholders(errors["invalid_expiry"]) == {"min", "max"}
+    assert _placeholders(errors["invalid_duration"]) == set()
+    assert _placeholders(errors["nothing_to_notify"]) == set()
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("selector", ["timed_mode", "all_day_mode"])
+def test_the_mode_selectors_translate_both_modes(name: str, selector: str) -> None:
+    """The notify/ignore lists of the two kinds have a label for each value of ``KindMode``."""
+    options = _load(name)["selector"][selector]["options"]
+
+    assert set(options) == {mode.value for mode in KindMode}
+    assert all(label.strip() for label in options.values())
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_the_config_flow_keeps_its_one_form(name: str) -> None:
+    """The options flow grew, the config flow did not: one step, with its own errors."""
+    config = _load(name)["config"]
+
+    assert set(config["step"]) == {"user"}
+    assert set(config["error"]) == {"no_recipients", "invalid_service", "unknown_service", "fallback_overlap"}
