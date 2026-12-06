@@ -34,7 +34,179 @@ Notify calendar events with reminders, retry and catch-up
 
 ## Configuration
 
-Describe here how to set up the integration.
+### What it does
+
+Calendar NeverMiss watches a Home Assistant calendar and sends reminders about its events through `notify` services. An event can get several reminders, for example 15 minutes before and at the start. A reminder that fails is retried every minute until it expires. After Home Assistant or the calendar was unavailable, the reminders that became due in the meantime are caught up. When the start of an event could not be notified to someone, a "missed" notice tells them afterwards, and optional fallback recipients are told at once. One configured calendar is called a notifier, and each calendar entity can have one notifier. Any `calendar.*` entity works: the integration reads it with the `calendar.get_events` action and needs no account of its own.
+
+### Add a notifier
+
+Go to Settings > Devices & services > Add integration > Calendar NeverMiss. One form asks for:
+
+- **Calendar**: the calendar entity to watch. Adding a calendar that already has a notifier is refused.
+- **Recipients** (required): the notify services that receive the reminders, by name without the `notify.` prefix, for example `mobile_app_pixel` for `notify.mobile_app_pixel`. The list shows the notify services that exist; you can also type a name that is not listed. Names are put in lower case and a typed `notify.` prefix is removed. A name may contain only letters, digits and `_`, and the service must exist. `notify.send_message` is not offered: it needs an entity target.
+- **Fallback recipients** (optional): notify services that are told at once when a recipient could not be notified of the start of an event. A service cannot be both a recipient and a fallback recipient.
+
+Every other setting takes its default value (see [Default values](#default-values)), so the notifier works as soon as it is created. It is named after the calendar.
+
+### Options
+
+Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. The options are three forms in a row. Nothing is saved until you submit the last one; the notifier then reloads, and its queue of pending reminders is kept.
+
+#### 1. General
+
+- **Recipients** and **Fallback recipients**: as above. Only the names you add are checked against the notify services that exist; names already saved are kept even if their service is not registered right now (for example while the mobile app integration is still loading).
+- **Expiry (hours)**: how long a reminder is retried after its time, in hours. `0.5` means 30 minutes. From `0.1` to `168` (7 days), rounded to the minute.
+- **Missed notices**: send a notice when the start of an event could not be notified (see [Missed notices](#missed-notices)). When it is on, the next form requires a reminder at offset `0`. Turning it off drops the notices that are queued and not yet sent.
+- **Missed notice lifetime (hours)**: how long a missed notice is retried, counted from the moment it is created. From `0.1` to `168`. It is separate from the expiry of the reminders.
+- **Group the messages**: off, each reminder is sent as its own message (and the missed notices of a recipient are gathered in one message). On, each recipient gets one message per minute that lists all its due reminders and notices.
+- **Catch-up**: what to send when several reminders of the same event are due at once, for example after an outage. **Latest reminder only** (default) or **Every due reminder** (see [Retry and catch-up](#retry-and-catch-up)).
+
+#### 2. Reminders
+
+Reminders are edited as text, one rule per line, written `number | text`:
+
+```text
+-15 | Event "{event_name}" starts in {event_date}.
+0 | Event "{event_name}" is starting.
+30 | "{event_name}" started half an hour ago.
+```
+
+- **Reminders of timed events**: the number is in minutes from the start of the event: negative before the start, `0` at the start, positive after it. From `-40320` (28 days before) to `10080` (7 days after).
+- **All-day events**: **Notify** or **Ignore**. When they are ignored, the all-day field below is not checked.
+- **Time of the all-day reminders**: the local time at which all-day reminders are sent.
+- **Reminders of all-day events**: the number is in days before the first day of the event, from `0` (the day itself) to `60`. A multi-day event is reminded for its first day only, so the `0` reminder is sent once.
+
+```text
+1 | Event "{event_name}" is tomorrow.
+0 | Event "{event_name}" is today.
+```
+
+Rules for the lines: blank lines are ignored; the line is split on its first `|`; the number is a whole number (`+30` is accepted); each number may appear once; at least one rule is needed; the text must not be empty and may use the markers listed below. The form shows the rules back sorted. When **Missed notices** is on, a rule at `0` is required for timed events, and a rule at `0` days for all-day events when they are notified.
+
+The text actually sent depends on where the event stands at the moment of sending:
+
+- the event has ended: the **past** text of the next form;
+- the event has started and the reminder was meant for before the start (a negative offset, or one day or more for an all-day event), because it arrived late: the **ongoing** text;
+- otherwise: the text of the rule.
+
+#### 3. Texts
+
+- **Title**: the title of every message. When a message carries a single reminder (grouping off), the title can use every marker. For a grouped message or a missed notice only `{calendar_name}` has a value; the other markers are empty.
+- **Text of an event that already started** (ongoing) and **Text of an event that already ended** (past): used instead of the rule's text, as described above.
+- **Text of the missed notice**: the text of the missed notices. It is the only text that may use `{missed_by}`.
+
+A text left at its default value is not saved, so it keeps following the language of Home Assistant (English or French; other languages get English).
+
+Markers, written in braces:
+
+- `{event_name}`: the title of the event.
+- `{event_date}`: the time between now and the start, for example `15 min`, `1 h 30 min`, `2 days` or `1 day 3 h`; for an all-day event, the number of days, for example `1 day`.
+- `{event_start}`: the start, `YYYY-MM-DD HH:MM` (`DD/MM/YYYY HH:MM` in French); the date only for an all-day event.
+- `{event_end}`: the end, in the same format; for an all-day event, its last day.
+- `{event_description}` and `{event_location}`: the description and the location of the event, empty when it has none.
+- `{calendar_name}`: the name of the calendar entity.
+- `{days_until}`: the number of days from today to the start date; negative once it has passed.
+- `{minutes_until}`: the minutes until the start; `0` once the event has started.
+- `{minutes_ago}`: the minutes since the start; `0` before it.
+- `{status}`: `future`, `ongoing` or `past`, at the moment of sending.
+- `{missed_by}`: in the missed text only, the notify services that could not be notified, separated by commas.
+
+Write `{{` and `}}` for a literal brace. An unknown marker or an unbalanced brace is refused when you save; a marker that has no value is replaced by nothing. A text is limited to 1000 characters. When sending, the title, description and location of an event are cut to 500 characters, a message to 4000 and a title to 250 (ending with `…`).
+
+#### Default values
+
+| Setting                        | Default                        | Accepted values                            |
+| ------------------------------ | ------------------------------ | ------------------------------------------ |
+| Expiry (hours)                 | 0.5 (30 minutes)               | 0.1 to 168                                 |
+| Missed notices                 | On                             | On or off                                  |
+| Missed notice lifetime (hours) | 24                             | 0.1 to 168                                 |
+| Group the messages             | Off                            | On or off                                  |
+| Catch-up                       | Latest reminder only           | Latest reminder only or every due reminder |
+| Reminders of timed events      | `-15` and `0`                  | -40320 to 10080 minutes                    |
+| All-day events                 | Notify                         | Notify or ignore                           |
+| Time of the all-day reminders  | 08:00                          | Any time of day                            |
+| Reminders of all-day events    | `1` and `0`                    | 0 to 60 days                               |
+| Title                          | `{calendar_name}`              | Up to 1000 characters                      |
+| Ongoing, past and missed texts | In the Home Assistant language | Up to 1000 characters                      |
+
+The default reminder texts are in the language of Home Assistant too, for example `Event "{event_name}" starts in {event_date}.` and `Event "{event_name}" is starting.`; the default missed text is `Event "{event_name}" could not be notified to {missed_by}.`
+
+### Retry and catch-up
+
+- The calendar is read every minute, once Home Assistant has finished starting. Each reminder of each event is tracked separately for each recipient: a failure for one recipient never sends the message again to the others.
+- A reminder is due from its time until its expiry (its time plus **Expiry (hours)**). While it is due, a failed send is retried every minute. A send fails when the notify service does not exist, raises an error, or does not answer within 20 seconds. A reminder that expires without being delivered is dropped (and, for the start reminder, gives a missed notice).
+- **Latest reminder only**: when several reminders of the same event are due at once for a recipient, only the latest one is sent. The earlier ones are held, and dropped once the later one is delivered; if the later one never gets through, the earlier ones expire normally. **Every due reminder** sends all of them, oldest first.
+- After an outage of Home Assistant or of the calendar, the first successful read looks back to the last successful read, at most 7 days. Reminders that are still due are sent (subject to the catch-up mode). Reminders that became due and expired during the outage are not sent, except that an expired start reminder gives a missed notice.
+- A reminder whose expiry had already passed when the notifier first saw the event (an event added late, or a new notifier) is not sent.
+- When an event is deleted, moved or cancelled (status `CANCELLED`), its pending reminders are cancelled, but only after a read of the calendar that succeeded: a calendar that cannot be read cancels nothing and the queue keeps being retried. If the event comes back while a reminder is still due, the reminder is queued again.
+- The queue, the history of sent reminders and the time of the last read are saved on disk, so a restart neither loses nor repeats them. In the rare case of a restart right after a send, that message may be sent twice, never lost.
+
+### Missed notices
+
+- A missed notice is created only when the **start** reminder (offset `0`, or `0` days for an all-day event) expires without being delivered to a recipient, including when it became due and expired while Home Assistant was down. Other reminders that expire never create a notice.
+- It is created even if an earlier reminder of the event was delivered, and even if the event has already ended (`{status}` lets the text say so).
+- The recipient who missed the start gets the notice, retried every minute during **Missed notice lifetime (hours)** from its creation (24 hours by default), for example when a phone was out of reach for a while. Each fallback recipient gets a notice at once; it names in `{missed_by}` every recipient who missed the start.
+- A recipient's own notice is dropped when a later reminder of the same event (a positive offset) reaches that recipient, and waits while such a reminder is being sent. Notices to fallback recipients are never dropped.
+- A recipient may therefore stay uninformed of an event for up to the expiry plus the notice lifetime after its start (24.5 hours by default); after that only the fallback recipients may know.
+
+### Entities
+
+Each notifier is a device named after the calendar, with four entities:
+
+- **Pending reminders** (sensor): the number of reminders in the queue, missed notices not included. Attributes: `missed_count` (queued missed notices) and `items`, the first 20 queued reminders by time, each with `event_name`, `event_key`, `step_id`, `recipient`, `attempts`, `notify_at` and `expire_at`. `items` is not recorded in the history.
+- **Last error** (diagnostic sensor): the message of the last failed send, cut to 255 characters, or unknown when nothing failed. Attributes: `at`, `recipient`, `step_id`, `event_key`, `event_name`.
+- **Last reminder sent** (timestamp sensor): when the last reminder was delivered (missed notices are not counted). Attributes: `recipient`, `step_id`, `event_key`, `event_name`.
+- **Send problem** (problem binary sensor): on while at least one queued reminder or notice has failed and is still being retried. Attribute: `failing_count`.
+
+A `step_id` names a reminder: `o` and the offset in minutes for a timed event (`o-15`, `o0`, `o30`), `d` and the number of days for an all-day event (`d1`, `d0`). An `event_key` is a short code that identifies an event within the notifier.
+
+### Actions
+
+- `calendar_nevermiss.run_now`: reads the calendar and sends what is due now, without waiting for the next minute. Field `config_entry_id` (optional): the notifier; every loaded notifier when left empty. Nothing happens for a notifier that is already running a pass.
+- `calendar_nevermiss.resend`: forgets that a reminder was handled, so that it is sent again if it is still due (before its expiry, with its event still in the calendar), then runs a pass. Fields: `config_entry_id` (required), `event_key` (required), `step_id` (required, for example `o-15` or `d0`), `recipient` (optional, the notify service without `notify.`; every recipient when left empty). It fails with "Nothing to resend" when no record of that reminder exists.
+- `calendar_nevermiss.clear_queue`: removes every pending reminder and every missed notice of a notifier. The reminders removed are not queued again by later reads (`resend` can still bring back one that is due). Field: `config_entry_id` (required).
+- `calendar_nevermiss.test_notification`: sends a test message to every recipient and fallback recipient, outside the queue, and returns the result for each one. Field: `config_entry_id` (required). Response: `results`, mapping each service name to `ok` or to the error.
+
+```yaml
+action: calendar_nevermiss.test_notification
+data:
+  config_entry_id: YOUR_ENTRY_ID
+response_variable: test
+```
+
+An action given an unknown notifier, or one that is not loaded, fails with an error message.
+
+### Events
+
+The integration fires these events on the Home Assistant event bus; you can use them as triggers in automations. Every event carries `entry_id`, `calendar_entity_id`, `event_key`, `event_name`, `step_id`, `recipient` and `kind` (`step` for a reminder, `missed` for a missed notice, whose `step_id` is that of the start reminder).
+
+- `calendar_nevermiss_sent`: a reminder or a missed notice was delivered. Extra key: `attempts` (number of attempts, this one included).
+- `calendar_nevermiss_failed`: a send failed and will be retried. Extra keys: `attempts`, `error` (the reason) and `expire_at` (when retrying stops, ISO format).
+- `calendar_nevermiss_expired`: a reminder or a missed notice expired without being delivered. Extra key for a reminder: `notice_created` (`true` when this expiry created missed notices).
+
+A grouped message fires one event per reminder or notice it carries.
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: calendar_nevermiss_expired
+    event_data:
+      kind: step
+      notice_created: true
+```
+
+### Repair: stored data from a newer version
+
+Each notifier saves its queue in the `.storage` folder of Home Assistant, under the key `calendar_nevermiss.<entry id>`. If that data was written by a newer version of Calendar NeverMiss (for example after going back to an older version), the notifier refuses to start rather than overwrite it. The integration card shows the error, and Settings > System > Repairs shows "_name_: stored data from a newer version". You can either install the newer version again, which keeps the data, or open the repair and submit it to delete the stored data; the notifier then restarts with an empty queue. The pending reminders, the missed notices, the history of sent reminders and the time of the last read are lost: reminders that are still due may be sent again, and there is no catch-up for the time before the purge. If the notifier has started in the meantime, the repair stops and keeps the data.
+
+If the stored data cannot be read for another reason (a disk error), Home Assistant retries the setup later. Deleting a notifier deletes its stored data.
+
+### Known limits
+
+- **Notify services that fail silently.** Some notify services report success even when the message does not arrive. According to the design notes this is the case of most push failures of the mobile app (phone unreachable, push service error): they are logged by Home Assistant, not reported to the caller. Retry cannot help there; add fallback recipients for the events that matter.
+- **Editing an event.** `calendar.get_events` gives no stable event id, so an event is recognised by its start, end and title. Changing the title or the time while a reminder is due makes it a new event: its pending reminders are cancelled, and a reminder that is still due is sent again under the new title.
+- **Read every minute.** Every notifier reads its calendar every minute. Some calendar providers may be slow; a read is given up after 30 seconds and a read still running skips the next minute. Each read may also make the calendar integration refresh from its provider (deduced from the Home Assistant source, not observed), which may be costly for providers that poll, such as CalDAV. On the other hand, changes made in a remote calendar may take some time (about 15 minutes for some providers) to reach Home Assistant.
+- **Hypotheses not yet checked on a real calendar.** The integration was not yet run against the real output of `calendar.get_events` from Google, CalDAV or a local calendar. Not checked yet: the format of all-day events (start without a time, end exclusive; some CalDAV servers are reported to return all-day events wrongly), that events which started before the read window are returned, how providers report cancelled events, the cost of a read for the provider, and which notify services raise an error when a send fails.
 
 ## Development
 
