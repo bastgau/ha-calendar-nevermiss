@@ -8,8 +8,21 @@ entry title from the calendar state name (13), read-window guard (7), coordinato
 per-delivery error handling: 5.2, 6, 6.1, 19), options flow checking only newly added recipients (13), helpers that
 were designed but not built (`as_utc`, `is_later_step`: 2, 4, 7); points not settled in 23.3.
 
+Revision 14 (2026-12-06): owner request on the reminder pages, "Le 0 dans le rappel n'est pas très clair, pourrait-on
+le remplacer par autre chose." Owner choice (decision card): "Case dédiée hors de la liste — Chaque page a une case
+'Rappel au début' (ou 'le jour même') avec son texte. La liste ne garde que les autres rappels et 0 n'y est plus
+accepté." (row Z1 of section 23.8). **Specification, not yet built.** Only the options **form** changes: each
+reminder page gets a checkbox and a text for its start reminder (timed: `start_reminder` + `start_text`; all-day:
+`same_day_reminder` + `same_day_text`), placed before the list; the list keeps only the other reminders and refuses
+a duration of 0 (`start_in_list` / `same_day_in_list`). The stored rules are unchanged (the `0` entry is still a
+rule of the stored list), so step ids `o0` / `d0`, planner, catch-up, `strip_defaults` and the missed-notice rule
+are unchanged; the missed-notice requirement becomes "the box is ticked", with its errors on the box. Revision 13
+(the menu) is built: `config_flow.py` and `validation.py` were read and match 13.2 and 9.3 [VERIFIED by reading the
+source, not run]. Spec: 9.4 (pure functions), 13.3 (form), 18 (wording), 21 (tests), 22 (items 29-31), 23.8
+(decision and open questions).
+
 Revision 13 (2026-12-06): owner request on the options flow (`CLAUDE.md`, "Owner decisions on the options flow
-menu", row M1 of section 23). **Specification, not yet built.** The options flow stops being four forms in a fixed
+menu", row M1 of section 23). **Specification, built since (see revision 14).** The options flow stops being four forms in a fixed
 order and follows the pattern of the owner's reference integration (`bastgau/ha-custom-universal-media-player`,
 `config_flow.py`, `async_step_config_menu`, read in a local clone): a main screen `init` that is a **menu**
 (`async_show_menu`) with the options `general`, `reminders`, `all_day`, `texts`, `save`; each secondary page validates
@@ -1335,6 +1348,14 @@ optional. `missed_enabled` is a new option not in the plan, kept by the owner wi
 `missed_requires_start_reminder` / `missed_requires_day0_reminder` are added only when the field produced at least
 one valid rule (otherwise the field already carries `no_reminders` or a line error).
 
+**Revision 14 (spec, 9.4) changes this table and the two paragraphs above, on the form side only:** the `0` entry is
+no longer typed in the list but set by a checkbox and its text (`start_reminder` / `start_text`,
+`same_day_reminder` / `same_day_text`). A duration of 0 in the list gives `start_in_list` / `same_day_in_list`; the
+two `missed_requires_*` errors move from the list field to the checkbox and are raised whenever the box is not
+ticked (no longer "only when the field produced a valid rule"); `no_reminders` counts the ticked box; the text
+checks of the box go on its text field. The rows above for the list stay valid for its non-zero items. The stored
+shape and the rule itself ("a notified kind needs its start entry when missed notices are on") are unchanged.
+
 **An ignored kind (as built, owner decision O4).** When `timed_mode == ignore`, `reminders` is not validated
 at all (no error of any code on that field); the options flow (`_timed_options`) stores it only if
 `parse_reminders` accepts it (revision 11; was `parse_reminder_lines`), else it keeps the effective timed
@@ -1574,6 +1595,133 @@ turn missed notices on when a notified kind has no `0` entry, the user first add
 (accepted, since missed notices are still off), then turns missed notices on. To go from "timed ignored, all-day
 notified" to the reverse, the user first sets timed events to notify, then all-day events to ignore. Each error
 message says what to do first (18).
+
+**Revision 14 (spec, 9.4):** in the table above, the R-missed errors of the `reminders` and `all_day` pages move to
+the checkbox fields (`missed_requires_start_reminder` on `start_reminder`, `missed_requires_day0_reminder` on
+`same_day_reminder`), and `validate_combination` returns them on those same fields instead of `reminders` /
+`all_day_reminders`. "Adds the `0` entry" above reads "ticks the start reminder box". `validate_missed_enabled` and
+R-nothing are unchanged.
+
+### 9.4 Start reminder outside the list (revision 14, spec)
+
+Owner decision Z1 (23.8). The stored rules keep the start entry (`{"offset": 0, ...}` in `reminders`,
+`{"days": 0, ...}` in `all_day_reminders`); only what the form shows and submits changes. Everything stays in the
+pure `validation.py` (no Home Assistant import).
+
+**Form-only field names** (`const.py`, new; they are form fields, **never** stored keys, so they are not in
+`default_options` and `save` never sees them):
+
+```python
+FORM_START_REMINDER: Final = "start_reminder"        # timed page, BooleanSelector
+FORM_START_TEXT: Final = "start_text"                # timed page, TextSelector multiline
+FORM_SAME_DAY_REMINDER: Final = "same_day_reminder"  # all-day page, BooleanSelector
+FORM_SAME_DAY_TEXT: Final = "same_day_text"          # all-day page, TextSelector multiline
+```
+
+Why these names: "start" is the word the planner and the docs already use for `o0` (`Step.is_start`, "start step");
+for an all-day event "start" would read as "at midnight", while the reminder is sent on the first day at
+`all_day_time`, so "same day" (French "le jour même", the owner's words). The existing codes
+`missed_requires_day0_reminder` keep their name (codes are internal; only their messages change).
+
+**New error codes** (public constants, in `__all__`):
+
+```python
+ERROR_START_IN_LIST: Final = "start_in_list"        # a timed list item whose duration is 0
+ERROR_SAME_DAY_IN_LIST: Final = "same_day_in_list"  # an all-day list item whose days are 0
+```
+
+No placeholder for either (the message names the checkbox; the list field already shows which items are there).
+
+**`_RuleSyntax` gains four attributes** (private, frozen dataclass; one place per kind):
+
+| attribute      | `_TIMED_SYNTAX`               | `_ALL_DAY_SYNTAX`            |
+| -------------- | ----------------------------- | ---------------------------- |
+| `box_field`    | `FORM_START_REMINDER`         | `FORM_SAME_DAY_REMINDER`     |
+| `text_field`   | `FORM_START_TEXT`             | `FORM_SAME_DAY_TEXT`         |
+| `in_list_code` | `ERROR_START_IN_LIST`         | `ERROR_SAME_DAY_IN_LIST`     |
+| `missed_code`  | `ERROR_MISSED_REQUIRES_START` | `ERROR_MISSED_REQUIRES_DAY0` |
+
+**Reading a page** (replaces the item-only reading of 9; the item grammar of 9 is unchanged except step 4b):
+
+1. `_parse_pair(left, text, syntax, seen)`: after `syntax.parse(left)` (unreadable → `invalid_line`), **new step
+   4b**: `number == 0` → `FieldError(syntax.field_name, syntax.in_list_code)`, the item is refused, its text is not
+   checked and 0 is not added to `seen`. Every spelling of 0 is caught because the check is on the value: `0`, `-0`,
+   `+0`, `0min`, `0h`, `0h0`, `0d`, `0j` (timed); `0`, `0d`, `0j`, `-0` (all-day). It runs **before** the bounds
+   check, so an all-day `0` never gives `invalid_days`. Then bounds, duplicates and text checks as before.
+2. `_parse_items(items, syntax)` no longer adds `no_reminders` (moved to step 4).
+3. `_start_text(user_input, syntax) -> str | None` (private): `None` when `user_input.get(syntax.box_field)` is not
+   truthy (absent, `False`, `None`: box not ticked); otherwise `str(user_input.get(syntax.text_field) or "")` (an
+   absent text reads as `""`).
+4. `_page_pairs(user_input, syntax) -> tuple[list[tuple[int, str]], list[FieldError]]` (private): `pairs, errors =
+_parse_items(user_input.get(syntax.field_name), syntax)`; if the box is ticked, `text = start_text.strip()`,
+   `errors += _text_errors(syntax.text_field, text, KNOWN_MARKERS)` (`empty_text`, `text_too_long {max}`,
+   `unknown_marker {marker}`, `invalid_template`, on the **text field**), and when that is empty `pairs.append((0,
+text))`. Finally, when `pairs` is empty **and** `errors` is empty → `FieldError(syntax.field_name,
+ERROR_NO_REMINDERS)` (on the list field, as before). The `(0, text)` pair cannot collide with a list item (0 is
+   refused in the list), so no duplicate check is needed for it.
+5. `_timed_rules(user_input)` / `_all_day_rules(user_input)` take the **page input** (a mapping) instead of the list
+   value, call `_page_pairs` and sort as before (offsets ascending, so `0` sits between the negative and the
+   positive offsets; days descending, so `0` is last).
+
+**Public functions** (pure; the item-only `parse_reminders` / `parse_all_day_reminders` are **replaced**, no alias,
+owner rule O6; their only caller is `config_flow.py` [VERIFIED by reading `config_flow.py` imports; the developer
+checks with a search that nothing else imports them]):
+
+```python
+def parse_timed_page(user_input: Mapping[str, Any]) -> list[ReminderRule]: ...
+    # reads `reminders` (list items), `start_reminder` and `start_text`; offsets ascending, the 0 rule included
+    # when the box is ticked; raises OptionsInvalid with every error of steps 1-4
+def parse_all_day_page(user_input: Mapping[str, Any]) -> list[AllDayRule]: ...
+    # reads `all_day_reminders`, `same_day_reminder`, `same_day_text`; days descending
+def format_reminders(rules: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]: ...
+    # CHANGED: the list items WITHOUT the offset-0 rule (defaults -> [{"offset": "-15min", "text": ...}])
+def format_all_day_reminders(rules: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]: ...
+    # CHANGED: WITHOUT the 0-days rule (defaults -> [{"days": "1d", "text": ...}])
+def start_rule_text(rules: object, item_key: str) -> str | None: ...
+    # NEW: the text of the stored start rule (a Mapping whose `item_key` value is the int 0, not a bool, and whose
+    # `text` is a str); None when there is none. Replaces the body of _has_start_entry, which becomes
+    # `start_rule_text(rules, item_key) is not None`, so the form and the cross checks agree on what "present" is.
+def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool, all_day_mode: KindMode) -> list[FieldError]: ...
+def validate_all_day(user_input: Mapping[str, Any], missed_enabled: bool, timed_mode: KindMode) -> list[FieldError]: ...
+    # signatures unchanged; when the kind is notified: errors of _page_pairs, then, when missed_enabled and the box
+    # is NOT ticked, FieldError(syntax.box_field, syntax.missed_code). Ignored kind: unchanged (nothing validated,
+    # nothing_to_notify on the mode field when both are ignored).
+def validate_combination(options: Mapping[str, Any]) -> list[FieldError]: ...
+    # same order; the two R-missed errors are now on FORM_START_REMINDER / FORM_SAME_DAY_REMINDER
+def validate_missed_enabled(options: Mapping[str, Any]) -> list[FieldError]: ...   # unchanged
+```
+
+`format_days(0)` / `format_duration_minutes(0)` still return `"0"` (used for `{value}` and by the round trip); they
+are simply no longer reached for the list pre-fill. `parse_duration_minutes("0")` still returns 0: the refusal is a
+page rule, not a syntax rule, so the syntax functions and their tests are untouched.
+
+**Errors of a reminder page, revision 14** (check → field: code; first error per field wins, as before):
+
+- List item with a duration of 0, any spelling → `reminders`: `start_in_list` (no placeholder).
+- List item with 0 days, any spelling → `all_day_reminders`: `same_day_in_list` (no placeholder).
+- Box ticked, text empty after `strip()` → `start_text` / `same_day_text`: `empty_text`.
+- Box ticked, text longer than `TEXT_MAX_LEN` → same field: `text_too_long` `{max}`.
+- Box ticked, template error (`{missed_by}` included) → same field: `unknown_marker` `{marker}` / `invalid_template`.
+- No valid list item, box not ticked, no other error on the page → `reminders` / `all_day_reminders`:
+  `no_reminders`.
+- Kind notified, `missed_enabled` on, box not ticked → `start_reminder`: `missed_requires_start_reminder`; all-day
+  → `same_day_reminder`: `missed_requires_day0_reminder`.
+- Every other list item error is unchanged (9): `invalid_line` `{line}`, `invalid_offset` / `invalid_days`
+  `{value}`, `duplicate_offset` / `duplicate_days` `{value}`, the text codes, all on the list field.
+
+Notes:
+
+- The box text is checked **only when the box is ticked**. Unticked, the text field is ignored (not validated, not
+  stored); a blank or invalid text there is no error.
+- `no_reminders` and `missed_requires_*` can now appear together (unticked box, empty list, missed notices on): two
+  fields, two messages, both true. Before revision 14 the missed error waited for a valid rule; it no longer needs
+  to, since its field is the box.
+- `invalid_days` can no longer be reached with 0; in the list the accepted days are 1 to 7 (`DAYS_MIN` stays 0: it
+  bounds the stored rules, which include the box entry). Its message says "1 to 7" (18).
+- An ignored kind: the page is not validated (unchanged). The flow stores the page only if `parse_timed_page` /
+  `parse_all_day_page` accepts it **as a whole** (list and box), else it keeps the effective rules (13.3). So on an
+  ignored page a `0` in the list, a ticked box with an empty text, or an unticked box with an empty list all keep the
+  previous rules silently, as an unreadable item already did.
 
 ## 10. Catch-up, expiry and notices (`catchup.py`, pure)
 
@@ -1970,6 +2118,9 @@ def _reminders_selector(key: str, duration_field: str) -> Selector[Any]:
 - **Step descriptions.** The `reminders` and `all_day` descriptions no longer explain the `duration | text` line
   format; they explain the list (one item per reminder, a duration and a text, "add one with the add button"), the
   duration syntax and keep the `{markers}` placeholder (18).
+- **Revision 14 (13.3):** the `0` entry leaves the list. The pre-fill above no longer shows `{"offset": "0", ...}` /
+  `{"days": "0", ...}`; the start reminder is a checkbox with its text before the list, a `0` typed in the list is
+  refused, and the missed-notice errors go on the checkbox. Items 2 and 3 above and this list read accordingly.
 
 ### 13.1 Not verified: rendering of the reminder list, and the fallback plan
 
@@ -2151,6 +2302,102 @@ so a readable summary needs per-language words built in code or extra translatio
 request (23.7 M-a). `menu_option_descriptions` (accepted by hassfest): frontend rendering not verified, and the page
 titles are self-explanatory. A "discard" or "back" menu option: closing the dialog already discards. Moving the
 calendar or the creation step into the menu: out of the decided scope.
+
+### 13.3 Start reminder checkbox on the reminder pages (revision 14, specification)
+
+Owner decision Z1 (23.8); pure side in 9.4. Only `config_flow.py`, `validation.py`, `const.py`, the translations and
+`README.md` change. Not touched: stored keys and shapes, `default_options`, `strip_defaults`, `models`, `planner`,
+`catchup`, the coordinator, step ids `o0` / `d0`, the menu and `save` logic of 13.2 apart from `_PAGE_FIELDS`.
+
+**Fields, in this order** (the box and its text come **before** the list, so the user reads "at the start" first,
+then "the others"):
+
+- `reminders`: `timed_mode`, `timed_ignored_log`, `start_reminder`, `start_text`, `reminders`.
+- `all_day`: `all_day_mode`, `all_day_ignored_log`, `all_day_time`, `same_day_reminder`, `same_day_text`,
+  `all_day_reminders`.
+
+```python
+probatio.Optional(FORM_START_REMINDER): BooleanSelector(),
+probatio.Optional(FORM_START_TEXT): TextSelector(TextSelectorConfig(multiline=True)),
+# all_day: the same with FORM_SAME_DAY_REMINDER / FORM_SAME_DAY_TEXT
+```
+
+Both `Optional`: an unticked box may come with an empty text, and an absent box reads as unticked (`False`).
+No conditional display: a Home Assistant form cannot hide a field depending on another [DEDUCED: no such option in
+the selectors read in `helpers/selector.py`]; the text field stays visible and is ignored while the box is unticked
+(its description says so, 18). Not a `section` either (23.8, Z-c). The list selector (`_reminders_selector`,
+`ITEM_*`, `ObjectSelector`) is unchanged.
+
+**Pre-fill** (`_reminders_suggested` / `_all_day_suggested`, from `self._effective()`; the default texts come from
+`self._defaults`, loaded by `_async_defaults`):
+
+```python
+text = start_rule_text(effective[CONF_REMINDERS], ITEM_OFFSET)
+{
+    CONF_TIMED_MODE: ..., CONF_TIMED_IGNORED_LOG: ...,                       # unchanged
+    FORM_START_REMINDER: text is not None,
+    FORM_START_TEXT: text if text is not None else defaults.reminder_start,
+    CONF_REMINDERS: format_reminders(effective[CONF_REMINDERS]),             # now without the 0 rule
+}
+# all_day: start_rule_text(effective[CONF_ALL_DAY_REMINDERS], ITEM_DAYS), defaults.all_day_start,
+#          format_all_day_reminders(...) without the 0 rule
+```
+
+- Default options (nothing stored): the stored defaults hold `-15` and `0` (timed), `1` and `0` (all-day), so the box
+  is **ticked** with the language default start text ("Event \"{event_name}\" is starting." / "L'événement «
+  {event_name} » commence."; all-day "... is today." / "... a lieu aujourd'hui."), and the list shows only `-15min`
+  (timed) and `1d` (all-day).
+- No start rule stored: box **unticked**, text pre-filled with the language default, so ticking the box alone gives
+  a sensible text.
+- After an error on the page, the form is shown again with the submitted values, as today (`suggested.update(
+user_input)`), with one addition: `suggested[box] = bool(user_input.get(box, False))`, because an unticked
+  `BooleanSelector` may be submitted as absent rather than `False` [DEDUCED, frontend behaviour not verified], and
+  the pre-fill must not tick it back.
+
+**Submit** (`async_step_reminders` / `async_step_all_day`): the calls are unchanged
+(`validate_timed(user_input, self._missed_enabled(), all_day_mode)`, `validate_all_day(...)`); the box and its
+text are in `user_input` and read by `validation.py` (9.4). Errors go to their field: `start_in_list` on the list,
+text errors on `start_text` / `same_day_text`, `missed_requires_*` on the box (9.4).
+
+**Saving a page** (`_timed_options` / `_all_day_options`):
+
+```python
+rules = self._effective()[CONF_REMINDERS]
+with contextlib.suppress(OptionsInvalid):          # only reachable when the kind is ignored
+    rules = [{ITEM_OFFSET: r.offset, ITEM_TEXT: r.text} for r in parse_timed_page(user_input)]
+return {CONF_TIMED_MODE: ..., CONF_TIMED_IGNORED_LOG: ..., CONF_REMINDERS: rules}   # no FORM_* key
+```
+
+The box and its text are folded into the stored list (the `0` rule, text stripped) and **never** put in
+`self._pending` under their own names. An untouched default page therefore yields `[-15 before-text, 0 start-text]`,
+equal to the default list, and `strip_defaults` still drops it at `save` (round trip). An unticked box with text:
+the text is dropped; reopening the page later in the same flow shows the language default text again (23.8, Z-a).
+
+**Ignored kind.** The box and its text are shown and editable like the list; nothing on the page is validated (the
+missed rule does not apply to an ignored kind, O5). The page is stored only if `parse_timed_page` /
+`parse_all_day_page` accepts it as a whole, else the effective rules are kept (9.4). So unticking the box on an
+ignored page with a valid list stores the list without its `0` rule; switching the kind back to `notify` later
+with missed notices on then asks to tick the box (the missed error, on the box).
+
+**`save`.** `validate_combination` now returns the R-missed errors on `start_reminder` / `same_day_reminder`
+(9.4). `_PAGE_FIELDS` becomes:
+
+```python
+_PAGE_FIELDS: Final = {
+    _STEP_REMINDERS: frozenset({CONF_TIMED_MODE, FORM_START_REMINDER}),
+    _STEP_ALL_DAY: frozenset({CONF_ALL_DAY_MODE, FORM_SAME_DAY_REMINDER}),
+}
+```
+
+and the page is chosen from the first error's field through that mapping (`next(page for page, fields in
+_PAGE_FIELDS.items() if found[0].field in fields)`) instead of the `found[0].field == CONF_REMINDERS` test, which
+would now always pick `all_day`. The reopened page is pre-filled as above: box unticked (no start rule stored), the
+error on the box. Everything else in 13.2 stands.
+
+**Left out, and why.** A separate stored option for the box (e.g. `start_enabled` plus `start_text`): it would
+change the stored shape, the planner input and `strip_defaults` for no gain, since "box ticked" and "a 0 rule
+exists" carry the same information; decided by the main session (stored rules unchanged). Keeping the unticked
+text: needs a stored key (same reason). A `section` around the box and its text: rendering not verified (Z-c).
 
 ## 14. Setup, unload, removal, restart (`__init__.py`)
 
@@ -2498,6 +2745,120 @@ it without code change. No placeholder in any of them.
 - Not added: `menu_option_descriptions`, a `submit` label, a `save` step block (`save` never shows a form of its
   own), an abort reason.
 
+**Start reminder checkbox (revision 14, spec).** Changes in `strings.json`, `translations/en.json`,
+`translations/fr.json` (same keys in the three). Rule: **no remaining text explains `0` as "at the start" or "the day
+itself"**; the box names it instead. The labels "Reminder at the start" / "Rappel au début" and "Reminder on the day"
+/ "Rappel le jour même" are quoted in the messages (double quotes, escaped in JSON, `« »` in French; no single quotes,
+fact 0.1.5). No new placeholder anywhere except the existing `{markers}`, `{line}`, `{value}`, `{max}`, `{marker}`.
+Wording is a proposal; the owner may edit it without code change.
+
+New keys:
+
+- `options.step.reminders.data.start_reminder`: "Reminder at the start" / "Rappel au début".
+- `options.step.reminders.data.start_text`: "Text of the reminder at the start" / "Texte du rappel au début".
+- `options.step.reminders.data_description.start_reminder`: "Send a reminder when the event starts. Required when
+  missed notices are on: a missed notice is sent when this reminder could not be delivered." / "Envoyer un rappel
+  au moment où l'événement commence. Obligatoire quand les avis manqués sont activés : un avis manqué est envoyé
+  quand ce rappel n'a pas pu être remis."
+- `options.step.reminders.data_description.start_text`: "The message sent at the start of the event. Used only when
+  the box above is ticked. The markers listed in the description of the page are replaced." / "Le message envoyé au
+  début de l'événement. Utilisé seulement quand la case ci-dessus est cochée. Les marqueurs listés dans la
+  description de la page sont remplacés."
+- `options.step.all_day.data.same_day_reminder`: "Reminder on the day" / "Rappel le jour même".
+- `options.step.all_day.data.same_day_text`: "Text of the reminder on the day" / "Texte du rappel le jour même".
+- `options.step.all_day.data_description.same_day_reminder`: "Send a reminder on the first day of the event, at the
+  time above. Required when missed notices are on: a missed notice is sent when this reminder could not be
+  delivered." / "Envoyer un rappel le premier jour de l'événement, à l'heure ci-dessus. Obligatoire quand les avis
+  manqués sont activés : un avis manqué est envoyé quand ce rappel n'a pas pu être remis."
+- `options.step.all_day.data_description.same_day_text`: "The message sent on the day of the event. Used only when
+  the box above is ticked. The markers listed in the description of the page are replaced." / "Le message envoyé le
+  jour de l'événement. Utilisé seulement quand la case ci-dessus est cochée. Les marqueurs listés dans la
+  description de la page sont remplacés."
+- `options.error.start_in_list`: "The reminder at the start is not set in the list: remove this item and tick
+  \"Reminder at the start\" above the list." / "Le rappel au début ne se règle pas dans la liste : supprimez cet
+  élément et cochez « Rappel au début » au-dessus de la liste."
+- `options.error.same_day_in_list`: "The reminder on the day is not set in the list: remove this item and tick
+  \"Reminder on the day\" above the list." / "Le rappel le jour même ne se règle pas dans la liste : supprimez cet
+  élément et cochez « Rappel le jour même » au-dessus de la liste."
+
+Reworded keys (every mention of `0` removed):
+
+- `options.step.reminders.description`: "Choose whether timed events are notified, then set the reminders: the
+  reminder at the start with its box and its text, and the other reminders in the list, one item per reminder with
+  a duration and a text (add one with the add button). The duration is counted from the start of the event: with a
+  minus sign before it, without a sign after it. It accepts -15min, 2h, 1d, 4h35 or 1j for example: d or j for
+  days, h for hours, min for minutes, combinable (1d12h, -1d2h30min); a bare number is in minutes and spaces do not
+  matter. When missed notices are on, the reminder at the start is required. Markers: {markers}." / "Choisissez si
+  les événements horaires sont notifiés, puis réglez les rappels : le rappel au début avec sa case et son texte, et
+  les autres rappels dans la liste, un élément par rappel avec une durée et un texte (ajoutez-en un avec le bouton
+  d'ajout). La durée est comptée depuis le début de l'événement : avec un signe moins avant, sans signe après. Elle
+  accepte par exemple -15min, 2h, 1j, 4h35 ou 1d : j ou d pour les jours, h pour les heures, min pour les minutes,
+  combinables (1j12h, -1j2h30min) ; un nombre seul est en minutes et les espaces sont sans importance. Quand les
+  avis manqués sont activés, le rappel au début est obligatoire. Marqueurs : {markers}."
+- `options.step.reminders.data_description.reminders`: "The other reminders, one item per reminder: a duration, for
+  example -15min, -2h, 30min, 4h35 or 1j, then the text, for example: The event starts soon. The reminder at the
+  start is set with the box above." / "Les autres rappels, un élément par rappel : une durée, par exemple -15min,
+  -2h, 30min, 4h35 ou 1j, puis le texte, par exemple : L'événement commence bientôt. Le rappel au début se règle
+  avec la case ci-dessus."
+- `options.step.all_day.description`: "Choose whether all-day events are notified and the time of day at which
+  their reminders are sent, then set the reminders: the reminder on the day with its box and its text, and the
+  reminders of the days before in the list, one item per reminder with a number of days before the event and a text
+  (add one with the add button). The days are a number from 1 to 7, or a number followed by d (or j), such as 1, 1d
+  or 2j; hours and minutes are not accepted. When missed notices are on, the reminder on the day is required.
+  Markers: {markers}." / "Choisissez si les événements de journée entière sont notifiés et l'heure à laquelle leurs
+  rappels sont envoyés, puis réglez les rappels : le rappel le jour même avec sa case et son texte, et les rappels
+  des jours précédents dans la liste, un élément par rappel avec un nombre de jours avant l'événement et un texte
+  (ajoutez-en un avec le bouton d'ajout). Les jours sont un nombre de 1 à 7, ou un nombre suivi de j (ou d), comme
+  1, 1j ou 2d ; les heures et les minutes ne sont pas acceptées. Quand les avis manqués sont activés, le rappel le
+  jour même est obligatoire. Marqueurs : {markers}."
+- `options.step.all_day.data_description.all_day_reminders`: "The reminders of the days before, one item per
+  reminder: the number of days before the event, for example 1d or 2, then the text, for example: The event is
+  tomorrow. The reminder on the day is set with the box above." / "Les rappels des jours précédents, un élément par
+  rappel : le nombre de jours avant l'événement, par exemple 1j ou 2, puis le texte, par exemple : L'événement a lieu
+  demain. Le rappel le jour même se règle avec la case ci-dessus."
+- `selector.reminders.fields.offset.description`: "Counted from the start of the event: -15min or -2h (before),
+  30min, 2h or 4h35 (after), 1d or 1j. Units: d or j, h, min. The reminder at the start has its own box." /
+  "Comptée depuis le début de l'événement : -15min ou -2h (avant), 30min, 2h ou 4h35 (après), 1j ou 1d. Unités : j
+  ou d, h, min. Le rappel au début a sa propre case."
+- `selector.all_day_reminders.fields.days.description`: "Number of days before the event, from 1 to 7: 1, 1d, 2 or
+  2j. Hours and minutes are not accepted. The reminder on the day has its own box." / "Nombre de jours avant
+  l'événement, de 1 à 7 : 1, 1j, 2 ou 2d. Les heures et les minutes ne sont pas acceptées. Le rappel le jour même a
+  sa propre case."
+- `options.step.general.data_description.missed_enabled`: "Send a notice when the start of an event could not be
+  notified. Each kind of event that is notified then needs its \"Reminder at the start\" (timed events) or
+  \"Reminder on the day\" (all-day events): tick it on its reminders page before turning this on. Turning it off
+  drops the notices that are queued and not yet sent." / "Envoyer un avis quand le début d'un événement n'a pas pu
+  être notifié. Chaque type d'événement notifié doit alors avoir son « Rappel au début » (événements horaires) ou son
+  « Rappel le jour même » (événements de journée entière) : cochez-le dans sa page de rappels avant d'activer cette
+  option. Désactiver cette option supprime les avis en file d'attente et pas encore envoyés."
+- `options.error.missed_requires_start_reminder`: "Missed notices are on: tick \"Reminder at the start\", or first
+  turn missed notices off on the General page." / "Les avis manqués sont activés : cochez « Rappel au début », ou
+  désactivez d'abord les avis manqués dans la page Général."
+- `options.error.missed_requires_day0_reminder`: "Missed notices are on: tick \"Reminder on the day\", or first turn
+  missed notices off on the General page." / "Les avis manqués sont activés : cochez « Rappel le jour même », ou
+  désactivez d'abord les avis manqués dans la page Général."
+- `options.error.missed_requires_zero_reminders`: "Missed notices need the reminder at the start of each kind of
+  event that is notified: \"Reminder at the start\" for timed events, \"Reminder on the day\" for all-day events.
+  Tick it on its reminders page first, or leave missed notices off." / "Les avis manqués exigent le rappel au début
+  de chaque type d'événement notifié : « Rappel au début » pour les événements horaires, « Rappel le jour même » pour
+  les événements de journée entière. Cochez-le d'abord dans sa page de rappels, ou laissez les avis manqués
+  désactivés."
+- `options.error.no_reminders`: "Add at least one reminder: tick the box above the list, or add an item to the
+  list." / "Ajoutez au moins un rappel : cochez la case au-dessus de la liste, ou ajoutez un élément à la liste."
+- `options.error.invalid_line` (`{line}` kept): "This reminder cannot be read: {line}. The duration must be a number
+  with a unit, for example -15min, 2h, 4h35, 1d or 1j (a bare number is in minutes), or for all-day events a number
+  of days such as 1d or 2." / "Ce rappel est illisible : {line}. La durée doit être un nombre avec une unité, par
+  exemple -15min, 2h, 4h35, 1j ou 1d (un nombre seul est en minutes), ou pour les événements de journée entière un
+  nombre de jours comme 1j ou 2."
+- `options.error.invalid_days` (`{value}` kept): "The number of days {value} is out of bounds: in the list it must
+  be between 1 and 7 (the day itself has its own box). Write for example 2 or 2d." / "Le nombre de jours {value} est
+  hors limites : dans la liste il doit être compris entre 1 et 7 (le jour même a sa propre case). Écrivez par
+  exemple 2 ou 2j."
+
+Unchanged: `invalid_offset` (bounds `-7d` / `7d`, no `0`), `duplicate_*`, the text codes, `nothing_to_notify`, the
+`common` default texts (18.1), the `services.resend.fields.step_id` description (it names the ids `o-15` / `d0`,
+which are unchanged ids, not form input).
+
 ### 18.1 Default notification texts (`common`)
 
 Read at setup through `async_get_translations` (4.4); never shown by the frontend. Constraints from hassfest (fact
@@ -2669,6 +3030,69 @@ no separate client scope: no client package).
 - Manual (owner): the menu shows the five translated labels in French and in English; after a page, the dialog
   shows the menu again; the button label of a page (23.7 M-b); closing the dialog discards the changes.
 
+**Start reminder checkbox (revision 14, spec): changes to the plan above.** Single `integration` scope (no client
+package).
+
+- `test_validation.py` (pure):
+  - `parse_timed_page` / `parse_all_day_page` replace `parse_reminders` / `parse_all_day_reminders` in every
+    existing item case; those cases pass a page mapping `{"reminders": [...], "start_reminder": ..., "start_text":
+...}`. Cases that put `0` in the list now expect `start_in_list` (or `same_day_in_list`).
+  - `start_in_list` for every spelling of 0 in a timed item (`0`, `-0`, `+0`, `0min`, `0h`, `0h0`, `0d`, `0j`, `0 h
+0`), no placeholder, on `reminders`; `same_day_in_list` for `0`, `0d`, `0j`, `-0` on `all_day_reminders`, and
+    **not** `invalid_days`; a `0` item with an invalid text still gives `start_in_list` (text not checked); two `0`
+    items → two errors, first shown; a `0` item does not make a later `0` a duplicate.
+  - Box ticked with a valid text → the `0` rule in the result, canonical order (timed: between `-15` and `30`;
+    all-day: last), text stripped; box ticked and empty list → one rule, no `no_reminders`; box ticked with blank
+    text → `empty_text` on `start_text` / `same_day_text`; 1001 characters → `text_too_long` `{max}` `1000`;
+    `{missed_by}` → `unknown_marker` on the text field; `{` → `invalid_template`.
+  - Box unticked: text ignored (blank, too long or invalid text → no error); box absent, `None` or `False` → unticked;
+    unticked and empty list → `no_reminders` on the list field; unticked, empty list and a text error elsewhere →
+    no `no_reminders`.
+  - `validate_timed` / `validate_all_day` notified with missed on and box unticked → `missed_requires_*` on
+    `start_reminder` / `same_day_reminder`, also when the list is empty (together with `no_reminders` on the list);
+    box ticked → no missed error even if its text is invalid; missed off → no missed error; ignored kind → `[]`
+    whatever the box, the text and the list (and `nothing_to_notify` unchanged).
+  - `format_reminders` / `format_all_day_reminders` leave out the `0` rule: defaults → `[{"offset": "-15min", ...}]`
+    and `[{"days": "1d", ...}]`; a list holding only the `0` rule → `[]`.
+  - `start_rule_text`: default lists → the start texts; no `0` rule → `None`; `{"offset": False}`, `{"offset":
+0.0}`, `0` with a non-str text, a non-mapping rule, a non-list value → `None`.
+  - `validate_combination`: the timed and all-day R-missed errors now on `start_reminder` / `same_day_reminder` (the
+    three-error case keeps its order); `validate_missed_enabled` unchanged, its cases still pass.
+  - Round trip: for a sample of stored rule lists with and without the `0` rule, building the page input from
+    `format_*` + `start_rule_text` (box = text is not None) and parsing it with `parse_*_page` gives the same rules.
+- `test_config_flow.py` (hass):
+  - Schema of `reminders`: field order `timed_mode`, `timed_ignored_log`, `start_reminder`, `start_text`,
+    `reminders`; `start_reminder` a boolean selector, `start_text` a multiline text selector, both optional; same
+    for `all_day` with `same_day_reminder` / `same_day_text` after `all_day_time`.
+  - Pre-fill with default options: box ticked, text = language default start text (`fr` and `en`), list without
+    `0` (`-15min` only; all-day `1d` only). Stored rules without `0`: box unticked, text = language default. Stored
+    `0` rule with a custom text: box ticked with that text.
+  - Submit the default page untouched → menu; `save` → no `reminders` / `all_day_reminders` key stored
+    (`strip_defaults`), no `start_*` / `same_day_*` key anywhere in `entry.options`.
+  - Untick the box with missed off → stored list without the `0` rule; tick it with a new text → stored `{"offset":
+0, "text": <stripped text>}`; the next visit of the page in the same flow shows the pending state (box and text).
+  - `0` typed in the list → `errors == {"reminders": "start_in_list"}` (all-day: `same_day_in_list`); missed on and
+    box unticked → `errors == {"start_reminder": "missed_requires_start_reminder"}` (all-day on
+    `same_day_reminder`); box ticked with empty text → `errors == {"start_text": "empty_text"}`; after an error with
+    the box unticked, the form shows it unticked (suggested value `False`, also when the key was absent from the
+    submit).
+  - Ignored kind: box unticked and a valid list → stored without `0`; `0` in the list, or a ticked box with an empty
+    text → accepted, effective rules kept.
+  - `save` on an entry already invalid (missed on, stored timed rules without `0`) → `FORM` `reminders` with
+    `errors == {"start_reminder": "missed_requires_start_reminder"}` and the box unticked; tick it → menu; `save` →
+    `CREATE_ENTRY`. Same for all-day → `FORM` `all_day`, error on `same_day_reminder`. Both kinds ignored stored →
+    `FORM` `all_day`, `nothing_to_notify` on `all_day_mode` (page chosen through `_PAGE_FIELDS`).
+  - General page: `missed_requires_zero_reminders` unchanged (stored shape), reached by unticking the box with
+    missed off, then turning missed on.
+- `test_translations.py`: the new `data` / `data_description` keys and the codes `start_in_list`,
+  `same_day_in_list` present in the three files; for every value under `options.step.reminders`,
+  `options.step.all_day`, `options.step.general.data_description.missed_enabled`, `selector.reminders`,
+  `selector.all_day_reminders` and `options.error`, none of the substrings `0 (`, `at 0`, `à 0`, `0 jour`, `0 day`,
+  `offset 0`, `décalage 0`, ` or 0`, ` ou 0` (a small list, so a later edit cannot bring the explanation of zero
+  back; the revision 14 wording of 18 contains none of them); placeholders unchanged per key across the three files.
+- Manual (owner): on both pages, in French and English, the box and its text appear before the list with their
+  labels; ticking / unticking works; the list no longer shows `0`; typing `0` in the list shows the new message.
+
 As built (revision 5), the suite also has `test_store.py` (the store wrapper through `hass_storage`),
 `test_translations.py` (keys and placeholders of `strings.json`, `en.json`, `fr.json`, including
 `exceptions.storage_unreadable`) and `test_integration_loads.py`. `test_init.py` covers the unreadable store
@@ -2755,6 +3179,28 @@ Production items are for `ha-developer`; after each, `ha-test-writer` adds the m
     to the menu, `_effective()` pre-fill, the page form helpers, `save` with `validate_combination` and the reopened
     page; the translation keys of 18 (→ `test_config_flow.py`, `test_translations.py`). `README.md`: the options
     section describes the menu and the Save option.
+
+**Start reminder checkbox (revision 14, owner decision Z1; spec, not built):**
+
+29. `const.py` + `validation.py` — `FORM_START_REMINDER`, `FORM_START_TEXT`, `FORM_SAME_DAY_REMINDER`,
+    `FORM_SAME_DAY_TEXT`; `ERROR_START_IN_LIST`, `ERROR_SAME_DAY_IN_LIST`; the four new `_RuleSyntax` attributes;
+    step 4b of `_parse_pair`; `_start_text`, `_page_pairs`; `parse_timed_page` / `parse_all_day_page` replacing
+    `parse_reminders` / `parse_all_day_reminders`; `format_*` without the `0` rule; `start_rule_text` (and
+    `_has_start_entry` on top of it); `validate_timed` / `validate_all_day` / `validate_combination` with the missed
+    errors on the box fields (9.4) (→ `test_validation.py`).
+30. `config_flow.py` + `strings.json` / `en.json` / `fr.json` — the box and text fields on both pages, pre-fill,
+    the unticked box kept after an error, `_timed_options` / `_all_day_options` through `parse_*_page`,
+    `_PAGE_FIELDS` and the page choice of `save` (13.3); every key of 18 (revision 14) (→ `test_config_flow.py`,
+    `test_translations.py`).
+31. `README.md` — remove every explanation of `0` as "at the start" / "the day itself": the reminder pages describe
+    the "Reminder at the start" / "Reminder on the day" box and its text before the list; the duration line reads
+    "with `-` before the start, without a sign after it"; the `0` rows of the two example tables and of the
+    "Writing durations" table go (the box is shown as a line above each example table); "Days before ... from `1`
+    to `7`"; the "Some rules span two pages" paragraph, **Missed notices** in General, the rules paragraph after the
+    durations table and the "Missed notices" section say "tick the reminder at the start / on the day" instead of
+    "a reminder at `0`"; the default values table reads "`-15min` and the reminder at the start" / "`1d` and the
+    reminder on the day"; the compact display examples drop `0`. The `step_id` explanation in "Entities" keeps `o0`
+    / `d0` (ids, unchanged) and says `o0` is the reminder at the start, `d0` the reminder on the day. No test file.
 
 Matching test files, one commit each after their item: `test_const.py` is not needed (constants are covered through
 the others); 2 → `test_models.py`, 3 → `test_templates.py`, 4 → `test_validation.py`, 5 → `test_planner.py`,
@@ -2972,3 +3418,31 @@ Open questions (the spec takes the option marked "proposed"; each is cheap to ch
 - **M-d — After a page reopened by `save`.** Proposed: once fixed, it returns to the menu and the user chooses Save
   again (same rule as every page). Alternative: save at once after that page. Only reachable when the stored
   options were already invalid (9.3), so rare.
+
+### 23.8 Start reminder checkbox (revision 14)
+
+Owner request: "Le 0 dans le rappel n'est pas très clair, pourrait-on le remplacer par autre chose." Owner choice on
+the decision card, then scope fixed by the main session:
+
+- **Z1 — How the start reminder is entered.** A dedicated box outside the list on each page, "Rappel au début" /
+  "Rappel le jour même", with its text; the list keeps the other reminders and refuses 0. Stored rules unchanged
+  (the `0` rule stays in the stored list); missed notices require the box to be ticked for each notified kind; no
+  remaining text explains `0` as the start. Sections 9, 9.3, 9.4, 13.3, 18, 21, 22.
+
+Open questions (the spec takes the option marked "proposed"; each is cheap to change):
+
+- **Z-a — Text of an unticked box.** Proposed: not stored; the next time the page is shown (later in the same flow,
+  or after a save) the text is the language default again. Keeping a custom text while the box is off would need a
+  stored key, which the decided scope excludes. Acceptable?
+- **Z-b — Field names and labels.** Proposed: `start_reminder` / `start_text` ("Reminder at the start" / "Rappel au
+  début") and `same_day_reminder` / `same_day_text` ("Reminder on the day" / "Rappel le jour même"). Labels are
+  translation strings, so rewording them needs no code; the field names are internal.
+- **Z-c — Layout.** Proposed: two plain fields before the list. Alternative: a collapsible `section` holding the box
+  and its text; hassfest accepts `sections` (13.2 facts) but its rendering in your Home Assistant is not verified.
+  To decide after seeing the pages.
+- **Z-d — Unticked box sent as absent or `False`** [DEDUCED, frontend not read]. The spec treats both as unticked and
+  re-shows the box unticked after an error, so either works; to confirm during the manual check.
+- **Z-e — `CLAUDE.md` wording.** The fixed decision "The options flow must therefore require an entry at offset 0
+  (and `0` days for all-day)" still holds for the stored rules; the form now expresses it as the ticked box. The
+  owner decision section proposed for `CLAUDE.md` (returned to the main session, not written by the architect) says
+  so.
