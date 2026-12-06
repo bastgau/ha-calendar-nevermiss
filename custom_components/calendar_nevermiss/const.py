@@ -35,6 +35,11 @@ CONF_ONGOING_TEXT: Final = "ongoing_text"
 CONF_PAST_TEXT: Final = "past_text"
 CONF_MISSED_TEXT: Final = "missed_text"
 
+# Keys of one reminder, in the stored rules and in the items of the reminder lists of the forms (object selectors).
+ITEM_OFFSET: Final = "offset"
+ITEM_DAYS: Final = "days"
+ITEM_TEXT: Final = "text"
+
 
 class KindMode(StrEnum):
     """What to do with one kind of events (timed or all-day).
