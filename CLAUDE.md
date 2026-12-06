@@ -83,3 +83,9 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 - D1: keep the `last_scan_at < start` guard in `planner.read_window`; accepted effect: after a short outage an expired positive-offset step of an already ended event may leave no ledger entry and no `_expired` event (missed notices unaffected).
 - D2: leave the double normalisation of recipient names as is; `notify. foo` is refused with `unknown_service`.
 - D4: a persistent planner failure stays visible in the logs and in the diagnostics only (`last_read_ok`); add an entity only if the real trial shows the need.
+
+## Owner decisions on the duration syntax of reminder lines (after PR #1)
+
+- The left part of a `reminders` line (`<duration> | <text>`) accepts durations: `-15 min`, `15min`, `2h`, `2 h`, `4h35`, `4 h 35`, `6d`, `6 d`, and combinations `[d][h][min]` such as `1d2h`, `1 d 2 h 30`, `-1d12h`. Method: take the left part, remove every whitespace, lowercase, read an optional sign, then try the patterns in order (e.g. `[0-9]+min`), full match only. A bare number stays minutes (backward compatible); a bare trailing number counts as minutes only right after `h` (`4h35`); elsewhere minutes need `min`. No sign = after the start, `-` = before; the same bounds as before apply to the value in minutes, and duplicates are detected on the value in minutes (`15min` and `0h15` collide).
+- All-day field (`all_day_reminders`): a bare number or `<n>d` (days); hours and minutes are refused (`invalid_line`).
+- Display (what the form shows from stored values): compact, sign `-` only, largest exact units: `-15min`, `0`, `2h`, `4h35`, `6d`, `1d1h`, `1d30min`; all-day: `2d`, `0`. Stored data stays integers (minutes / days).
