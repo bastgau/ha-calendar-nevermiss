@@ -1,7 +1,8 @@
 """Config flow and options flow of the Calendar NeverMiss integration.
 
 The config flow has one step: the calendar and the recipients; every other option takes its default at setup. The
-options flow has three steps (general, reminders, texts); the entry is written only after the last one. Parsing and
+options flow has four steps (general, timed events, all-day events, texts); the entry is written only after the last
+one. Parsing and
 validation are done by ``validation.py``; this module only adds what needs Home Assistant (the real notify services,
 the selectors, the translations of the default texts).
 """
@@ -19,9 +20,6 @@ from homeassistant.helpers.selector import (
     BooleanSelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelectorConfig,
-    NumberSelector,  # pyright: ignore[reportUnknownVariableType]
-    NumberSelectorConfig,
-    NumberSelectorMode,
     SelectSelector,  # pyright: ignore[reportUnknownVariableType]
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -32,28 +30,31 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_ALL_DAY_IGNORED_LOG,
     CONF_ALL_DAY_MODE,
     CONF_ALL_DAY_REMINDERS,
     CONF_ALL_DAY_TIME,
     CONF_CALENDAR_ENTITY,
     CONF_CATCH_UP,
-    CONF_EXPIRY_HOURS,
+    CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
     CONF_GROUP,
     CONF_MISSED_ENABLED,
-    CONF_MISSED_EXPIRY_HOURS,
+    CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
     CONF_ONGOING_TEXT,
     CONF_PAST_TEXT,
     CONF_RECIPIENTS,
     CONF_REMINDERS,
+    CONF_TIMED_IGNORED_LOG,
+    CONF_TIMED_MODE,
     CONF_TITLE_TEXT,
     DEFAULT_ALL_DAY_TIME,
+    DEFAULT_EXPIRY_MINUTES,
+    DEFAULT_MISSED_EXPIRY_MINUTES,
     DOMAIN,
-    EXPIRY_HOURS_MAX,
-    EXPIRY_HOURS_MIN,
-    AllDayMode,
     CatchUp,
+    KindMode,
 )
 from .i18n import async_load_default_texts
 from .models import DefaultTexts, default_options, normalize_service_names, strip_defaults
@@ -63,12 +64,15 @@ from .validation import (
     FieldError,
     OptionsInvalid,
     format_all_day_lines,
+    format_duration_minutes,
     format_reminder_lines,
     parse_all_day_lines,
+    parse_expiry_minutes,
     parse_reminder_lines,
+    validate_all_day,
     validate_general,
-    validate_rules,
     validate_texts,
+    validate_timed,
 )
 
 if TYPE_CHECKING:
@@ -81,8 +85,14 @@ if TYPE_CHECKING:
 ERROR_UNKNOWN_SERVICE: Final = "unknown_service"
 
 _STEP_REMINDERS: Final = "reminders"
+_STEP_ALL_DAY: Final = "all_day"
 _STEP_TEXTS: Final = "texts"
 _RECIPIENT_KEYS: Final = (CONF_RECIPIENTS, CONF_FALLBACK_RECIPIENTS)
+# The two expiries: stored as integer minutes, edited as a text duration, under the same keys.
+_EXPIRY_DEFAULTS: Final = {
+    CONF_EXPIRY_MINUTES: DEFAULT_EXPIRY_MINUTES,
+    CONF_MISSED_EXPIRY_MINUTES: DEFAULT_MISSED_EXPIRY_MINUTES,
+}
 _CALENDAR_DOMAIN: Final = "calendar"
 
 
@@ -103,22 +113,40 @@ def _service_selector(options: list[str]) -> Selector[Any]:
     )
 
 
-def _hours_selector() -> Selector[Any]:
-    """Build the selector of a duration in hours.
+def _mode_selector(key: str) -> Selector[Any]:
+    """Build the selector of the mode of one kind of events.
+
+    Args:
+        key (str): The option key, which is also the translation key of the labels (``timed_mode``, ``all_day_mode``).
 
     Returns:
-        Selector[Any]: A box from ``EXPIRY_HOURS_MIN`` to ``EXPIRY_HOURS_MAX`` hours; any step, so ``0.5`` is allowed.
+        Selector[Any]: A list of the two modes, notify and ignore.
 
     """
-    return NumberSelector(  # pyright: ignore[reportUnknownVariableType]
-        NumberSelectorConfig(
-            min=EXPIRY_HOURS_MIN,
-            max=EXPIRY_HOURS_MAX,
-            step="any",
-            mode=NumberSelectorMode.BOX,
-            unit_of_measurement="h",
+    return SelectSelector(  # pyright: ignore[reportUnknownVariableType]
+        SelectSelectorConfig(
+            options=[mode.value for mode in KindMode], mode=SelectSelectorMode.LIST, translation_key=key
         )
     )
+
+
+def _expiry_texts(options: Mapping[str, Any]) -> dict[str, str]:
+    """Write the stored expiries as the texts the form shows.
+
+    Args:
+        options (Mapping[str, Any]): The effective options; an expiry that is not an integer shows its default.
+
+    Returns:
+        dict[str, str]: The compact text of each expiry, e.g. ``{"expiry_minutes": "30min", "missed_expiry_minutes": "1d"}``.
+
+    """
+    texts: dict[str, str] = {}
+    for key, default in _EXPIRY_DEFAULTS.items():
+        value = options.get(key)
+        texts[key] = format_duration_minutes(
+            default if isinstance(value, bool) or not isinstance(value, int) else value
+        )
+    return texts
 
 
 def _normalised(user_input: Mapping[str, Any]) -> dict[str, Any]:
@@ -262,7 +290,7 @@ class NeverMissConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class NeverMissOptionsFlow(OptionsFlowWithReload):
-    """Edit a notifier in three forms; the entry is written, and reloaded, after the last one.
+    """Edit a notifier in four forms; the entry is written, and reloaded, after the last one.
 
     Attributes:
         _defaults (DefaultTexts | None): The default texts of the language of Home Assistant, loaded once.
@@ -291,7 +319,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         return self._defaults
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Edit the recipients, the expiry, the grouping and the catch-up mode.
+        """Edit the recipients, the expiries, the grouping and the catch-up mode.
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
@@ -308,7 +336,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             stored = {name for key in _RECIPIENT_KEYS for name in self._current[key]}
             found = _general_errors(self.hass, values, stored)
             if not found:
-                self._pending.update(values)
+                self._pending.update(self._general_options(values))
                 return await self.async_step_reminders()
             errors, placeholders = _form_errors(found)
 
@@ -319,9 +347,9 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             {
                 probatio.Required(CONF_RECIPIENTS): _service_selector(services),
                 probatio.Optional(CONF_FALLBACK_RECIPIENTS): _service_selector(services),
-                probatio.Required(CONF_EXPIRY_HOURS): _hours_selector(),
+                probatio.Required(CONF_EXPIRY_MINUTES): TextSelector(),
                 probatio.Required(CONF_MISSED_ENABLED): BooleanSelector(),
-                probatio.Required(CONF_MISSED_EXPIRY_HOURS): _hours_selector(),
+                probatio.Required(CONF_MISSED_EXPIRY_MINUTES): TextSelector(),
                 probatio.Required(CONF_GROUP): BooleanSelector(),
                 probatio.Required(CONF_CATCH_UP): SelectSelector(
                     SelectSelectorConfig(
@@ -334,14 +362,45 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         )
         return self.async_show_form(
             step_id="init",
-            data_schema=self.add_suggested_values_to_schema(schema, {**self._current, **(user_input or {})}),
+            data_schema=self.add_suggested_values_to_schema(
+                schema, {**self._current, **_expiry_texts(self._current), **(user_input or {})}
+            ),
             errors=errors,
             description_placeholders=placeholders,
             last_step=False,
         )
 
+    @staticmethod
+    def _general_options(values: Mapping[str, Any]) -> dict[str, Any]:
+        """Turn the validated general form into stored options.
+
+        Args:
+            values (Mapping[str, Any]): The submitted values, already validated by ``validate_general``.
+
+        Returns:
+            dict[str, Any]: The values, with the two expiries as integer minutes.
+
+        """
+        options = dict(values)
+        for key in _EXPIRY_DEFAULTS:
+            minutes = parse_expiry_minutes(values.get(key))
+            if minutes is None:
+                options.pop(key, None)
+            else:
+                options[key] = minutes
+        return options
+
+    def _missed_enabled(self) -> bool:
+        """Tell whether "missed" notices are enabled, as submitted on the general form or else as stored.
+
+        Returns:
+            bool: True when the notices are enabled.
+
+        """
+        return bool(self._pending.get(CONF_MISSED_ENABLED, self._current[CONF_MISSED_ENABLED]))
+
     async def async_step_reminders(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Edit the reminders, one ``offset | text`` line per rule, and the all-day settings.
+        """Edit the timed events: notify or ignore, the log option and the ``duration | text`` reminders.
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
@@ -354,33 +413,24 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         errors: dict[str, str] = {}
         placeholders: dict[str, str] = {"markers": _markers_text(KNOWN_MARKERS)}
         suggested: dict[str, Any] = {
+            CONF_TIMED_MODE: self._current[CONF_TIMED_MODE],
+            CONF_TIMED_IGNORED_LOG: self._current[CONF_TIMED_IGNORED_LOG],
             CONF_REMINDERS: format_reminder_lines(self._current[CONF_REMINDERS]),
-            CONF_ALL_DAY_MODE: self._current[CONF_ALL_DAY_MODE],
-            CONF_ALL_DAY_TIME: self._current[CONF_ALL_DAY_TIME],
-            CONF_ALL_DAY_REMINDERS: format_all_day_lines(self._current[CONF_ALL_DAY_REMINDERS]),
         }
         if user_input is not None:
-            missed_enabled = bool(self._pending.get(CONF_MISSED_ENABLED, self._current[CONF_MISSED_ENABLED]))
-            found = validate_rules(user_input, missed_enabled)
+            found = validate_timed(user_input, self._missed_enabled())
             if not found:
-                self._pending.update(self._rules_from(user_input))
-                return await self.async_step_texts()
+                self._pending.update(self._timed_options(user_input))
+                return await self.async_step_all_day()
             suggested.update(user_input)
             errors, error_placeholders = _form_errors(found)
             placeholders.update(error_placeholders)
 
         schema = probatio.Schema(
             {
-                probatio.Required(CONF_REMINDERS): TextSelector(TextSelectorConfig(multiline=True)),
-                probatio.Required(CONF_ALL_DAY_MODE): SelectSelector(
-                    SelectSelectorConfig(
-                        options=[mode.value for mode in AllDayMode],
-                        mode=SelectSelectorMode.LIST,
-                        translation_key=CONF_ALL_DAY_MODE,
-                    )
-                ),
-                probatio.Required(CONF_ALL_DAY_TIME): TimeSelector(),
-                probatio.Optional(CONF_ALL_DAY_REMINDERS): TextSelector(TextSelectorConfig(multiline=True)),
+                probatio.Required(CONF_TIMED_MODE): _mode_selector(CONF_TIMED_MODE),
+                probatio.Optional(CONF_TIMED_IGNORED_LOG): BooleanSelector(),
+                probatio.Optional(CONF_REMINDERS): TextSelector(TextSelectorConfig(multiline=True)),
             }
         )
         return self.async_show_form(
@@ -391,34 +441,101 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             last_step=False,
         )
 
-    def _rules_from(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
-        """Turn the validated form of the reminders step into stored options.
+    def _timed_options(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
+        """Turn the validated timed events form into stored options.
+
+        When timed events are ignored their field is not validated: it is stored only if it parses, otherwise the
+        stored rules are kept.
+
+        Args:
+            user_input (Mapping[str, Any]): The submitted values, already validated by ``validate_timed``.
+
+        Returns:
+            dict[str, Any]: The mode, the log flag and the rules as a list of dictionaries.
+
+        """
+        rules = self._current[CONF_REMINDERS]
+        with contextlib.suppress(OptionsInvalid):  # only when timed events are ignored: the field was not validated
+            rules = [
+                {"offset": rule.offset, "text": rule.text}
+                for rule in parse_reminder_lines(str(user_input.get(CONF_REMINDERS) or ""))
+            ]
+        return {
+            CONF_TIMED_MODE: user_input[CONF_TIMED_MODE],
+            CONF_TIMED_IGNORED_LOG: bool(user_input.get(CONF_TIMED_IGNORED_LOG, False)),
+            CONF_REMINDERS: rules,
+        }
+
+    async def async_step_all_day(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Edit the all-day events: notify or ignore, the log option, the time and the ``days | text`` reminders.
+
+        Args:
+            user_input (dict[str, Any] | None): The submitted values, or None to show the form.
+
+        Returns:
+            ConfigFlowResult: The form (with errors if any), then the next step.
+
+        """
+        await self._async_defaults()
+        errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {"markers": _markers_text(KNOWN_MARKERS)}
+        suggested: dict[str, Any] = {
+            CONF_ALL_DAY_MODE: self._current[CONF_ALL_DAY_MODE],
+            CONF_ALL_DAY_IGNORED_LOG: self._current[CONF_ALL_DAY_IGNORED_LOG],
+            CONF_ALL_DAY_TIME: self._current[CONF_ALL_DAY_TIME],
+            CONF_ALL_DAY_REMINDERS: format_all_day_lines(self._current[CONF_ALL_DAY_REMINDERS]),
+        }
+        if user_input is not None:
+            timed_mode = KindMode(self._pending.get(CONF_TIMED_MODE, self._current[CONF_TIMED_MODE]))
+            found = validate_all_day(user_input, self._missed_enabled(), timed_mode)
+            if not found:
+                self._pending.update(self._all_day_options(user_input))
+                return await self.async_step_texts()
+            suggested.update(user_input)
+            errors, error_placeholders = _form_errors(found)
+            placeholders.update(error_placeholders)
+
+        schema = probatio.Schema(
+            {
+                probatio.Required(CONF_ALL_DAY_MODE): _mode_selector(CONF_ALL_DAY_MODE),
+                probatio.Optional(CONF_ALL_DAY_IGNORED_LOG): BooleanSelector(),
+                probatio.Required(CONF_ALL_DAY_TIME): TimeSelector(),
+                probatio.Optional(CONF_ALL_DAY_REMINDERS): TextSelector(TextSelectorConfig(multiline=True)),
+            }
+        )
+        return self.async_show_form(
+            step_id=_STEP_ALL_DAY,
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+            description_placeholders=placeholders,
+            last_step=False,
+        )
+
+    def _all_day_options(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
+        """Turn the validated all-day events form into stored options.
 
         When all-day events are ignored their field is not validated: it is stored only if it parses, otherwise the
         stored rules are kept.
 
         Args:
-            user_input (Mapping[str, Any]): The submitted values, already validated by ``validate_rules``.
+            user_input (Mapping[str, Any]): The submitted values, already validated by ``validate_all_day``.
 
         Returns:
-            dict[str, Any]: The options of the step: rules as lists of dictionaries, mode, time as ``HH:MM:SS``.
+            dict[str, Any]: The mode, the log flag, the time as ``HH:MM:SS`` and the rules as a list of dictionaries.
 
         """
-        all_day_rules = self._current[CONF_ALL_DAY_REMINDERS]
+        rules = self._current[CONF_ALL_DAY_REMINDERS]
         with contextlib.suppress(OptionsInvalid):  # only when all-day events are ignored: the field was not validated
-            all_day_rules = [
+            rules = [
                 {"days": rule.days, "text": rule.text}
                 for rule in parse_all_day_lines(str(user_input.get(CONF_ALL_DAY_REMINDERS) or ""))
             ]
         all_day_time = dt_util.parse_time(str(user_input[CONF_ALL_DAY_TIME]))
         return {
-            CONF_REMINDERS: [
-                {"offset": rule.offset, "text": rule.text}
-                for rule in parse_reminder_lines(str(user_input[CONF_REMINDERS]))
-            ],
             CONF_ALL_DAY_MODE: user_input[CONF_ALL_DAY_MODE],
+            CONF_ALL_DAY_IGNORED_LOG: bool(user_input.get(CONF_ALL_DAY_IGNORED_LOG, False)),
             CONF_ALL_DAY_TIME: all_day_time.strftime("%H:%M:%S") if all_day_time is not None else DEFAULT_ALL_DAY_TIME,
-            CONF_ALL_DAY_REMINDERS: all_day_rules,
+            CONF_ALL_DAY_REMINDERS: rules,
         }
 
     async def async_step_texts(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -447,7 +564,10 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             found = validate_texts(user_input)
             if not found:
                 texts = {key: str(value).strip() for key, value in user_input.items()}
-                merged = {**self._current, **self._pending, **texts}
+                known = default_options(defaults)
+                merged = {
+                    key: value for key, value in {**self._current, **self._pending, **texts}.items() if key in known
+                }
                 return self.async_create_entry(data=strip_defaults(merged, defaults))
             suggested.update(user_input)
             errors, error_placeholders = _form_errors(found)
