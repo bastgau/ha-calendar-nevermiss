@@ -76,8 +76,49 @@ _ISO_DATE_LEN = 10
 _NOTIFY_PREFIX = f"{NOTIFY_DOMAIN}."
 
 
+STEP_TIMED = "o"
+STEP_ALL_DAY = "d"
+
+
 class ModelError(Exception):
     """A record or a response is structurally invalid."""
+
+
+def step_kind(step_id: str) -> str:
+    """Return the kind prefix of a step identifier.
+
+    Args:
+        step_id (str): A step identifier such as ``o-15`` or ``d1``.
+
+    Returns:
+        str: The first character: ``STEP_TIMED`` for a timed rule, ``STEP_ALL_DAY`` for an all-day rule; whatever the
+        identifier starts with otherwise (empty for an empty identifier).
+
+    """
+    return step_id[:1]
+
+
+def parse_step_id(step_id: str) -> tuple[str, int] | None:
+    """Read a step identifier.
+
+    The grammar is the one of ``ReminderRule.step_id`` and ``AllDayRule.step_id``: ``o`` and an integer offset in
+    minutes, or ``d`` and an integer number of days.
+
+    Args:
+        step_id (str): A step identifier such as ``o-15``, ``o0`` or ``d1``.
+
+    Returns:
+        tuple[str, int] | None: ``(STEP_TIMED, offset)`` or ``(STEP_ALL_DAY, days)``; None when the identifier cannot be
+        read.
+
+    """
+    kind = step_kind(step_id)
+    if kind not in (STEP_TIMED, STEP_ALL_DAY):
+        return None
+    try:
+        return kind, int(step_id[1:])
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +142,7 @@ class ReminderRule:
             str: ``o`` followed by the offset, e.g. ``o-15``, ``o0``, ``o30``.
 
         """
-        return f"o{self.offset}"
+        return f"{STEP_TIMED}{self.offset}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +166,7 @@ class AllDayRule:
             str: ``d`` followed by the number of days, e.g. ``d1``, ``d0``.
 
         """
-        return f"d{self.days}"
+        return f"{STEP_ALL_DAY}{self.days}"
 
 
 @dataclass(frozen=True, slots=True)
