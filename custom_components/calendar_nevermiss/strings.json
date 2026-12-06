@@ -142,6 +142,9 @@
     "nothing_to_resend": {
       "message": "Nothing to resend: no record of this reminder was found."
     },
+    "storage_unreadable": {
+      "message": "The stored data of this notifier ({storage_key}) cannot be read for now. Home Assistant will try again."
+    },
     "unsupported_storage_version": {
       "message": "The stored data of this notifier ({storage_key}) was written by a newer version of the integration and cannot be read. Install that version again, or purge the data from Settings > Repairs."
     }

@@ -2,7 +2,7 @@
 
 # pylint: disable=protected-access,too-many-arguments,too-many-positional-arguments
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 import logging
 from pathlib import Path
@@ -10,8 +10,13 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from custom_components.calendar_nevermiss import async_remove_entry
-from custom_components.calendar_nevermiss.const import DOMAIN, ISSUE_UNSUPPORTED_STORAGE, unsupported_storage_issue_id
-from custom_components.calendar_nevermiss.models import MissedNotice, NotifierState, PendingItem, event_key
+from custom_components.calendar_nevermiss.const import (
+    DOMAIN,
+    ISSUE_UNSUPPORTED_STORAGE,
+    Outcome,
+    unsupported_storage_issue_id,
+)
+from custom_components.calendar_nevermiss.models import LedgerEntry, MissedNotice, NotifierState, PendingItem, event_key
 from custom_components.calendar_nevermiss.store import storage_key
 from freezegun.api import FrozenDateTimeFactory
 import pytest
@@ -19,7 +24,9 @@ from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.util import dt as dt_util
 
 from .ha_helpers import (
     CALENDAR_NAME,
@@ -266,6 +273,80 @@ async def test_store_of_a_newer_major_version_stops_the_setup_with_an_issue(
     assert issue.translation_placeholders == {"title": CALENDAR_NAME, "storage_key": KEY}
     assert issue.data == {"entry_id": ENTRY_ID}
     assert issue.config_entry_id == ENTRY_ID
+
+
+@pytest.mark.parametrize(
+    ("error", "state", "translation_key", "issue_opened"),
+    [
+        (HomeAssistantError("cannot read"), ConfigEntryState.SETUP_RETRY, "storage_unreadable", False),
+        (OSError("input/output error"), ConfigEntryState.SETUP_RETRY, "storage_unreadable", False),
+        (
+            UnsupportedStorageVersionError(KEY, 2, 1),
+            ConfigEntryState.SETUP_ERROR,
+            "unsupported_storage_version",
+            True,
+        ),
+    ],
+    ids=["home_assistant_error", "os_error", "unsupported_version"],
+)
+async def test_unreadable_store_retries_the_setup_but_a_newer_one_is_an_error(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    issue_registry: ir.IssueRegistry,
+    error: Exception,
+    state: ConfigEntryState,
+    translation_key: str,
+    issue_opened: bool,
+) -> None:
+    """A file that cannot be read now is retried (an empty queue would repeat what it records); a newer one is an error."""
+    freezer.move_to(T_BEFORE)
+    entry = make_entry()
+    entry.add_to_hass(hass)
+
+    with patch("custom_components.calendar_nevermiss.store._VersionedStore.async_load", side_effect=error):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is state
+    assert entry.error_reason_translation_key == translation_key
+    assert entry.error_reason_translation_placeholders == {"storage_key": KEY}
+    assert calendar.calls == 0
+    assert (issue_registry.async_get_issue(DOMAIN, ISSUE_ID) is not None) is issue_opened
+
+
+async def test_setup_retried_after_an_unreadable_store_starts_normally(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+) -> None:
+    """The retry that follows an unreadable file loads it, and what it records as sent is not sent again."""
+    state = NotifierState.empty()
+    state.ledger[(EVENT_KEY, "o-15", "alice")] = LedgerEntry(
+        EVENT_KEY,
+        "o-15",
+        "alice",
+        Outcome.SENT,
+        datetime.fromisoformat(T_BEFORE),
+        datetime.fromisoformat(T_BEFORE) + timedelta(days=8),
+    )
+    prefill_store(hass_storage, state)
+    freezer.move_to(T_BEFORE)
+    entry = make_entry()
+    entry.add_to_hass(hass)
+
+    with patch("custom_components.calendar_nevermiss.store._VersionedStore.async_load", side_effect=OSError("busy")):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+    freezer.tick(timedelta(minutes=1))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert not notify.messages
 
 
 async def test_store_of_a_newer_minor_version_loads_without_issue(

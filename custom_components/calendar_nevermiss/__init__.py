@@ -11,7 +11,12 @@ import logging
 from typing import TYPE_CHECKING
 
 from homeassistant.const import Platform
-from homeassistant.exceptions import ConfigEntryError, UnsupportedStorageVersionError
+from homeassistant.exceptions import (
+    ConfigEntryError,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    UnsupportedStorageVersionError,
+)
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.util import dt as dt_util
 
@@ -55,7 +60,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: NeverMissConfigEntry) ->
     """Set up a notifier from a config entry.
 
     Nothing here depends on the calendar or on the notify services: a calendar that is missing is a read failure that
-    the loop handles, so the queue keeps retrying; there is no ``ConfigEntryNotReady``.
+    the loop handles, so the queue keeps retrying. The one case of ``ConfigEntryNotReady`` is a stored file that cannot
+    be read now (an I/O error): Home Assistant retries the setup.
 
     Args:
         hass (HomeAssistant): The Home Assistant instance.
@@ -66,6 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NeverMissConfigEntry) ->
 
     Raises:
         ConfigEntryError: The stored state was written by a newer version of the integration.
+        ConfigEntryNotReady: The stored state could not be read (I/O error); Home Assistant retries.
 
     """
     defaults = await async_load_default_texts(hass)
@@ -92,6 +99,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: NeverMissConfigEntry) ->
         raise ConfigEntryError(
             translation_domain=DOMAIN,
             translation_key="unsupported_storage_version",
+            translation_placeholders={"storage_key": storage_key(entry.entry_id)},
+        ) from err
+    except (HomeAssistantError, OSError) as err:
+        # Not an empty queue: starting from nothing would re-send what the unreadable file records as sent.
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="storage_unreadable",
             translation_placeholders={"storage_key": storage_key(entry.entry_id)},
         ) from err
     ir.async_delete_issue(hass, DOMAIN, unsupported_storage_issue_id(entry.entry_id))

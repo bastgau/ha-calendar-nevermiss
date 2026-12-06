@@ -142,6 +142,9 @@
     "nothing_to_resend": {
       "message": "Rien à renvoyer : aucune trace de ce rappel n'a été trouvée."
     },
+    "storage_unreadable": {
+      "message": "Les données enregistrées de ce notificateur ({storage_key}) sont illisibles pour le moment. Home Assistant va réessayer."
+    },
     "unsupported_storage_version": {
       "message": "Les données enregistrées de ce notificateur ({storage_key}) ont été écrites par une version plus récente de l'intégration et ne peuvent pas être lues. Réinstallez cette version, ou purgez les données depuis Paramètres > Réparations."
     }

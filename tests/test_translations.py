@@ -30,6 +30,7 @@ EXCEPTIONS = {
     "entry_not_found": {"entry_id"},
     "entry_not_loaded": {"title"},
     "nothing_to_resend": set(),
+    "storage_unreadable": {"storage_key"},
     "unsupported_storage_version": {"storage_key"},
 }
 ENTITY_NAMES = {
@@ -191,4 +192,10 @@ def test_every_translation_key_raised_by_the_code_exists() -> None:
 
     known = set(english["exceptions"]) | set(english["issues"]) | ENTITY_NAMES["sensor"]
     assert keys - known == set()
-    assert {"entry_not_found", "entry_not_loaded", "nothing_to_resend", "unsupported_storage_version"} <= keys
+    assert {
+        "entry_not_found",
+        "entry_not_loaded",
+        "nothing_to_resend",
+        "storage_unreadable",
+        "unsupported_storage_version",
+    } <= keys
