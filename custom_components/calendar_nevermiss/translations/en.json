@@ -52,7 +52,7 @@
       },
       "reminders": {
         "title": "Reminders - Timed events",
-        "description": "Choose whether timed events are notified, then write one rule per line: a duration, a bar, then the text. The duration is counted from the start: a minus sign before the start, 0 at the start, no sign after. Units: d (days), h (hours), min (minutes), which can be combined, for example -15min, -2h, 4h35 (4 hours 35 minutes), 1d12h or -1d2h30min; a bare number is in minutes, and spaces do not matter. When missed notices are on, an entry at 0 is required. Markers: {markers}.",
+        "description": "Choose whether timed events are notified, then list the reminders: one item per reminder, with a duration and a text (add one with the add button). The duration is counted from the start: a minus sign before the start, 0 at the start, no sign after. It accepts -15min, 2h, 1d, 4h35 or 1j for example: d or j for days, h for hours, min for minutes, combinable (1d12h, -1d2h30min); a bare number is in minutes and spaces do not matter. When missed notices are on, a reminder at 0 is required. Markers: {markers}.",
         "data": {
           "timed_mode": "Timed events",
           "timed_ignored_log": "Log ignored events",
@@ -61,12 +61,12 @@
         "data_description": {
           "timed_mode": "Notify timed events, or ignore them. When they are ignored, the reminders below are not required.",
           "timed_ignored_log": "When timed events are ignored, write a line in the Home Assistant log, once per event, when one is detected (title and start only).",
-          "reminders": "Example: -15min | The event starts soon. Also: 0, -2h, -1d12h, 30min."
+          "reminders": "One item per reminder. Duration, for example -15min, 0, -2h, 4h35, 1d or 1j, then the text, for example: The event starts soon."
         }
       },
       "all_day": {
         "title": "Reminders - All-day events",
-        "description": "Choose whether all-day events are notified, the time of day at which their reminders are sent, then write one rule per line: the number of days before the event, a bar, then the text, such as 1 or 1d. When missed notices are on, an entry at 0 is required. Markers: {markers}.",
+        "description": "Choose whether all-day events are notified and the time of day at which their reminders are sent, then list the reminders: one item per reminder, with a number of days before the event and a text (add one with the add button). The days are a number or a number followed by d (or j), such as 1, 1d or 0 for the day itself; hours and minutes are not accepted. When missed notices are on, a reminder at 0 is required. Markers: {markers}.",
         "data": {
           "all_day_mode": "All-day events",
           "all_day_ignored_log": "Log ignored events",
@@ -77,7 +77,7 @@
           "all_day_mode": "Notify all-day events, or ignore them. When they are ignored, the reminders below are not required.",
           "all_day_ignored_log": "When all-day events are ignored, write a line in the Home Assistant log, once per event, when one is detected (title and start only).",
           "all_day_time": "Time of day at which the all-day reminders are sent.",
-          "all_day_reminders": "Example: 1d | The event is tomorrow. Also: 0 (the day itself), 2d or just 2."
+          "all_day_reminders": "One item per reminder. Days before the event, for example 1d, 2 or 0 (the day itself), then the text, for example: The event is tomorrow."
         }
       },
       "texts": {
@@ -105,7 +105,7 @@
       "invalid_duration": "This duration cannot be read. Write a number followed by a unit, without a sign, for example 15min, 2h, 1h30 or 1d. A bare number is not accepted.",
       "invalid_expiry": "The duration must be between {min} and {max}. Examples: 15min, 2h, 1d.",
       "nothing_to_notify": "Timed events and all-day events are both ignored, so nothing would be notified. Notify at least one of them.",
-      "invalid_line": "This line cannot be read: {line}. Write \"duration | text\", for example \"-15min | text\", \"2h | text\", \"4h35 | text\" or \"1d12h | text\" (a bare number is in minutes). For all-day events write \"days | text\", for example \"1d | text\" or \"0 | text\".",
+      "invalid_line": "This reminder cannot be read: {line}. The duration must be a number with a unit, for example -15min, 2h, 4h35, 1d or 1j (a bare number is in minutes), or for all-day events a number of days such as 1d or 0.",
       "invalid_offset": "The offset {value} is out of bounds: it must be between -7d (-10080 minutes) and 7d (10080 minutes). Examples: -15min, -2h, 1d.",
       "invalid_days": "The number of days {value} is out of bounds: it must be between 0 and 7. Write for example 2 or 2d.",
       "duplicate_offset": "The offset {value} is used twice.",
@@ -237,19 +237,43 @@
     }
   },
   "selector": {
+    "all_day_mode": {
+      "options": {
+        "ignore": "Ignore",
+        "notify": "Notify"
+      }
+    },
+    "all_day_reminders": {
+      "fields": {
+        "days": {
+          "name": "Days before",
+          "description": "Number of days before the event: 1, 1d, 2 or 0 for the day itself. Hours and minutes are not accepted."
+        },
+        "text": {
+          "name": "Text",
+          "description": "The message sent. The markers listed in the description of the page are replaced."
+        }
+      }
+    },
     "catch_up": {
       "options": {
         "latest_only": "Latest reminder only",
         "all": "Every due reminder"
       }
     },
-    "timed_mode": {
-      "options": {
-        "ignore": "Ignore",
-        "notify": "Notify"
+    "reminders": {
+      "fields": {
+        "offset": {
+          "name": "Duration",
+          "description": "Counted from the start of the event: -15min (before), 0 (at the start), 2h or 4h35 (after), 1d or 1j. Units: d or j, h, min."
+        },
+        "text": {
+          "name": "Text",
+          "description": "The message sent. The markers listed in the description of the page are replaced."
+        }
       }
     },
-    "all_day_mode": {
+    "timed_mode": {
       "options": {
         "ignore": "Ignore",
         "notify": "Notify"

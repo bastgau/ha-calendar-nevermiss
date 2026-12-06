@@ -52,7 +52,7 @@
       },
       "reminders": {
         "title": "Rappels - Événements horaires",
-        "description": "Choisissez si les événements horaires sont notifiés, puis écrivez une règle par ligne : une durée, une barre verticale, puis le texte. La durée est comptée depuis le début : un signe moins avant le début, 0 au début, sans signe après. Unités : j (jours, d est accepté aussi), h (heures), min (minutes), combinables, par exemple -15min, -2h, 4h35 (4 heures 35 minutes), 1j12h ou -1j2h30min ; un nombre seul est en minutes et les espaces sont sans importance. Quand les avis manqués sont activés, une entrée à 0 est obligatoire. Marqueurs : {markers}.",
+        "description": "Choisissez si les événements horaires sont notifiés, puis listez les rappels : un élément par rappel, avec une durée et un texte (ajoutez-en un avec le bouton d'ajout). La durée est comptée depuis le début : un signe moins avant le début, 0 au début, sans signe après. Elle accepte par exemple -15min, 2h, 1j, 4h35 ou 1d : j ou d pour les jours, h pour les heures, min pour les minutes, combinables (1j12h, -1j2h30min) ; un nombre seul est en minutes et les espaces sont sans importance. Quand les avis manqués sont activés, un rappel à 0 est obligatoire. Marqueurs : {markers}.",
         "data": {
           "timed_mode": "Événements horaires",
           "timed_ignored_log": "Journaliser les événements ignorés",
@@ -61,12 +61,12 @@
         "data_description": {
           "timed_mode": "Notifier les événements horaires, ou les ignorer. Quand ils sont ignorés, les rappels ci-dessous ne sont pas obligatoires.",
           "timed_ignored_log": "Quand les événements horaires sont ignorés, écrire une ligne dans le journal de Home Assistant, une fois par événement, quand l'un d'eux est détecté (titre et début seulement).",
-          "reminders": "Exemple : -15min | L'événement commence bientôt. Aussi : 0, -2h, -1j12h, 30min."
+          "reminders": "Un élément par rappel. Durée, par exemple -15min, 0, -2h, 4h35, 1j ou 1d, puis le texte, par exemple : L'événement commence bientôt."
         }
       },
       "all_day": {
         "title": "Rappels - Événements de journée entière",
-        "description": "Choisissez si les événements de journée entière sont notifiés, l'heure à laquelle leurs rappels sont envoyés, puis écrivez une règle par ligne : le nombre de jours avant l'événement, une barre verticale, puis le texte, comme 1 ou 1j. Quand les avis manqués sont activés, une entrée à 0 est obligatoire. Marqueurs : {markers}.",
+        "description": "Choisissez si les événements de journée entière sont notifiés et l'heure à laquelle leurs rappels sont envoyés, puis listez les rappels : un élément par rappel, avec un nombre de jours avant l'événement et un texte (ajoutez-en un avec le bouton d'ajout). Les jours sont un nombre, ou un nombre suivi de j (ou d), comme 1, 1j ou 0 pour le jour même ; les heures et les minutes ne sont pas acceptées. Quand les avis manqués sont activés, un rappel à 0 est obligatoire. Marqueurs : {markers}.",
         "data": {
           "all_day_mode": "Événements de journée entière",
           "all_day_ignored_log": "Journaliser les événements ignorés",
@@ -77,7 +77,7 @@
           "all_day_mode": "Notifier les événements de journée entière, ou les ignorer. Quand ils sont ignorés, les rappels ci-dessous ne sont pas obligatoires.",
           "all_day_ignored_log": "Quand les événements de journée entière sont ignorés, écrire une ligne dans le journal de Home Assistant, une fois par événement, quand l'un d'eux est détecté (titre et début seulement).",
           "all_day_time": "Heure à laquelle les rappels des événements de journée entière sont envoyés.",
-          "all_day_reminders": "Exemple : 1j | L'événement a lieu demain. Aussi : 0 (le jour même), 2j ou simplement 2."
+          "all_day_reminders": "Un élément par rappel. Jours avant l'événement, par exemple 1j, 2 ou 0 (le jour même), puis le texte, par exemple : L'événement a lieu demain."
         }
       },
       "texts": {
@@ -105,7 +105,7 @@
       "invalid_duration": "Cette durée est illisible. Écrivez un nombre suivi d'une unité, sans signe, par exemple 15min, 2h, 1h30 ou 1j. Un nombre seul n'est pas accepté.",
       "invalid_expiry": "La durée doit être comprise entre {min} et {max}. Exemples : 15min, 2h, 1j.",
       "nothing_to_notify": "Les événements horaires et les événements de journée entière sont tous deux ignorés : rien ne serait notifié. Notifiez-en au moins un.",
-      "invalid_line": "Cette ligne est illisible : {line}. Écrivez « durée | texte », par exemple « -15min | texte », « 2h | texte », « 4h35 | texte » ou « 1j12h | texte » (un nombre seul est en minutes). Pour les événements de journée entière, écrivez « jours | texte », par exemple « 1j | texte » ou « 0 | texte ».",
+      "invalid_line": "Ce rappel est illisible : {line}. La durée doit être un nombre avec une unité, par exemple -15min, 2h, 4h35, 1j ou 1d (un nombre seul est en minutes), ou pour les événements de journée entière un nombre de jours comme 1j ou 0.",
       "invalid_offset": "Le décalage {value} est hors limites : il doit être compris entre -7j (-10080 minutes) et 7j (10080 minutes). Exemples : -15min, -2h, 1j.",
       "invalid_days": "Le nombre de jours {value} est hors limites : il doit être compris entre 0 et 7. Écrivez par exemple 2 ou 2j.",
       "duplicate_offset": "Le décalage {value} est utilisé deux fois.",
@@ -237,19 +237,43 @@
     }
   },
   "selector": {
+    "all_day_mode": {
+      "options": {
+        "ignore": "Ignorer",
+        "notify": "Notifier"
+      }
+    },
+    "all_day_reminders": {
+      "fields": {
+        "days": {
+          "name": "Jours avant",
+          "description": "Nombre de jours avant l'événement : 1, 1j, 2 ou 0 pour le jour même. Les heures et les minutes ne sont pas acceptées."
+        },
+        "text": {
+          "name": "Texte",
+          "description": "Le message envoyé. Les marqueurs listés dans la description de la page sont remplacés."
+        }
+      }
+    },
     "catch_up": {
       "options": {
         "latest_only": "Dernier rappel seulement",
         "all": "Tous les rappels dus"
       }
     },
-    "timed_mode": {
-      "options": {
-        "ignore": "Ignorer",
-        "notify": "Notifier"
+    "reminders": {
+      "fields": {
+        "offset": {
+          "name": "Durée",
+          "description": "Comptée depuis le début de l'événement : -15min (avant), 0 (au début), 2h ou 4h35 (après), 1j ou 1d. Unités : j ou d, h, min."
+        },
+        "text": {
+          "name": "Texte",
+          "description": "Le message envoyé. Les marqueurs listés dans la description de la page sont remplacés."
+        }
       }
     },
-    "all_day_mode": {
+    "timed_mode": {
       "options": {
         "ignore": "Ignorer",
         "notify": "Notifier"
