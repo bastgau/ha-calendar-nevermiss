@@ -2,8 +2,6 @@
 
 # pylint: disable=protected-access,too-many-arguments,too-many-positional-arguments
 
-import json
-from pathlib import Path
 from typing import Any
 
 from custom_components.calendar_nevermiss.config_flow import NeverMissOptionsFlow
@@ -23,6 +21,8 @@ from homeassistant.helpers import config_validation as cv
 from .ha_helpers import (
     ENTRY_ID,
     EVENT,
+    T_BEFORE,
+    T_EARLY,
     FakeCalendar,
     FakeNotify,
     advance,
@@ -31,22 +31,7 @@ from .ha_helpers import (
     setup_entry,
     setup_notifier,
 )
-from .helpers import CALENDAR, DEFAULT_TEXTS
-
-COMPONENT = Path(__file__).parent.parent / "custom_components" / DOMAIN
-T_EARLY = "2027-03-10 07:30:00+00:00"
-T_BEFORE = "2027-03-10 07:50:00+00:00"
-
-
-def _timed(*pairs: tuple[str, str]) -> list[dict[str, str]]:
-    """Return the items of the timed reminders field, as the object selector submits them."""
-    return [{"offset": left, "text": text} for left, text in pairs]
-
-
-def _all_day(*pairs: tuple[str, str]) -> list[dict[str, str]]:
-    """Return the items of the all-day reminders field, as the object selector submits them."""
-    return [{"days": left, "text": text} for left, text in pairs]
-
+from .helpers import CALENDAR, DEFAULT_TEXTS, all_day_items, load_common, timed_items
 
 GENERAL: dict[str, Any] = {
     "recipients": ["alice"],
@@ -59,13 +44,13 @@ GENERAL: dict[str, Any] = {
 TIMED: dict[str, Any] = {
     "timed_mode": "notify",
     "timed_ignored_log": False,
-    "reminders": _timed(("-15", "before {event_name}"), ("0", "start {event_name}")),
+    "reminders": timed_items(("-15", "before {event_name}"), ("0", "start {event_name}")),
 }
 ALL_DAY: dict[str, Any] = {
     "all_day_mode": "notify",
     "all_day_ignored_log": False,
     "all_day_time": "08:00:00",
-    "all_day_reminders": _all_day(("1", "tomorrow {event_name}"), ("0", "today {event_name}")),
+    "all_day_reminders": all_day_items(("1", "tomorrow {event_name}"), ("0", "today {event_name}")),
 }
 TEXTS: dict[str, Any] = {
     "title_text": "{calendar_name}",
@@ -73,12 +58,6 @@ TEXTS: dict[str, Any] = {
     "past_text": "past {event_name}",
     "missed_text": "missed {event_name} by {missed_by}",
 }
-
-
-def _common(language: str) -> dict[str, str]:
-    """Return the default texts of a language, from its translation file."""
-
-    return json.loads((COMPONENT / "translations" / f"{language}.json").read_text(encoding="utf-8"))["common"]
 
 
 def _suggested(result: Any) -> dict[str, Any]:
@@ -374,7 +353,7 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
         entry_id=ENTRY_ID,
     )
     await setup_entry(hass, entry)
-    texts = _common(language)
+    texts = load_common(language)
 
     init = await _options(hass)
     assert _suggested(init) == {
@@ -390,7 +369,7 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
     assert _suggested(timed) == {
         "timed_mode": "notify",
         "timed_ignored_log": False,
-        "reminders": _timed(("-15min", texts["default_reminder_before"]), ("0", texts["default_reminder_start"])),
+        "reminders": timed_items(("-15min", texts["default_reminder_before"]), ("0", texts["default_reminder_start"])),
     }
     assert "{calendar_name}" in timed["description_placeholders"]["markers"]
     all_day = await _step(hass, timed, TIMED)
@@ -398,7 +377,9 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
         "all_day_mode": "notify",
         "all_day_ignored_log": False,
         "all_day_time": "08:00:00",
-        "all_day_reminders": _all_day(("1d", texts["default_all_day_before"]), ("0", texts["default_all_day_start"])),
+        "all_day_reminders": all_day_items(
+            ("1d", texts["default_all_day_before"]), ("0", texts["default_all_day_start"])
+        ),
     }
     assert "{calendar_name}" in all_day["description_placeholders"]["markers"]
     form = await _step(hass, all_day, ALL_DAY)
@@ -582,24 +563,24 @@ async def test_options_general_step_checks_only_the_services_newly_added(
 @pytest.mark.parametrize(
     ("reminders", "code", "placeholders"),
     [
-        (_timed(("garbage", "text")), "invalid_line", {"line": "garbage | text"}),
-        (_timed(("x", "text")), "invalid_line", {}),
-        (_timed(("", "hello")), "invalid_line", {"line": " | hello"}),
-        (_timed(("  abc ", "two\nlines")), "invalid_line", {"line": "abc | two lines"}),
-        (_timed(("0 | x", "y")), "invalid_line", {"line": "0 | x | y"}),
-        (_timed(("-99999", "x"), ("0", "y")), "invalid_offset", {"value": "-69d10h39"}),
-        (_timed(("-10081", "x"), ("0", "y")), "invalid_offset", {"value": "-7d1min"}),
-        (_timed(("-8d", "x"), ("0", "y")), "invalid_offset", {"value": "-8d"}),
-        (_timed(("10081", "x"), ("0", "y")), "invalid_offset", {"value": "7d1min"}),
-        (_timed(("0", "a"), ("0", "b")), "duplicate_offset", {"value": "0"}),
-        (_timed(("15min", "a"), ("0h15", "b"), ("0", "c")), "duplicate_offset", {"value": "15min"}),
-        (_timed(("0", "   ")), "empty_text", {}),
-        (_timed(("-15", "x"), ("0", "")), "empty_text", {}),
-        (_timed(("0", "x" * 1001)), "text_too_long", {"max": "1000"}),
-        (_timed(("0", "{nope}")), "unknown_marker", {"marker": "nope"}),
-        (_timed(("0", "{missed_by}")), "unknown_marker", {"marker": "missed_by"}),
-        (_timed(("0", "{event_name")), "invalid_template", {}),
-        (_timed(("-15", "soon")), "missed_requires_start_reminder", {}),
+        (timed_items(("garbage", "text")), "invalid_line", {"line": "garbage | text"}),
+        (timed_items(("x", "text")), "invalid_line", {}),
+        (timed_items(("", "hello")), "invalid_line", {"line": " | hello"}),
+        (timed_items(("  abc ", "two\nlines")), "invalid_line", {"line": "abc | two lines"}),
+        (timed_items(("0 | x", "y")), "invalid_line", {"line": "0 | x | y"}),
+        (timed_items(("-99999", "x"), ("0", "y")), "invalid_offset", {"value": "-69d10h39"}),
+        (timed_items(("-10081", "x"), ("0", "y")), "invalid_offset", {"value": "-7d1min"}),
+        (timed_items(("-8d", "x"), ("0", "y")), "invalid_offset", {"value": "-8d"}),
+        (timed_items(("10081", "x"), ("0", "y")), "invalid_offset", {"value": "7d1min"}),
+        (timed_items(("0", "a"), ("0", "b")), "duplicate_offset", {"value": "0"}),
+        (timed_items(("15min", "a"), ("0h15", "b"), ("0", "c")), "duplicate_offset", {"value": "15min"}),
+        (timed_items(("0", "   ")), "empty_text", {}),
+        (timed_items(("-15", "x"), ("0", "")), "empty_text", {}),
+        (timed_items(("0", "x" * 1001)), "text_too_long", {"max": "1000"}),
+        (timed_items(("0", "{nope}")), "unknown_marker", {"marker": "nope"}),
+        (timed_items(("0", "{missed_by}")), "unknown_marker", {"marker": "missed_by"}),
+        (timed_items(("0", "{event_name")), "invalid_template", {}),
+        (timed_items(("-15", "soon")), "missed_requires_start_reminder", {}),
     ],
     ids=[
         "garbage",
@@ -653,15 +634,15 @@ async def test_options_timed_step_errors(
 @pytest.mark.parametrize(
     ("reminders", "code", "placeholders"),
     [
-        (_all_day(("99", "x"), ("0", "y")), "invalid_days", {"value": "99d"}),
-        (_all_day(("8", "x"), ("0", "y")), "invalid_days", {"value": "8d"}),
-        (_all_day(("1", "a"), ("1", "b"), ("0", "c")), "duplicate_days", {"value": "1d"}),
-        (_all_day(("1d", "a"), ("1j", "b"), ("0", "c")), "duplicate_days", {"value": "1d"}),
-        (_all_day(("2h", "x"), ("0", "y")), "invalid_line", {"line": "2h | x"}),
-        (_all_day(("", "hello")), "invalid_line", {"line": " | hello"}),
-        (_all_day(("0", " ")), "empty_text", {}),
-        (_all_day(("0", "{nope}")), "unknown_marker", {"marker": "nope"}),
-        (_all_day(("1", "tomorrow")), "missed_requires_day0_reminder", {}),
+        (all_day_items(("99", "x"), ("0", "y")), "invalid_days", {"value": "99d"}),
+        (all_day_items(("8", "x"), ("0", "y")), "invalid_days", {"value": "8d"}),
+        (all_day_items(("1", "a"), ("1", "b"), ("0", "c")), "duplicate_days", {"value": "1d"}),
+        (all_day_items(("1d", "a"), ("1j", "b"), ("0", "c")), "duplicate_days", {"value": "1d"}),
+        (all_day_items(("2h", "x"), ("0", "y")), "invalid_line", {"line": "2h | x"}),
+        (all_day_items(("", "hello")), "invalid_line", {"line": " | hello"}),
+        (all_day_items(("0", " ")), "empty_text", {}),
+        (all_day_items(("0", "{nope}")), "unknown_marker", {"marker": "nope"}),
+        (all_day_items(("1", "tomorrow")), "missed_requires_day0_reminder", {}),
     ],
     ids=[
         "far",
@@ -914,7 +895,7 @@ async def test_options_all_day_step_with_the_field_absent_is_refused_when_notifi
 
 @pytest.mark.parametrize(
     "reminders",
-    [[], _all_day(("garbage", "x")), _all_day(("1", "ok"), ("garbage", "x")), _all_day(("0", ""))],
+    [[], all_day_items(("garbage", "x")), all_day_items(("1", "ok"), ("garbage", "x")), all_day_items(("0", ""))],
     ids=["empty_list", "unparsable", "one_bad_item", "empty_text"],
 )
 async def test_options_ignored_all_day_events_keep_the_stored_rules_when_the_field_has_no_valid_list(
@@ -962,7 +943,9 @@ async def test_options_ignored_timed_events_keep_the_stored_rules_when_one_item_
     kept = [{"offset": -30, "text": "soon"}, {"offset": 0, "text": "now"}]
     await setup_entry(hass, make_entry({"reminders": kept}))
 
-    options = await _finish(hass, timed={"timed_mode": "ignore", "reminders": _timed(("-1h", "ok"), ("garbage", "x"))})
+    options = await _finish(
+        hass, timed={"timed_mode": "ignore", "reminders": timed_items(("-1h", "ok"), ("garbage", "x"))}
+    )
 
     assert options["reminders"] == kept
 
@@ -1057,8 +1040,8 @@ async def test_options_missed_start_rule_only_applies_to_a_notified_kind(
     await setup_entry(hass, make_entry())
     form = await _to_timed(hass)
 
-    refused = await _step(hass, form, {**TIMED, "reminders": _timed(("-15", "soon"))})
-    accepted = await _step(hass, form, {**TIMED, "timed_mode": "ignore", "reminders": _timed(("-15", "soon"))})
+    refused = await _step(hass, form, {**TIMED, "reminders": timed_items(("-15", "soon"))})
+    accepted = await _step(hass, form, {**TIMED, "timed_mode": "ignore", "reminders": timed_items(("-15", "soon"))})
 
     assert refused["errors"] == {"reminders": "missed_requires_start_reminder"}
     assert accepted["step_id"] == "all_day"
@@ -1072,7 +1055,7 @@ async def test_options_ignored_timed_events_skip_the_validation_of_their_field(
     kept = [{"offset": -30, "text": "soon"}, {"offset": 0, "text": "now"}]
     await setup_entry(hass, make_entry({"reminders": kept}))
 
-    options = await _finish(hass, timed={"timed_mode": "ignore", "reminders": _timed(("complete garbage", "x"))})
+    options = await _finish(hass, timed={"timed_mode": "ignore", "reminders": timed_items(("complete garbage", "x"))})
 
     assert options["timed_mode"] == "ignore"
     assert options["reminders"] == kept
@@ -1080,7 +1063,7 @@ async def test_options_ignored_timed_events_skip_the_validation_of_their_field(
 
 @pytest.mark.parametrize(
     "reminders",
-    [[], _timed(("garbage", "x")), _timed(("", ""), ("  ", "\n")), _timed(("0", ""))],
+    [[], timed_items(("garbage", "x")), timed_items(("", ""), ("  ", "\n")), timed_items(("0", ""))],
     ids=["empty_list", "unparsable", "blank_items", "empty_text"],
 )
 async def test_options_ignored_timed_events_keep_the_stored_rules_when_the_field_has_no_valid_rule(
@@ -1127,7 +1110,7 @@ async def test_options_ignored_timed_events_store_a_valid_field(
     freezer.move_to(T_EARLY)
     await setup_entry(hass, make_entry())
 
-    options = await _finish(hass, timed={"timed_mode": "ignore", "reminders": _timed(("-1h", "in an hour"))})
+    options = await _finish(hass, timed={"timed_mode": "ignore", "reminders": timed_items(("-1h", "in an hour"))})
 
     assert options["reminders"] == [{"offset": -60, "text": "in an hour"}]
 
@@ -1331,10 +1314,12 @@ async def test_options_defaults_are_not_stored_and_edits_are(
     freezer.move_to(T_EARLY)
     entry = make_entry()
     await setup_entry(hass, entry)
-    texts = _common("en")
+    texts = load_common("en")
     defaults = {
-        "reminders": _timed(("-15min", texts["default_reminder_before"]), ("0", texts["default_reminder_start"])),
-        "all_day_reminders": _all_day(("1d", texts["default_all_day_before"]), ("0", texts["default_all_day_start"])),
+        "reminders": timed_items(("-15min", texts["default_reminder_before"]), ("0", texts["default_reminder_start"])),
+        "all_day_reminders": all_day_items(
+            ("1d", texts["default_all_day_before"]), ("0", texts["default_all_day_start"])
+        ),
     }
     default_texts = {
         "title_text": "{calendar_name}",
@@ -1365,7 +1350,9 @@ async def test_options_edited_reminder_list_is_stored_whole(
     freezer.move_to(T_EARLY)
     await setup_entry(hass, make_entry())
 
-    options = await _finish(hass, timed={"reminders": _timed(("+30", "later"), ("0", "now"), ("-60", "much sooner"))})
+    options = await _finish(
+        hass, timed={"reminders": timed_items(("+30", "later"), ("0", "now"), ("-60", "much sooner"))}
+    )
 
     assert options["reminders"] == [
         {"offset": -60, "text": "much sooner"},
@@ -1387,8 +1374,8 @@ async def test_options_reminders_accept_durations_and_store_numbers(
 
     options = await _finish(
         hass,
-        timed={"reminders": _timed(("-1d12h", "in a day and a half"), (" 0 ", "now"), ("2 h 5", "later"))},
-        all_day={"all_day_reminders": _all_day(("2j", "in two days"), ("0d", "today"))},
+        timed={"reminders": timed_items(("-1d12h", "in a day and a half"), (" 0 ", "now"), ("2 h 5", "later"))},
+        all_day={"all_day_reminders": all_day_items(("2j", "in two days"), ("0d", "today"))},
     )
 
     assert options["reminders"] == [
@@ -1423,8 +1410,8 @@ async def test_options_reminders_form_shows_the_canonical_durations(
     timed = await _to_timed(hass)
     all_day = await _step(hass, timed, TIMED)
 
-    assert _suggested(timed)["reminders"] == _timed(("-1d12h", "b"), ("0", "c"), ("4h05", "a"))
-    assert _suggested(all_day)["all_day_reminders"] == _all_day(("2d", "e"), ("0", "d"))
+    assert _suggested(timed)["reminders"] == timed_items(("-1d12h", "b"), ("0", "c"), ("4h05", "a"))
+    assert _suggested(all_day)["all_day_reminders"] == all_day_items(("2d", "e"), ("0", "d"))
 
 
 async def test_options_reminders_at_the_bounds_are_saved(
@@ -1436,8 +1423,8 @@ async def test_options_reminders_at_the_bounds_are_saved(
 
     options = await _finish(
         hass,
-        timed={"reminders": _timed(("-7d", "far"), ("0", "now"), ("7d", "late"))},
-        all_day={"all_day_reminders": _all_day(("7d", "far"), ("0", "today"))},
+        timed={"reminders": timed_items(("-7d", "far"), ("0", "now"), ("7d", "late"))},
+        all_day={"all_day_reminders": all_day_items(("7d", "far"), ("0", "today"))},
     )
 
     assert options["reminders"] == [
@@ -1463,12 +1450,12 @@ async def test_options_rules_stored_out_of_bounds_work_but_cannot_be_saved_again
     assert entry.state is ConfigEntryState.LOADED
 
     timed = await _to_timed(hass)
-    assert _suggested(timed)["reminders"] == _timed(("-14d", "far"), ("0", "now"))
+    assert _suggested(timed)["reminders"] == timed_items(("-14d", "far"), ("0", "now"))
     refused_timed = await _step(hass, timed, {**TIMED, **_suggested(timed)})
     assert (refused_timed["step_id"], refused_timed["errors"]) == ("reminders", {"reminders": "invalid_offset"})
 
     all_day = await _step(hass, refused_timed, TIMED)
-    assert _suggested(all_day)["all_day_reminders"] == _all_day(("28d", "far"), ("0", "today"))
+    assert _suggested(all_day)["all_day_reminders"] == all_day_items(("28d", "far"), ("0", "today"))
     refused_all_day = await _step(hass, all_day, {**ALL_DAY, **_suggested(all_day)})
     assert (refused_all_day["step_id"], refused_all_day["errors"]) == (
         "all_day",
@@ -1486,7 +1473,7 @@ async def test_options_ignored_all_day_events_skip_the_validation_of_their_field
     await setup_entry(hass, make_entry({"all_day_reminders": kept}))
 
     options = await _finish(
-        hass, all_day={"all_day_mode": "ignore", "all_day_reminders": _all_day(("complete garbage", "x"))}
+        hass, all_day={"all_day_mode": "ignore", "all_day_reminders": all_day_items(("complete garbage", "x"))}
     )
 
     assert options["all_day_mode"] == "ignore"
@@ -1501,7 +1488,7 @@ async def test_options_ignored_all_day_events_store_a_valid_field(
     await setup_entry(hass, make_entry())
 
     options = await _finish(
-        hass, all_day={"all_day_mode": "ignore", "all_day_reminders": _all_day(("3", "in three days"))}
+        hass, all_day={"all_day_mode": "ignore", "all_day_reminders": all_day_items(("3", "in three days"))}
     )
 
     assert options["all_day_reminders"] == [{"days": 3, "text": "in three days"}]
@@ -1590,8 +1577,8 @@ async def test_options_missed_notices_off_needs_no_start_reminder_and_drops_the_
     options = await _finish(
         hass,
         general={"missed_enabled": False},
-        timed={"reminders": _timed(("-15", "soon"))},
-        all_day={"all_day_reminders": _all_day(("1", "tomorrow"))},
+        timed={"reminders": timed_items(("-15", "soon"))},
+        all_day={"all_day_reminders": all_day_items(("1", "tomorrow"))},
     )
 
     assert options["missed_enabled"] is False
