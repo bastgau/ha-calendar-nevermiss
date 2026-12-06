@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from custom_components.calendar_nevermiss import validation
+from custom_components.calendar_nevermiss.config_flow import _MENU_OPTIONS
 from custom_components.calendar_nevermiss.const import (
     ISSUE_UNSUPPORTED_STORAGE,
     ITEM_DAYS,
@@ -37,9 +38,11 @@ ENTITY_NAMES = {
     "sensor": {"pending", "last_error", "last_success"},
     "binary_sensor": {"send_problem"},
 }
-# The forms of the options flow, and the fields each one shows (the form field names are the stored keys).
+# The menu that opens the options flow (its options are step ids), and the forms behind it with the fields each one
+# shows (the form field names are the stored keys). ``save`` is a menu option only: it has no form.
+MENU_OPTIONS = ["general", "reminders", "all_day", "texts", "save"]
 OPTIONS_STEPS = {
-    "init": {
+    "general": {
         "recipients",
         "fallback_recipients",
         "expiry_minutes",
@@ -211,11 +214,12 @@ def test_every_translation_key_raised_by_the_code_exists() -> None:
 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
-def test_options_steps_are_the_four_forms_with_their_fields(name: str) -> None:
-    """The options flow has exactly the forms init, reminders, all_day and texts, each labelled field by field."""
+def test_options_steps_are_the_menu_and_the_four_forms_with_their_fields(name: str) -> None:
+    """The options flow has the menu init and the forms general, reminders, all_day and texts, labelled field by field."""
     steps = load_translation(name)["options"]["step"]
 
-    assert set(steps) == set(OPTIONS_STEPS)
+    assert set(steps) == {"init", *OPTIONS_STEPS}
+    assert "save" not in steps
     for step, fields in OPTIONS_STEPS.items():
         assert steps[step]["title"].strip(), step
         assert steps[step]["description"].strip(), step
@@ -224,6 +228,29 @@ def test_options_steps_are_the_four_forms_with_their_fields(name: str) -> None:
         for field in fields:
             assert steps[step]["data"][field].strip(), f"{step}.{field}"
             assert steps[step]["data_description"][field].strip(), f"{step}.{field}"
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_options_menu_labels_are_the_menu_options(name: str) -> None:
+    """The menu has a title, a description and one label per option, in the order of the flow; it has no field."""
+    menu = load_translation(name)["options"]["step"]["init"]
+
+    assert set(menu) == {"title", "description", "menu_options"}
+    assert menu["title"].strip()
+    assert menu["description"].strip()
+    assert list(menu["menu_options"]) == MENU_OPTIONS
+    assert all(label.strip() for label in menu["menu_options"].values())
+    assert list(menu["menu_options"]) == list(_MENU_OPTIONS)
+
+
+@pytest.mark.parametrize("name", TRANSLATIONS)
+def test_options_menu_labels_name_the_pages(name: str) -> None:
+    """The label of a page is the title of that page (the menu and the form agree)."""
+    steps = load_translation(name)["options"]["step"]
+
+    for page in OPTIONS_STEPS:
+        if page != "general":
+            assert steps["init"]["menu_options"][page] == steps[page]["title"]
 
 
 def test_options_step_titles_in_english() -> None:
@@ -243,6 +270,7 @@ def test_option_steps_that_take_markers_say_so(name: str) -> None:
         assert "markers" in _placeholders(steps[step]["description"]), step
     assert "missed_by" in _placeholders(steps["texts"]["description"])
     assert not _placeholders(steps["init"]["description"])
+    assert not _placeholders(steps["general"]["description"])
 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
@@ -251,7 +279,7 @@ def test_every_error_code_of_the_validation_is_translated(name: str) -> None:
     codes = {value for key, value in vars(validation).items() if key.startswith("ERROR_") and isinstance(value, str)}
     translated = set(load_translation(name)["options"]["error"])
 
-    assert {"invalid_duration", "invalid_expiry", "nothing_to_notify"} <= translated
+    assert {"invalid_duration", "invalid_expiry", "nothing_to_notify", "missed_requires_zero_reminders"} <= translated
     assert translated == codes | FLOW_ERRORS
 
 
@@ -263,6 +291,7 @@ def test_expiry_errors_have_the_placeholders_the_flow_fills(name: str) -> None:
     assert _placeholders(errors["invalid_expiry"]) == {"min", "max"}
     assert _placeholders(errors["invalid_duration"]) == set()
     assert _placeholders(errors["nothing_to_notify"]) == set()
+    assert _placeholders(errors["missed_requires_zero_reminders"]) == set()
 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
