@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from .const import LEDGER_RETENTION, STATE_MAX_LEN, AllDayMode, CatchUp, Outcome
+from .const import LEDGER_RETENTION, STATE_MAX_LEN, CatchUp, KindMode, Outcome
 from .models import ErrorInfo, ItemKey, LedgerEntry, MissedNotice, PendingItem, SuccessInfo
 from .planner import is_start_step
 
@@ -409,9 +409,11 @@ def apply_config(state: NotifierState, config: NotifierConfig) -> None:
     """Drop what the configuration no longer allows.
 
     Pending items are dropped when their recipient is no longer a recipient, or when their step no longer exists (a rule
-    was removed, or all-day events are now ignored). A notice is dropped when its recipient is no longer a recipient (or
+    was removed, or its kind of events is now ignored). A notice is dropped when its recipient is no longer a recipient (or
     no longer a fallback recipient, for a fallback notice). When "missed" notices are disabled, every queued notice is
-    dropped. Dropped items get no notice and no ledger entry.
+    dropped. When a kind of events is ignored, the queued notices of that kind (step id ``o...`` for timed events,
+    ``d...`` for all-day events), own and fallback alike, are dropped too. Dropped items get no notice and no ledger
+    entry.
 
     Args:
         state (NotifierState): The state, changed in place.
@@ -420,15 +422,25 @@ def apply_config(state: NotifierState, config: NotifierConfig) -> None:
     """
     recipients = set(config.recipients)
     fallbacks = set(config.fallback_recipients)
-    step_ids = {rule.step_id for rule in config.reminders}
-    if config.all_day_mode == AllDayMode.NOTIFY:
+    step_ids: set[str] = set()
+    if config.timed_mode == KindMode.NOTIFY:
+        step_ids |= {rule.step_id for rule in config.reminders}
+    if config.all_day_mode == KindMode.NOTIFY:
         step_ids |= {rule.step_id for rule in config.all_day_reminders}
 
     for key, item in list(state.pending.items()):
         if item.recipient not in recipients or item.step_id not in step_ids:
             del state.pending[key]
     for key, notice in list(state.missed.items()):
-        if not config.missed_enabled or notice.recipient not in (fallbacks if notice.is_fallback else recipients):
+        step_id = key[1]
+        ignored = (config.timed_mode == KindMode.IGNORE and step_id.startswith("o")) or (
+            config.all_day_mode == KindMode.IGNORE and step_id.startswith("d")
+        )
+        if (
+            not config.missed_enabled
+            or ignored
+            or notice.recipient not in (fallbacks if notice.is_fallback else recipients)
+        ):
             del state.missed[key]
 
 
