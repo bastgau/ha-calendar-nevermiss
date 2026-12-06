@@ -38,6 +38,10 @@ from .ha_helpers import (
     CALENDAR_NAME,
     ENTRY_ID,
     EVENT,
+    KEY,
+    T_BEFORE,
+    T_EARLY,
+    T_START,
     FakeCalendar,
     FakeNotify,
     SentMessage,
@@ -46,18 +50,14 @@ from .ha_helpers import (
     prefill_store,
     record_events,
     run_minutes,
+    run_to_missed,
     setup_entry,
     setup_notifier,
 )
 from .helpers import CALENDAR, TZ, make_event
 
 COORDINATOR_LOGGER = "custom_components.calendar_nevermiss.coordinator"
-KEY = event_key(CALENDAR, EVENT)
 
-# The event starts at 08:00 UTC. The default rules are o-15 (due 07:45) and o0 (due 08:00), each retried for 30 minutes.
-T_EARLY = "2027-03-10 07:30:00+00:00"
-T_BEFORE = "2027-03-10 07:50:00+00:00"
-T_START = "2027-03-10 08:00:30+00:00"
 # With ``expiry_minutes`` 6 the start step, due at 08:00, expires here.
 T_START_EXPIRED = "2027-03-10 08:06:00+00:00"
 
@@ -86,20 +86,6 @@ def _warnings(caplog: pytest.LogCaptureFixture, text: str) -> list[logging.LogRe
 def _data(event: Event) -> dict[str, Any]:
     """Return the payload of a bus event as a plain dictionary."""
     return dict(event.data)
-
-
-async def _run_to_missed(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, options: dict[str, Any] | None = None
-) -> NeverMissCoordinator:
-    """Set up at 08:00:30 with a 6 minute expiry and a fallback, then run the passes until the start step expires.
-
-    The services that fail must be set by the caller beforehand: the start step is delivered or not, then expires
-    at 08:06.
-    """
-    merged = {"expiry_minutes": 6, "fallback_recipients": ["backup"], **(options or {})}
-    _, coordinator = await setup_notifier(hass, freezer, T_START, merged)
-    await run_minutes(hass, freezer, _at("2027-03-10 08:01:00+00:00"), 6)
-    return coordinator
 
 
 # --- the loop -------------------------------------------------------------------------------------------------------
@@ -338,7 +324,7 @@ async def test_retry_until_expiry_then_notices_and_expired_event(
     failed = record_events(hass, EVENT_FAILED)
     sent = record_events(hass, EVENT_SENT)
 
-    coordinator = await _run_to_missed(hass, freezer)
+    coordinator = await run_to_missed(hass, freezer)
 
     # The step failed at 08:00 and at each of the five minutes before the sixth one expired it.
     assert [_data(event)["attempts"] for event in failed if _data(event)["kind"] == "step"] == [1, 2, 3, 4, 5, 6]
@@ -389,7 +375,7 @@ async def test_missed_notice_expires_with_its_own_lifetime(
     """A notice that cannot be delivered is retried for its own lifetime, then dropped with a warning and an event."""
     notify.failing["alice"] = "offline"
     expired = record_events(hass, EVENT_EXPIRED)
-    coordinator = await _run_to_missed(hass, freezer, {"missed_expiry_minutes": 6})
+    coordinator = await run_to_missed(hass, freezer, {"missed_expiry_minutes": 6})
     assert list(coordinator.state.missed) == [(KEY, "o0", "alice")]
 
     await run_minutes(hass, freezer, _at("2027-03-10 08:07:00+00:00"), 6)
@@ -409,7 +395,7 @@ async def test_missed_by_names_the_service_of_each_notice(
     notify.failing["alice"] = "offline"
     notify.failing["bob"] = "offline"
 
-    coordinator = await _run_to_missed(hass, freezer, {"recipients": ["alice", "bob"]})
+    coordinator = await run_to_missed(hass, freezer, {"recipients": ["alice", "bob"]})
 
     assert [message.message for message in notify.to("backup")] == ["missed Meeting by alice, bob"]
     assert coordinator.state.missed[(KEY, "o0", "alice")].missed_by == ("alice",)
@@ -677,7 +663,7 @@ async def test_title_of_a_notice_has_no_event_marker(
     """A message carrying a notice takes only the calendar name in its title."""
     notify.failing["alice"] = "offline"
 
-    await _run_to_missed(hass, freezer, {"title_text": "{calendar_name}: {event_name}"})
+    await run_to_missed(hass, freezer, {"title_text": "{calendar_name}: {event_name}"})
 
     assert [m.title for m in notify.to("backup")] == ["Family: "]
 
@@ -1198,7 +1184,7 @@ async def test_clear_queue_also_clears_missed_notices(
 ) -> None:
     """A queued notice is counted and removed by the clearing."""
     notify.failing["alice"] = "offline"
-    coordinator = await _run_to_missed(hass, freezer)
+    coordinator = await run_to_missed(hass, freezer)
     assert coordinator.data.missed_count == 1
 
     assert await coordinator.async_clear_queue() == 1
