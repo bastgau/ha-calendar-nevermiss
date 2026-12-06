@@ -20,6 +20,8 @@ from homeassistant.core import HomeAssistant
 
 from .helpers import load_common
 
+# ``strings.json`` is asserted identical to ``en.json`` in test_translations.py, so only the two translations are looped.
+TRANSLATIONS = ["en", "fr"]
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 TEXT_FIELDS = {
@@ -122,9 +124,9 @@ async def test_load_asks_for_the_common_category(hass: HomeAssistant) -> None:
     mock.assert_awaited_once_with(hass, "fr", "common", [DOMAIN])
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_every_key_is_in_every_file(name: str) -> None:
-    """``strings.json``, ``en.json`` and ``fr.json`` hold every default text key under ``common``, and only those."""
+    """``en.json`` and ``fr.json`` hold every default text key under ``common``, and only those."""
     assert set(load_common(name)) == set(DEFAULT_TEXT_KEYS)
     assert all(load_common(name)[key].strip() for key in DEFAULT_TEXT_KEYS)
 
@@ -134,7 +136,7 @@ def test_translation_keys_match_the_model_fields() -> None:
     assert set(TEXT_FIELDS) == set(DEFAULT_TEXT_KEYS)
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 @pytest.mark.parametrize("key", DEFAULT_TEXT_KEYS)
 def test_default_texts_are_valid_templates(name: str, key: str) -> None:
     """Every default text is a valid template (``{missed_by}`` only in the missed text) with no ``'{``."""

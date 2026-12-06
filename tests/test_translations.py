@@ -21,6 +21,8 @@ import yaml
 
 from .helpers import COMPONENT, load_translation
 
+# The translated files checked one by one (``strings.json`` is asserted identical to ``en.json`` once, below).
+TRANSLATIONS = ["en", "fr"]
 SERVICES_YAML = COMPONENT / "services.yaml"
 ACTIONS = (SERVICE_RUN_NOW, SERVICE_RESEND, SERVICE_CLEAR_QUEUE, SERVICE_TEST_NOTIFICATION)
 # The exceptions raised by the integration, and the placeholders each message is filled with.
@@ -76,9 +78,9 @@ def _placeholders(text: str) -> frozenset[str]:
     return frozenset(PLACEHOLDER.findall(text))
 
 
-@pytest.mark.parametrize("name", ["strings", "fr"])
+@pytest.mark.parametrize("name", ["fr"])
 def test_every_file_has_the_keys_of_english(name: str) -> None:
-    """The three files hold exactly the same keys."""
+    """The French file holds exactly the keys of the English one."""
     english = set(_flatten(load_translation("en")))
 
     other = set(_flatten(load_translation(name)))
@@ -92,7 +94,7 @@ def test_strings_json_is_the_english_file() -> None:
     assert load_translation("strings") == load_translation("en")
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_issue_of_the_newer_store_has_its_placeholders_and_no_description(name: str) -> None:
     """The issue has no top-level description (its fix flow shows one) and its placeholders are fixed."""
     issue = load_translation(name)["issues"][ISSUE_UNSUPPORTED_STORAGE]
@@ -113,7 +115,7 @@ def test_french_strings_use_the_placeholders_of_the_english_ones(section: str) -
         assert _placeholders(french[path]) == _placeholders(text), f"{section}.{path}"
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_no_value_has_a_quote_before_a_brace(name: str) -> None:
     """``'{`` starts a quoted section in the message format of Home Assistant, which would swallow the placeholder."""
     offenders = {path: text for path, text in _flatten(load_translation(name)).items() if "'{" in text or "}'" in text}
@@ -121,7 +123,7 @@ def test_no_value_has_a_quote_before_a_brace(name: str) -> None:
     assert offenders == {}
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_every_brace_belongs_to_a_well_formed_placeholder(name: str) -> None:
     """No value has a stray or doubled brace: each one opens or closes a ``{name}`` of letters and underscores."""
     for path, text in _flatten(load_translation(name)).items():
@@ -133,7 +135,7 @@ def test_every_brace_belongs_to_a_well_formed_placeholder(name: str) -> None:
 # --- entities, actions and exceptions ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_every_entity_has_a_name(name: str) -> None:
     """Each entity is named from its translation key, in every file, with a non-empty name and nothing else."""
     entities = load_translation(name)["entity"]
@@ -158,7 +160,7 @@ def test_services_yaml_describes_the_four_actions() -> None:
     assert set(declared) == set(ACTIONS)
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_every_action_and_field_of_services_yaml_is_translated(name: str) -> None:
     """Each action has a name and a description, each of its fields too; no translated field is left over."""
     declared = yaml.safe_load(SERVICES_YAML.read_text(encoding="utf-8"))
@@ -176,7 +178,7 @@ def test_every_action_and_field_of_services_yaml_is_translated(name: str) -> Non
             assert set(texts) == {"name", "description"}, f"{action}.{field}"
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_exceptions_exist_with_their_placeholders(name: str) -> None:
     """Every exception of the integration has a message that uses exactly the placeholders the code fills in."""
     exceptions = load_translation(name)["exceptions"]
@@ -208,7 +210,7 @@ def test_every_translation_key_raised_by_the_code_exists() -> None:
 # --- the options flow -------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_options_steps_are_the_four_forms_with_their_fields(name: str) -> None:
     """The options flow has exactly the forms init, reminders, all_day and texts, each labelled field by field."""
     steps = load_translation(name)["options"]["step"]
@@ -232,7 +234,7 @@ def test_options_step_titles_in_english() -> None:
     assert steps["all_day"]["title"] == "Reminders - All-day events"
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_the_former_hour_keys_are_gone(name: str) -> None:
     """No string is left under the former expiry keys, in the forms or anywhere else."""
     flat = _flatten(load_translation(name))
@@ -241,7 +243,7 @@ def test_the_former_hour_keys_are_gone(name: str) -> None:
     assert [path for path in flat if path.endswith((".expiry_minutes", ".missed_expiry_minutes"))] != []
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_option_steps_that_take_markers_say_so(name: str) -> None:
     """The three forms that take texts show the list of markers; the others do not use the placeholder."""
     steps = load_translation(name)["options"]["step"]
@@ -252,7 +254,7 @@ def test_option_steps_that_take_markers_say_so(name: str) -> None:
     assert not _placeholders(steps["init"]["description"])
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_every_error_code_of_the_validation_is_translated(name: str) -> None:
     """Each ``ERROR_*`` of ``validation.py`` (and the notify service one) has a message, and no message is unused."""
     codes = {value for key, value in vars(validation).items() if key.startswith("ERROR_") and isinstance(value, str)}
@@ -262,7 +264,7 @@ def test_every_error_code_of_the_validation_is_translated(name: str) -> None:
     assert translated == codes | FLOW_ERRORS
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_expiry_errors_have_the_placeholders_the_flow_fills(name: str) -> None:
     """``invalid_expiry`` shows the bounds; ``invalid_duration`` and ``nothing_to_notify`` have no placeholder."""
     errors = load_translation(name)["options"]["error"]
@@ -272,7 +274,7 @@ def test_expiry_errors_have_the_placeholders_the_flow_fills(name: str) -> None:
     assert _placeholders(errors["nothing_to_notify"]) == set()
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 @pytest.mark.parametrize("selector", ["timed_mode", "all_day_mode"])
 def test_the_mode_selectors_translate_both_modes(name: str, selector: str) -> None:
     """The notify/ignore lists of the two kinds have a label for each value of ``KindMode``."""
@@ -282,7 +284,7 @@ def test_the_mode_selectors_translate_both_modes(name: str, selector: str) -> No
     assert all(label.strip() for label in options.values())
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_the_config_flow_keeps_its_one_form(name: str) -> None:
     """The options flow grew, the config flow did not: one step, with its own errors."""
     config = load_translation(name)["config"]
@@ -294,7 +296,7 @@ def test_the_config_flow_keeps_its_one_form(name: str) -> None:
 # --- the reminder lists (object selectors) ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 @pytest.mark.parametrize("selector", REMINDER_SELECTORS)
 def test_the_reminder_selectors_name_and_describe_each_field_of_an_item(name: str, selector: str) -> None:
     """Each field of an item (duration and text) has a name and a description, and nothing else is translated."""
@@ -308,7 +310,7 @@ def test_the_reminder_selectors_name_and_describe_each_field_of_an_item(name: st
         assert texts["description"].strip(), f"{selector}.{field}"
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 @pytest.mark.parametrize("selector", REMINDER_SELECTORS)
 def test_the_reminder_selector_strings_have_no_placeholder(name: str, selector: str) -> None:
     """A selector string is not filled by the integration: it holds no ``{placeholder}``."""
@@ -317,7 +319,7 @@ def test_the_reminder_selector_strings_have_no_placeholder(name: str, selector: 
     assert {path: _placeholders(text) for path, text in flat.items() if _placeholders(text)} == {}
 
 
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_the_selectors_of_the_options_flow_are_all_translated(name: str) -> None:
     """The translated selectors are the two modes, the catch-up list and the two reminder lists, nothing else."""
     selectors = load_translation(name)["selector"]
