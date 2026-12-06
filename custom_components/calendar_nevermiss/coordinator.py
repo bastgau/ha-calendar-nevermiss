@@ -98,6 +98,41 @@ class NotifierSnapshot:  # pylint: disable=too-many-instance-attributes
     last_read_ok: bool
 
 
+class _Streak:
+    """Tell the first failure of a streak of failures, so it is logged once, and the end of the streak.
+
+    Attributes:
+        _running (bool): True while a streak of failures is running.
+
+    """
+
+    def __init__(self) -> None:
+        """Initialise the streak, not running."""
+        self._running = False
+
+    def failed(self) -> bool:
+        """Record a failure.
+
+        Returns:
+            bool: True when this failure is the first of the streak.
+
+        """
+        first = not self._running
+        self._running = True
+        return first
+
+    def ok(self) -> bool:
+        """Record a success.
+
+        Returns:
+            bool: True when a streak was running (it is now over).
+
+        """
+        was_running = self._running
+        self._running = False
+        return was_running
+
+
 class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: disable=too-many-instance-attributes
     """Run the passes of one notifier and own its state.
 
@@ -112,10 +147,10 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         _state (NotifierState): The queue, the notices, the ledger and the meta data.
         _lock (asyncio.Lock): Held during a pass; a tick that finds it taken is skipped.
         _last_read_ok (bool): Whether the calendar read of the last pass succeeded.
-        _read_failing (bool): True during a streak of failed reads, so the warning is logged once per streak.
-        _plan_failing (bool): True during a streak of passes whose planning raised, so it is logged once per streak.
-        _log_ignored_failing (bool): True during a streak of ignored-events logging failures, logged once per streak.
-        _pass_failing (bool): True during a streak of passes that failed unexpectedly, so it is logged once per streak.
+        _read_streak (_Streak): The streak of failed reads, so the warning is logged once per streak.
+        _plan_streak (_Streak): The streak of passes whose planning raised, so it is logged once per streak.
+        _log_ignored_streak (_Streak): The streak of ignored-events logging failures, logged once per streak.
+        _pass_streak (_Streak): The streak of passes that failed unexpectedly, so it is logged once per streak.
         _ignored_logged (set[str]): The keys of the ignored events already logged; in memory only, cleared on unload.
         _stopping (bool): True once the timers are cancelled; nothing is started after that.
         _unsub_started (Callable[[], None] | None): Cancels the wait for the start of Home Assistant.
@@ -151,10 +186,10 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         self._state = state
         self._lock = asyncio.Lock()
         self._last_read_ok = True
-        self._read_failing = False
-        self._plan_failing = False
-        self._log_ignored_failing = False
-        self._pass_failing = False
+        self._read_streak = _Streak()
+        self._plan_streak = _Streak()
+        self._log_ignored_streak = _Streak()
+        self._pass_streak = _Streak()
         self._ignored_logged: set[str] = set()
         self._stopping = False
         self._unsub_started: Callable[[], None] | None = None
@@ -247,12 +282,11 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         try:
             snapshot = await self.async_run_pass(dt_util.utcnow())
         except Exception as err:
-            if not self._pass_failing:
+            if self._pass_streak.failed():
                 _LOGGER.exception("Unexpected error in the pass")
-            self._pass_failing = True
             msg = f"Unexpected error in the pass: {type(err).__name__}: {err}"
             raise UpdateFailed(msg) from err
-        self._pass_failing = False
+        self._pass_streak.ok()
         return snapshot
 
     async def async_run_pass(self, now: datetime) -> NotifierSnapshot:
@@ -336,22 +370,19 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             events = await async_read_events(self.hass, self._config.calendar_entity_id, window.start, window.end, tz)
             steps = build_steps(events, self._config, tz)
         except CalendarReadError as err:
-            if self._read_failing:
-                _LOGGER.debug("The calendar %s is still unreadable: %s", self._config.calendar_entity_id, err)
-            else:
+            if self._read_streak.failed():
                 _LOGGER.warning("Cannot read the calendar %s: %s", self._config.calendar_entity_id, err)
-            self._read_failing = True
+            else:
+                _LOGGER.debug("The calendar %s is still unreadable: %s", self._config.calendar_entity_id, err)
             return None
         except Exception:  # pylint: disable=broad-exception-caught
             # Not a read error: a bug in the planning must not stop the queued items from being sent.
-            if not self._plan_failing:
+            if self._plan_streak.failed():
                 _LOGGER.exception("Unexpected error while planning the steps of %s", self._config.calendar_entity_id)
-            self._plan_failing = True
             return None
-        if self._read_failing:
+        if self._read_streak.ok():
             _LOGGER.info("The calendar %s is readable again", self._config.calendar_entity_id)
-            self._read_failing = False
-        self._plan_failing = False
+        self._plan_streak.ok()
         self._log_ignored_safely(events, tz)
         return steps, window
 
@@ -369,13 +400,12 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         try:
             self._log_ignored(events, tz)
         except Exception:  # pylint: disable=broad-exception-caught
-            if not self._log_ignored_failing:
+            if self._log_ignored_streak.failed():
                 _LOGGER.exception(
                     "Unexpected error while logging the ignored events of %s", self._config.calendar_entity_id
                 )
-            self._log_ignored_failing = True
         else:
-            self._log_ignored_failing = False
+            self._log_ignored_streak.ok()
 
     def _log_ignored(self, events: list[CalendarEventData], tz: tzinfo) -> None:
         """Log, at info level, the events of an ignored kind whose "log ignored events" option is on.
