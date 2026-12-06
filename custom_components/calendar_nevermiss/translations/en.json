@@ -34,34 +34,48 @@
         "data": {
           "recipients": "Recipients",
           "fallback_recipients": "Fallback recipients",
-          "expiry_hours": "Expiry (hours)",
+          "expiry_minutes": "Expiry",
           "missed_enabled": "Missed notices",
-          "missed_expiry_hours": "Missed notice lifetime (hours)",
+          "missed_expiry_minutes": "Missed notice lifetime",
           "group": "Group the messages",
           "catch_up": "Catch-up"
         },
         "data_description": {
           "recipients": "Notify services that receive the reminders, by name without the notify. prefix. Type a name to add one that is not listed.",
           "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event.",
-          "expiry_hours": "How long a reminder is retried every minute after it was due, in hours (0.5 = 30 minutes).",
+          "expiry_minutes": "How long a reminder is retried every minute after it was due. Write a duration with a unit, from 6min to 7d, for example 15min, 2h or 1d. A bare number is refused.",
           "missed_enabled": "Send a notice when the start of an event could not be notified. It needs a reminder at offset 0. Turning it off drops the notices that are queued and not yet sent.",
-          "missed_expiry_hours": "How long a missed notice is retried, in hours (24 = one day).",
+          "missed_expiry_minutes": "How long a missed notice is retried, written like the expiry, for example 12h or 1d (one day).",
           "group": "Send one message per recipient that groups the due reminders of several events, instead of one message per event.",
           "catch_up": "What to send when several reminders of one event are due at once, for example after an outage."
         }
       },
       "reminders": {
-        "title": "Reminders",
-        "description": "One rule per line: a duration, a bar, then the text. For timed events the duration is counted from the start: a minus sign before the start, 0 at the start, no sign after. Units: d (days), h (hours), min (minutes), which can be combined, for example -15min, -2h, 4h35 (4 hours 35 minutes), 1d12h or -1d2h30min; a bare number is in minutes, and spaces do not matter. For all-day events it is the number of days before the event, such as 1 or 1d, sent at the chosen time. When missed notices are on, an entry at 0 is required. Markers: {markers}.",
+        "title": "Reminders - Timed events",
+        "description": "Choose whether timed events are notified, then write one rule per line: a duration, a bar, then the text. The duration is counted from the start: a minus sign before the start, 0 at the start, no sign after. Units: d (days), h (hours), min (minutes), which can be combined, for example -15min, -2h, 4h35 (4 hours 35 minutes), 1d12h or -1d2h30min; a bare number is in minutes, and spaces do not matter. When missed notices are on, an entry at 0 is required. Markers: {markers}.",
         "data": {
-          "reminders": "Reminders of timed events",
+          "timed_mode": "Timed events",
+          "timed_ignored_log": "Log ignored events",
+          "reminders": "Reminders of timed events"
+        },
+        "data_description": {
+          "timed_mode": "Notify timed events, or ignore them. When they are ignored, the reminders below are not required.",
+          "timed_ignored_log": "When timed events are ignored, write a line in the Home Assistant log, once per event, when one is detected (title and start only).",
+          "reminders": "Example: -15min | The event starts soon. Also: 0, -2h, -1d12h, 30min."
+        }
+      },
+      "all_day": {
+        "title": "Reminders - All-day events",
+        "description": "Choose whether all-day events are notified, the time of day at which their reminders are sent, then write one rule per line: the number of days before the event, a bar, then the text, such as 1 or 1d. When missed notices are on, an entry at 0 is required. Markers: {markers}.",
+        "data": {
           "all_day_mode": "All-day events",
+          "all_day_ignored_log": "Log ignored events",
           "all_day_time": "Time of the all-day reminders",
           "all_day_reminders": "Reminders of all-day events"
         },
         "data_description": {
-          "reminders": "Example: -15min | The event starts soon. Also: 0, -2h, -1d12h, 30min.",
-          "all_day_mode": "Notify all-day events, or ignore them.",
+          "all_day_mode": "Notify all-day events, or ignore them. When they are ignored, the reminders below are not required.",
+          "all_day_ignored_log": "When all-day events are ignored, write a line in the Home Assistant log, once per event, when one is detected (title and start only).",
           "all_day_time": "Time of day at which the all-day reminders are sent.",
           "all_day_reminders": "Example: 1d | The event is tomorrow. Also: 0 (the day itself), 2d or just 2."
         }
@@ -88,7 +102,9 @@
       "invalid_service": "\"{service}\" is not a valid notify service name (letters, digits and _ only).",
       "unknown_service": "The service notify.{service} does not exist.",
       "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient.",
-      "invalid_expiry": "Enter a value between {min} and {max} hours.",
+      "invalid_duration": "This duration cannot be read. Write a number followed by a unit, without a sign, for example 15min, 2h, 1h30 or 1d. A bare number is not accepted.",
+      "invalid_expiry": "The duration must be between {min} and {max}. Examples: 15min, 2h, 1d.",
+      "nothing_to_notify": "Timed events and all-day events are both ignored, so nothing would be notified. Notify at least one of them.",
       "invalid_line": "This line cannot be read: {line}. Write \"duration | text\", for example \"-15min | text\", \"2h | text\", \"4h35 | text\" or \"1d12h | text\" (a bare number is in minutes). For all-day events write \"days | text\", for example \"1d | text\" or \"0 | text\".",
       "invalid_offset": "The offset {value} is out of bounds: it must be between -7d (-10080 minutes) and 7d (10080 minutes). Examples: -15min, -2h, 1d.",
       "invalid_days": "The number of days {value} is out of bounds: it must be between 0 and 7. Write for example 2 or 2d.",
@@ -225,6 +241,12 @@
       "options": {
         "latest_only": "Latest reminder only",
         "all": "Every due reminder"
+      }
+    },
+    "timed_mode": {
+      "options": {
+        "ignore": "Ignore",
+        "notify": "Notify"
       }
     },
     "all_day_mode": {
