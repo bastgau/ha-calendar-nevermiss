@@ -10,19 +10,20 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from homeassistant.const import Platform
 from homeassistant.exceptions import ConfigEntryError, UnsupportedStorageVersionError
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from .catchup import apply_config
-from .const import DOMAIN, ISSUE_DATA_ENTRY_ID, ISSUE_UNSUPPORTED_STORAGE, unsupported_storage_issue_id
+from .const import DOMAIN, ISSUE_DATA_ENTRY_ID, ISSUE_UNSUPPORTED_STORAGE, PLATFORMS, unsupported_storage_issue_id
 from .coordinator import NeverMissConfigEntry, NeverMissCoordinator
 from .i18n import async_load_default_texts
 from .models import NotifierConfig
+from .services import async_register_services
 from .store import NeverMissStore, async_remove_store, storage_key
 
 if TYPE_CHECKING:
-    from homeassistant.const import Platform
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.typing import ConfigType
 
@@ -30,15 +31,13 @@ _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)  # type: ignore[no-untyped-call]  # pylint: disable=invalid-name
 
-# Empty until the sensor and binary sensor platforms exist (implementation items 15 and 16); then
-# ``[Platform(name) for name in PLATFORMS]``.
-_PLATFORMS: list[Platform] = []
+_PLATFORMS: list[Platform] = [Platform(name) for name in PLATFORMS]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:  # noqa: ARG001
     """Set up the integration (nothing is configured in YAML).
 
-    The four actions are registered here by ``services.async_register_services`` (implementation item 17).
+    The four actions are registered here, once, whether or not an entry exists.
 
     Args:
         hass (HomeAssistant): The Home Assistant instance.
@@ -48,6 +47,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:  # noqa:
         bool: Always True.
 
     """
+    async_register_services(hass)
     return True
 
 
