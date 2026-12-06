@@ -17,32 +17,38 @@ import logging
 from typing import Any, cast
 
 from .const import (
+    CONF_ALL_DAY_IGNORED_LOG,
     CONF_ALL_DAY_MODE,
     CONF_ALL_DAY_REMINDERS,
     CONF_ALL_DAY_TIME,
     CONF_CALENDAR_ENTITY,
     CONF_CATCH_UP,
-    CONF_EXPIRY_HOURS,
+    CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
     CONF_GROUP,
     CONF_MISSED_ENABLED,
-    CONF_MISSED_EXPIRY_HOURS,
+    CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
     CONF_ONGOING_TEXT,
     CONF_PAST_TEXT,
     CONF_RECIPIENTS,
     CONF_REMINDERS,
+    CONF_TIMED_IGNORED_LOG,
+    CONF_TIMED_MODE,
     CONF_TITLE_TEXT,
     DEFAULT_ALL_DAY_DAYS,
+    DEFAULT_ALL_DAY_IGNORED_LOG,
     DEFAULT_ALL_DAY_MODE,
     DEFAULT_ALL_DAY_TIME,
     DEFAULT_CATCH_UP,
-    DEFAULT_EXPIRY_HOURS,
+    DEFAULT_EXPIRY_MINUTES,
     DEFAULT_GROUP,
     DEFAULT_MISSED_ENABLED,
-    DEFAULT_MISSED_EXPIRY_HOURS,
+    DEFAULT_MISSED_EXPIRY_MINUTES,
     DEFAULT_REMINDER_OFFSETS,
     DEFAULT_TEXT_KEYS,
+    DEFAULT_TIMED_IGNORED_LOG,
+    DEFAULT_TIMED_MODE,
     DEFAULT_TITLE_TEXT,
     EVENT_FIELD_MAX_LEN,
     MISSING_TEXT_FALLBACK,
@@ -55,8 +61,8 @@ from .const import (
     TK_REMINDER_START,
     TK_TEST_MESSAGE,
     TK_TEST_TITLE,
-    AllDayMode,
     CatchUp,
+    KindMode,
     Outcome,
 )
 
@@ -118,19 +124,6 @@ class AllDayRule:
 
         """
         return f"d{self.days}"
-
-
-def hours_to_timedelta(hours: float) -> timedelta:
-    """Convert hours to a duration of a whole number of minutes.
-
-    Args:
-        hours (float): A number of hours, e.g. 0.5.
-
-    Returns:
-        timedelta: The duration, rounded to the nearest minute.
-
-    """
-    return timedelta(minutes=round(hours * 60))
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,20 +290,52 @@ def _as_names(raw: Any) -> tuple[str, ...]:
     return tuple(normalize_service_names(raw))
 
 
-def _as_float(raw: Any, default: float) -> float:
-    """Return a stored number as a float.
+def _as_minutes(raw: Any, default: int) -> int:
+    """Return a stored number of minutes.
 
     Args:
         raw (Any): The stored option.
-        default (float): The value used when the option is absent or not a number.
+        default (int): The value used when the option is absent or not an integer (a value of an old format, such as a
+        number of hours, is not read).
 
     Returns:
-        float: The number.
+        int: The number of minutes.
 
     """
-    if isinstance(raw, bool) or not isinstance(raw, int | float):
+    if isinstance(raw, bool) or not isinstance(raw, int):
         return default
-    return float(raw)
+    return raw
+
+
+def _as_mode(raw: Any, default: KindMode) -> KindMode:
+    """Return a stored mode option.
+
+    Args:
+        raw (Any): The stored option.
+        default (KindMode): The value used when the option is absent or unknown.
+
+    Returns:
+        KindMode: The mode.
+
+    """
+    try:
+        return KindMode(raw)
+    except ValueError:
+        return default
+
+
+def _as_flag(raw: Any, default: bool) -> bool:
+    """Return a stored boolean option.
+
+    Args:
+        raw (Any): The stored option.
+        default (bool): The value used when the option is absent or not a boolean.
+
+    Returns:
+        bool: The flag.
+
+    """
+    return raw if isinstance(raw, bool) else default
 
 
 def _as_time(raw: Any) -> time:
@@ -356,11 +381,14 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
         recipients (tuple[str, ...]): Bare notify service names, e.g. ``mobile_app_pixel``.
         fallback_recipients (tuple[str, ...]): Services that receive the "missed" notices at once.
         reminders (tuple[ReminderRule, ...]): The reminders of timed events.
-        all_day_mode (AllDayMode): Whether all-day events are notified.
+        timed_mode (KindMode): Whether timed events are notified or ignored.
+        timed_ignored_log (bool): Whether an ignored timed event is logged when it is detected.
+        all_day_mode (KindMode): Whether all-day events are notified or ignored.
+        all_day_ignored_log (bool): Whether an ignored all-day event is logged when it is detected.
         all_day_time (time): Local time at which all-day reminders are sent.
         all_day_reminders (tuple[AllDayRule, ...]): The reminders of all-day events.
-        expiry_hours (float): Lifetime of a step, in hours, from its send moment.
-        missed_expiry_hours (float): Lifetime of a "missed" notice, in hours.
+        expiry_minutes (int): Lifetime of a step, in minutes, from its send moment.
+        missed_expiry_minutes (int): Lifetime of a "missed" notice, in minutes.
         missed_enabled (bool): Whether "missed" notices are created.
         group (bool): Whether the steps of a recipient are grouped in one message.
         catch_up (CatchUp): What to send when several steps are due at once.
@@ -375,11 +403,14 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
     recipients: tuple[str, ...]
     fallback_recipients: tuple[str, ...]
     reminders: tuple[ReminderRule, ...]
-    all_day_mode: AllDayMode
+    timed_mode: KindMode
+    timed_ignored_log: bool
+    all_day_mode: KindMode
+    all_day_ignored_log: bool
     all_day_time: time
     all_day_reminders: tuple[AllDayRule, ...]
-    expiry_hours: float
-    missed_expiry_hours: float
+    expiry_minutes: int
+    missed_expiry_minutes: int
     missed_enabled: bool
     group: bool
     catch_up: CatchUp
@@ -393,20 +424,20 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
         """Return the lifetime of a step.
 
         Returns:
-            timedelta: ``expiry_hours`` as a whole number of minutes.
+            timedelta: ``expiry_minutes`` as a duration.
 
         """
-        return hours_to_timedelta(self.expiry_hours)
+        return timedelta(minutes=self.expiry_minutes)
 
     @property
     def missed_expiry(self) -> timedelta:
         """Return the lifetime of a "missed" notice.
 
         Returns:
-            timedelta: ``missed_expiry_hours`` as a whole number of minutes.
+            timedelta: ``missed_expiry_minutes`` as a duration.
 
         """
-        return hours_to_timedelta(self.missed_expiry_hours)
+        return timedelta(minutes=self.missed_expiry_minutes)
 
     @classmethod
     def from_entry(
@@ -444,15 +475,9 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
             options.get(CONF_ALL_DAY_REMINDERS), _default_all_day_rules(defaults), "days", defaults.all_day_before
         )
         try:
-            all_day_mode = AllDayMode(options.get(CONF_ALL_DAY_MODE, DEFAULT_ALL_DAY_MODE))
-        except ValueError:
-            all_day_mode = DEFAULT_ALL_DAY_MODE
-        try:
             catch_up = CatchUp(options.get(CONF_CATCH_UP, DEFAULT_CATCH_UP))
         except ValueError:
             catch_up = DEFAULT_CATCH_UP
-        missed_enabled = options.get(CONF_MISSED_ENABLED, DEFAULT_MISSED_ENABLED)
-        group = options.get(CONF_GROUP, DEFAULT_GROUP)
 
         return cls(
             calendar_entity_id=calendar,
@@ -462,16 +487,19 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
                 ReminderRule(offset=rule["offset"], text=rule["text"])
                 for rule in sorted(reminders, key=lambda rule: rule["offset"])
             ),
-            all_day_mode=all_day_mode,
+            timed_mode=_as_mode(options.get(CONF_TIMED_MODE), DEFAULT_TIMED_MODE),
+            timed_ignored_log=_as_flag(options.get(CONF_TIMED_IGNORED_LOG), DEFAULT_TIMED_IGNORED_LOG),
+            all_day_mode=_as_mode(options.get(CONF_ALL_DAY_MODE), DEFAULT_ALL_DAY_MODE),
+            all_day_ignored_log=_as_flag(options.get(CONF_ALL_DAY_IGNORED_LOG), DEFAULT_ALL_DAY_IGNORED_LOG),
             all_day_time=_as_time(options.get(CONF_ALL_DAY_TIME)),
             all_day_reminders=tuple(
                 AllDayRule(days=rule["days"], text=rule["text"])
                 for rule in sorted(all_day, key=lambda rule: rule["days"], reverse=True)
             ),
-            expiry_hours=_as_float(options.get(CONF_EXPIRY_HOURS), DEFAULT_EXPIRY_HOURS),
-            missed_expiry_hours=_as_float(options.get(CONF_MISSED_EXPIRY_HOURS), DEFAULT_MISSED_EXPIRY_HOURS),
-            missed_enabled=missed_enabled if isinstance(missed_enabled, bool) else DEFAULT_MISSED_ENABLED,
-            group=group if isinstance(group, bool) else DEFAULT_GROUP,
+            expiry_minutes=_as_minutes(options.get(CONF_EXPIRY_MINUTES), DEFAULT_EXPIRY_MINUTES),
+            missed_expiry_minutes=_as_minutes(options.get(CONF_MISSED_EXPIRY_MINUTES), DEFAULT_MISSED_EXPIRY_MINUTES),
+            missed_enabled=_as_flag(options.get(CONF_MISSED_ENABLED), DEFAULT_MISSED_ENABLED),
+            group=_as_flag(options.get(CONF_GROUP), DEFAULT_GROUP),
             catch_up=catch_up,
             title_text=_as_text(options.get(CONF_TITLE_TEXT), DEFAULT_TITLE_TEXT),
             ongoing_text=_as_text(options.get(CONF_ONGOING_TEXT), defaults.ongoing),
@@ -511,12 +539,15 @@ def default_options(defaults: DefaultTexts) -> dict[str, Any]:
     return {
         CONF_RECIPIENTS: [],
         CONF_FALLBACK_RECIPIENTS: [],
+        CONF_TIMED_MODE: DEFAULT_TIMED_MODE.value,
+        CONF_TIMED_IGNORED_LOG: DEFAULT_TIMED_IGNORED_LOG,
         CONF_REMINDERS: _default_rules(defaults),
         CONF_ALL_DAY_MODE: DEFAULT_ALL_DAY_MODE.value,
+        CONF_ALL_DAY_IGNORED_LOG: DEFAULT_ALL_DAY_IGNORED_LOG,
         CONF_ALL_DAY_TIME: DEFAULT_ALL_DAY_TIME,
         CONF_ALL_DAY_REMINDERS: _default_all_day_rules(defaults),
-        CONF_EXPIRY_HOURS: DEFAULT_EXPIRY_HOURS,
-        CONF_MISSED_EXPIRY_HOURS: DEFAULT_MISSED_EXPIRY_HOURS,
+        CONF_EXPIRY_MINUTES: DEFAULT_EXPIRY_MINUTES,
+        CONF_MISSED_EXPIRY_MINUTES: DEFAULT_MISSED_EXPIRY_MINUTES,
         CONF_MISSED_ENABLED: DEFAULT_MISSED_ENABLED,
         CONF_GROUP: DEFAULT_GROUP,
         CONF_CATCH_UP: DEFAULT_CATCH_UP.value,
