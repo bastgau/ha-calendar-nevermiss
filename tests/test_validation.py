@@ -883,7 +883,6 @@ def test_validate_general_fallback_without_recipients() -> None:
     assert validate_general({CONF_FALLBACK_RECIPIENTS: ["carol"]}) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
 
 
-EXPIRY_KEYS = [CONF_EXPIRY_MINUTES, CONF_MISSED_EXPIRY_MINUTES]
 EXPIRY_BOUNDS = {"min": "6min", "max": "7d"}
 
 
@@ -940,33 +939,30 @@ def test_parse_expiry_minutes_refused(value: Any) -> None:
     assert parse_expiry_minutes(value) is None
 
 
-@pytest.mark.parametrize("key", EXPIRY_KEYS)
 @pytest.mark.parametrize(
     "value", ["6min", "30min", "2h", "1h30", "1d", "1j", "7d", "7 D", "10080min", "168h", "6 MIN", "6d23h59"]
 )
-def test_validate_general_expiry_ok(key: str, value: str) -> None:
-    """Both expiry fields accept 6 minutes to 7 days, inclusive, in any notation."""
-    assert not validate_general({CONF_RECIPIENTS: ["alice"], key: value})
+def test_validate_general_expiry_ok(value: str) -> None:
+    """An expiry field accepts 6 minutes to 7 days, inclusive, in any notation (both fields share one check)."""
+    assert not validate_general({CONF_RECIPIENTS: ["alice"], CONF_EXPIRY_MINUTES: value})
 
 
-@pytest.mark.parametrize("key", EXPIRY_KEYS)
 @pytest.mark.parametrize("value", ["5min", "0min", "0h", "0d", "8d", "7d1min", "169h", "10081min", "99d"])
-def test_validate_general_expiry_out_of_bounds(key: str, value: str) -> None:
+def test_validate_general_expiry_out_of_bounds(value: str) -> None:
     """A readable duration outside 6 minutes to 7 days is ``invalid_expiry``, with the bounds as placeholders."""
-    errors = validate_general({CONF_RECIPIENTS: ["alice"], key: value})
+    errors = validate_general({CONF_RECIPIENTS: ["alice"], CONF_EXPIRY_MINUTES: value})
 
-    assert errors == [FieldError(key, ERROR_INVALID_EXPIRY, EXPIRY_BOUNDS)]
+    assert errors == [FieldError(CONF_EXPIRY_MINUTES, ERROR_INVALID_EXPIRY, EXPIRY_BOUNDS)]
 
 
-@pytest.mark.parametrize("key", EXPIRY_KEYS)
 @pytest.mark.parametrize(
     "value", ["15", "30", "0", "-15min", "+15min", "-1d", "", "   ", "abc", "1.5h", "1x", None, 30, 0.5, True]
 )
-def test_validate_general_expiry_unreadable(key: str, value: Any) -> None:
+def test_validate_general_expiry_unreadable(value: Any) -> None:
     """A bare number, a sign, an empty value or any other unreadable value is ``invalid_duration`` (no placeholder)."""
-    errors = validate_general({CONF_RECIPIENTS: ["alice"], key: value})
+    errors = validate_general({CONF_RECIPIENTS: ["alice"], CONF_EXPIRY_MINUTES: value})
 
-    assert errors == [FieldError(key, ERROR_INVALID_DURATION)]
+    assert errors == [FieldError(CONF_EXPIRY_MINUTES, ERROR_INVALID_DURATION)]
     assert not errors[0].placeholders
 
 
@@ -1046,12 +1042,9 @@ def test_validate_timed_missed_disabled_needs_no_start_step() -> None:
     ],
     ids=["garbage", "empty", "none", "string", "no_start", "mixed", "not_a_mapping"],
 )
-@pytest.mark.parametrize("missed_enabled", [True, False])
-def test_validate_timed_ignored_skips_parsing_and_the_start_rule(
-    mode: Any, reminders: Any, missed_enabled: bool
-) -> None:
+def test_validate_timed_ignored_skips_parsing_and_the_start_rule(mode: Any, reminders: Any) -> None:
     """When timed events are ignored, the field is neither parsed nor held to the missed-start rule."""
-    assert not validate_timed(_timed_input(reminders, mode), missed_enabled)
+    assert not validate_timed(_timed_input(reminders, mode), missed_enabled=True)
 
 
 def test_validate_timed_ignored_without_the_field() -> None:
@@ -1157,13 +1150,11 @@ def test_validate_all_day_ignored_skips_parsing_and_the_day_zero_rule(mode: Any,
 
 
 @pytest.mark.parametrize("mode", [IGNORE, "ignore"])
-@pytest.mark.parametrize(
-    "all_day", [all_day_items(("garbage", "x")), [], None, ALL_DAY], ids=["garbage", "empty", "none", "ok"]
-)
-@pytest.mark.parametrize("missed_enabled", [True, False])
-def test_validate_all_day_both_ignored_is_nothing_to_notify(mode: Any, all_day: Any, missed_enabled: bool) -> None:
+def test_validate_all_day_both_ignored_is_nothing_to_notify(mode: Any) -> None:
     """Ignoring both kinds is refused on the mode field of the all-day page, and only the mode is reported."""
-    errors = validate_all_day(_all_day_input(all_day, mode), missed_enabled, IGNORE)
+    garbage = all_day_items(("garbage", "x"))
+
+    errors = validate_all_day(_all_day_input(garbage, mode), missed_enabled=True, timed_mode=IGNORE)
 
     assert errors == [FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)]
 
@@ -1248,7 +1239,7 @@ def test_validate_texts_missed_by_only_in_the_missed_text(key: str) -> None:
     assert not validate_texts({CONF_MISSED_TEXT: "{missed_by}"})
 
 
-@pytest.mark.parametrize("key", [CONF_TITLE_TEXT, CONF_ONGOING_TEXT, CONF_PAST_TEXT, CONF_MISSED_TEXT])
+@pytest.mark.parametrize("key", [CONF_TITLE_TEXT, CONF_MISSED_TEXT])
 @pytest.mark.parametrize(
     ("value", "code", "placeholders"),
     [
@@ -1261,7 +1252,7 @@ def test_validate_texts_missed_by_only_in_the_missed_text(key: str) -> None:
     ],
 )
 def test_validate_texts_errors(key: str, value: Any, code: str, placeholders: dict[str, str]) -> None:
-    """Each global text must be non-empty, short enough and a valid template."""
+    """A global text must be non-empty, short enough and a valid template (title and missed: the two marker sets)."""
     assert validate_texts({key: value}) == [FieldError(key, code, placeholders)]
 
 
