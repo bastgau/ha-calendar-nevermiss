@@ -8,6 +8,20 @@ entry title from the calendar state name (13), read-window guard (7), coordinato
 per-delivery error handling: 5.2, 6, 6.1, 19), options flow checking only newly added recipients (13), helpers that
 were designed but not built (`as_utc`, `is_later_step`: 2, 4, 7); points not settled in 23.3.
 
+Revision 13 (2026-12-06): owner request on the options flow (`CLAUDE.md`, "Owner decisions on the options flow
+menu", row M1 of section 23). **Specification, not yet built.** The options flow stops being four forms in a fixed
+order and follows the pattern of the owner's reference integration (`bastgau/ha-custom-universal-media-player`,
+`config_flow.py`, `async_step_config_menu`, read in a local clone): a main screen `init` that is a **menu**
+(`async_show_menu`) with the options `general`, `reminders`, `all_day`, `texts`, `save`; each secondary page validates
+its own fields, keeps its values in the flow (not in the entry) and returns to the menu; only `save` writes the
+entry (same merge and `strip_defaults` as before). The config flow (`user`) and `OptionsFlowWithReload` are
+unchanged; no reconfigure flow. The general page moves from step `init` to a new step `general`. The cross-page
+rules (`missed_enabled` needs a `0` entry on each notified kind; both kinds ignored is refused) are checked on every
+page against the values of the other pages and once more at `save`, which opens the offending page with its error
+instead of saving. Facts [VERIFIED: installed `homeassistant/data_entry_flow.py` and `config_entries.py`, read, not
+run] and the full spec: section 13.2; pure functions: 9.3; translations: 18; tests: 21; build items: 22; open
+questions: 23.7.
+
 Revision 12 (2026-12-06): the reminders list UI of revision 11 is **built**; sections 9, 9.1, 13, 18, 21, 22 and
 23.6 now describe the code as read in `validation.py`, `config_flow.py`, `const.py` and `strings.json` /
 `translations/*.json` [VERIFIED by reading the source, not run], with the real names: public `parse_reminders`,
@@ -1338,6 +1352,13 @@ form cannot send the user back a step, so the error is raised where it can still
 does not mention restarting the flow; the user switches all-day events to `notify`, or cancels and starts again to
 notify timed events.
 
+**Revision 13 (options flow menu, spec).** The pages of the options flow can now be edited in any order (13.2), so
+the two cross-page rules above can no longer rely on "the timed page comes before the all-day page". They are
+checked on **every** page against the values of the other pages, and once more at save, by the pure functions of
+9.3. `nothing_to_notify` can now also appear on the `reminders` step (field `timed_mode`), and a new code
+`missed_requires_zero_reminders` appears on the general step (field `missed_enabled`). The paragraph "Both kinds
+ignored" above describes the code before revision 13.
+
 ### 9.1 Duration syntax of reminder lines (revisions 6 and 7)
 
 Owner decisions after PR #1 and their follow-up (`CLAUDE.md`, "Owner decisions on the duration syntax of reminder
@@ -1483,6 +1504,76 @@ always carries a unit and parses back to the same integer (round trip).
 | `5min`, `0min`, `7d1min`, `8d`    | `invalid_expiry`    |
 | `30`, `0.5`, `1.5h`, `-1h`, `+1h` | `invalid_duration`  |
 | `1d30`, `15m`, empty              | `invalid_duration`  |
+
+### 9.3 Cross-page rules (revision 13, spec)
+
+Two rules span several pages of the options flow:
+
+- **R-missed.** With `missed_enabled` on, each **notified** kind needs its start entry: a timed rule at offset `0`
+  when `timed_mode == notify`, an all-day rule at `0` days when `all_day_mode == notify` (owner rules Q2, O5).
+- **R-nothing.** `timed_mode` and `all_day_mode` must not both be `ignore` (O5).
+
+`missed_enabled` is on the general page, `timed_mode` and the timed rules on `reminders`, `all_day_mode` and the
+all-day rules on `all_day`. With a menu, the user can edit them in any order, so each page checks the rules against
+the **effective** values of the others: `{**current, **pending}` in the flow (13.2), i.e. what the other pages
+already accepted in this flow, else what the entry stores, else the defaults.
+
+Changes to `validation.py` (pure, no Home Assistant import, unchanged rule: errors are `FieldError`s):
+
+```python
+ERROR_MISSED_REQUIRES_ZERO: Final = "missed_requires_zero_reminders"   # new, in __all__
+
+def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool,
+                   all_day_mode: KindMode) -> list[FieldError]: ...
+    # new third parameter, symmetric with validate_all_day: when timed_mode is not notify, returns
+    # [FieldError(CONF_TIMED_MODE, ERROR_NOTHING_TO_NOTIFY)] if all_day_mode is not notify either, else [].
+    # When notified: unchanged (item checks, no_reminders, missed_requires_start_reminder).
+def validate_all_day(user_input: Mapping[str, Any], missed_enabled: bool,
+                     timed_mode: KindMode) -> list[FieldError]: ...   # unchanged
+def validate_missed_enabled(options: Mapping[str, Any]) -> list[FieldError]: ...
+    # general page. `options` = effective options in STORED shape (rules with int offsets / days), with the
+    # general page's submitted values already applied. Returns [FieldError(CONF_MISSED_ENABLED,
+    # ERROR_MISSED_REQUIRES_ZERO)] (one error at most, no placeholder) when missed_enabled is on and a notified kind
+    # has no start entry (R-missed); else [].
+def validate_combination(options: Mapping[str, Any]) -> list[FieldError]: ...
+    # save. Same stored-shape input. Returns, in this order:
+    #   FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)          if both modes are not notify   (R-nothing)
+    #   FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)          if R-missed fails for timed
+    #   FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0)   if R-missed fails for all-day
+    # [] when the combination is valid.
+# private helper shared by the two: _has_start_entry(rules: object, item_key: str) -> bool
+#   True when `rules` is a list holding a Mapping whose `item_key` value is the int 0. A bool is NOT 0 here
+#   (`False == 0` is True in Python, so test `type(value) is int` or exclude bool explicitly); anything malformed
+#   counts as absent.
+```
+
+Reading the stored shape: modes through `options.get(CONF_TIMED_MODE, DEFAULT_TIMED_MODE)` compared with
+`KindMode.NOTIFY` (a stored `str` equals the `StrEnum` member); `missed_enabled` through `bool(options.get(
+CONF_MISSED_ENABLED, DEFAULT_MISSED_ENABLED))`; rules through `options.get(CONF_REMINDERS)` /
+`options.get(CONF_ALL_DAY_REMINDERS)` with `ITEM_OFFSET` / `ITEM_DAYS`. The flow always passes complete effective
+options (defaults included), so the defaults in `get` only matter for direct calls in tests.
+
+**Where each rule is checked** (the flow side is in 13.2):
+
+| page submitted | R-missed                                                                                                                 | R-nothing                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `general`      | `validate_missed_enabled(effective + submitted)` → `missed_requires_zero_reminders` on `missed_enabled`                  | not touched by this page                                                                            |
+| `reminders`    | `validate_timed(..., missed_enabled = effective)` → `missed_requires_start_reminder` on `reminders` (unchanged)          | `validate_timed(..., all_day_mode = effective)` → `nothing_to_notify` on `timed_mode` (new)         |
+| `all_day`      | `validate_all_day(..., missed_enabled = effective)` → `missed_requires_day0_reminder` on `all_day_reminders` (unchanged) | `validate_all_day(..., timed_mode = effective)` → `nothing_to_notify` on `all_day_mode` (unchanged) |
+| `texts`        | —                                                                                                                        | —                                                                                                   |
+| `save`         | `validate_combination(merged)`, see 13.2                                                                                 | same                                                                                                |
+
+**Invariant** [DEDUCED from the table]: if the effective options are valid when the flow opens, every accepted page
+keeps them valid, because each page checks both rules against everything it can change. So the check at save only
+fires when the entry was already invalid when the flow opened (options edited by hand in `.storage`, or written by
+a development build). It is kept because it costs one pure call and it is what guarantees that an invalid
+combination is **never** saved, whatever the entry held before.
+
+Consequence for the user, accepted by design and listed in 23.7 (M-c): the order of edits matters in one case. To
+turn missed notices on when a notified kind has no `0` entry, the user first adds the `0` entry on its reminders page
+(accepted, since missed notices are still off), then turns missed notices on. To go from "timed ignored, all-day
+notified" to the reverse, the user first sets timed events to notify, then all-day events to ignore. Each error
+message says what to do first (18).
 
 ## 10. Catch-up, expiry and notices (`catchup.py`, pure)
 
@@ -1736,11 +1827,13 @@ class NeverMissConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> NeverMissOptionsFlow: ...
 
-class NeverMissOptionsFlow(OptionsFlowWithReload):
-    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...      # general
+class NeverMissOptionsFlow(OptionsFlowWithReload):   # revision 13 (13.2): init is the menu
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...      # menu
+    async def async_step_general(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...   # general
     async def async_step_reminders(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...  # timed
     async def async_step_all_day(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...    # all-day
     async def async_step_texts(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...
+    async def async_step_save(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...      # writes
 ```
 
 **Config flow, step `user`** (one step, the rest takes defaults so a notifier works after one form):
@@ -1762,7 +1855,10 @@ creation (a later rename of the calendar does not change it); it names the devic
 `{calendar_name}` in texts is resolved separately at send time (friendly name, else the entity id; section 8). `data = {"calendar_entity": ...}`; `options = {recipients, fallback_recipients}` only — every other
 option is absent and resolved at setup (numbers from const, texts from the HA language, section 4.4).
 
-**Options flow (as built, revision 10)** — four forms in sequence: `init` (general), `reminders` (timed events),
+**Options flow (as built, revision 10; navigation superseded by revision 13, section 13.2).** What follows still
+describes the fields, pre-fill, validation and storage of each page; only the order (now a menu), the step id of
+the general page (`init` → `general`), the source of the pre-fill (effective values, 13.2) and the moment the entry
+is written (`save`, not `texts`) change. Four forms in sequence: `init` (general), `reminders` (timed events),
 `all_day` (all-day events), `texts` (last; `last_step=True`, the others `last_step=False`). The entry is written
 only after the last one (values carried in `self._pending`); forms pre-filled with
 `add_suggested_values_to_schema(schema, suggested)` [DEDUCED: documented helper on the flow handler, seen in the
@@ -1909,6 +2005,152 @@ are. Per reminder page (`reminders`, then `all_day`), with the working list kept
 
 Cost: about six more steps per page, menu and step translations in three files, more tests. Not built unless the
 manual check fails; the owner decides.
+
+With the menu of revision 13 (13.2), this fallback would become a **sub-menu** reached from the `reminders` /
+`all_day` page; its `done` option would return to the main menu `init` instead of "the next page", and its list
+checks would use the effective values like every other page (9.3). Nothing else in this plan changes.
+
+### 13.2 Options flow as a menu (revision 13, specification)
+
+**Owner request** (verbatim, French): "Le flow ne convient pas ... Il faudrait suivre celui-ci :
+https://github.com/bastgau/ha-custom-universal-media-player avec un ecran principal et des ecran secondaire. chaque
+validation d'un ecran secondaire nous permet de revenir sur l'ecran [principal]". Scope decided by the main session
+with the owner informed (`CLAUDE.md`, M1): keep `OptionsFlowWithReload` (the "Options" button), no reconfigure flow,
+the config step `user` unchanged; the options flow becomes a menu.
+
+**Reference pattern** [VERIFIED: local clone of the reference, `custom_components/custom_universal_media_player/
+config_flow.py`, read]: `async_step_config_menu` returns `self.async_show_menu(step_id="config_menu",
+menu_options={...})`; each secondary form, once valid, stores its values in `self._data` and returns `await
+self.async_step_config_menu()`; an option `config_save` finalises. It is a config / reconfigure flow with plain-text
+labels in the `menu_options` dict; ours keeps the options flow and takes the labels from the translations.
+
+**Facts** [VERIFIED: installed `.venv/lib/python3.14/site-packages/homeassistant/data_entry_flow.py` (2026.11.2),
+read, not run]:
+
+- `FlowHandler.async_show_menu(self, *, step_id: str | None = None, menu_options: Container[str], sort: bool =
+False, description_placeholders: Mapping[str, str] | None = None)` (lines 935-962). It has **no `errors`
+  argument**, but it does accept `description_placeholders`. Its result carries `data_schema =
+probatio.Schema({"next_step_id": probatio.In(menu_options)})`. Docstring: "Options dict maps step_id => i18n
+  label"; with a list, the labels come from the translations [DEDUCED from the docstring and the type `Container`].
+- **A menu option id is a step id.** `FlowManager._async_configure`: when the current step is a menu and input is
+  given, it calls `self._async_handle_step(flow, user_input["next_step_id"], None)` (lines 424-428);
+  `_async_handle_step` calls `getattr(flow, f"async_step_{step_id}")(user_input)` (line 545) after
+  `_raise_if_step_does_not_exist`, which raises `UnknownStep` (and removes the flow) when the method is missing
+  (lines 618-628). So choosing option `x` calls `async_step_x(None)`. An option id with no matching method would
+  only fail when chosen, so a test must choose every option.
+- A form or menu result is checked the same way (`_raise_if_step_does_not_exist(flow, result["step_id"])`, line
+  598), so a step may return a form of **another** step id (e.g. `save` returning the `reminders` form): the next
+  submit goes to `async_step_reminders(user_input)`, because the manager dispatches on `cur_step["step_id"]` (line
+  431).
+- An options flow writes the entry **only** when a step returns `CREATE_ENTRY`: `OptionsFlowManager.
+async_finish_flow` returns any other result untouched, and for `CREATE_ENTRY` calls
+  `hass.config_entries.async_update_entry(entry, options=result["data"])` and schedules a reload **only when that
+  call returns True** and the flow is an `OptionsFlowWithReload` [VERIFIED: installed `config_entries.py`, lines
+  4158-4197]. So closing the dialog before `save` changes nothing [DEDUCED: no `CREATE_ENTRY` is ever produced],
+  and `save` with no change writes nothing new and does **not** reload [DEDUCED: `async_update_entry` returns False
+  when nothing changed, seen in the fetched `config_entries.py` at the tag, `_async_update_entry` "if not changed:
+  return False"].
+- hassfest translation schema for a step: optional `title`, `description`, `data`, `data_description`,
+  `menu_options` (`{str: translation value}`), `menu_option_descriptions`, `submit`, `sections`; no rule ties
+  `menu_options` keys to step ids; options-flow step titles are optional [VERIFIED: `script/hassfest/translations.py`
+  at tag 2026.11.2 on GitHub, read through a fetch summary; `script/hassfest` is not installed locally]. The
+  frontend reads the label of option `x` of menu step `init` at `options.step.init.menu_options.x` [DEDUCED from the
+  schema; not seen in the frontend source].
+
+**Steps and menu.**
+
+```python
+_STEP_INIT: Final = "init"            # the menu (the options flow always starts at init)
+_STEP_GENERAL: Final = "general"      # new step id of the former init form
+_STEP_REMINDERS: Final = "reminders"  # unchanged
+_STEP_ALL_DAY: Final = "all_day"      # unchanged
+_STEP_TEXTS: Final = "texts"          # unchanged
+_STEP_SAVE: Final = "save"            # menu option only, never a form of its own
+_MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_SAVE)
+# fields of the two pages that save may reopen with a cross-rule error
+_PAGE_FIELDS: Final = {
+    _STEP_REMINDERS: frozenset({CONF_TIMED_MODE, CONF_REMINDERS}),
+    _STEP_ALL_DAY: frozenset({CONF_ALL_DAY_MODE, CONF_ALL_DAY_REMINDERS}),
+}
+```
+
+- `async_step_init(user_input=None)`: `await self._async_defaults()`, then `return self.async_show_menu(
+step_id=_STEP_INIT, menu_options=list(_MENU_OPTIONS))`. A list, not a dict: the labels come from the
+  translations (18). `sort` left `False` (order as listed). No `description_placeholders` (no summary, 23.7 M-a).
+  It ignores `user_input` (the manager never passes it one for a menu).
+- Every page method keeps its name, fields, selectors, error codes and storage conversion (13 above, 9, 9.2), with
+  these changes:
+  - `async_step_general` = the former `async_step_init` form, `step_id="general"`.
+  - **On success**: `self._pending.update(<page values in stored shape>)` (as today; for `texts`, the stripped
+    texts are now put in `_pending` too), then `return await self.async_step_init()`. No page calls the next page
+    any more, and `texts` no longer creates the entry.
+  - **Pre-fill from the effective values**: a private `_effective() -> dict[str, Any]` returns `{**self._current,
+**self._pending}`; every suggested value (`_expiry_texts(...)`, `format_reminders(...)`,
+    `format_all_day_reminders(...)`, modes, booleans, time, texts) and every "keep the effective rules" fallback of
+    `_timed_options` / `_all_day_options` reads it instead of `self._current`. So reopening a page shows what was
+    accepted on it earlier in this flow. `_missed_enabled()` becomes `bool(self._effective()[CONF_MISSED_ENABLED])`.
+  - **Exception, recipients (owner decision H1):** the set of names exempt from the existence check stays the
+    names **stored in the entry** (`self._current`, both lists). The dropdown offers `available_notify_services`
+    ∪ stored names ∪ pending names, so a name accepted earlier in the flow is still listed when the page is
+    reopened (it is checked again on that submit; it existed a moment ago).
+  - `last_step=False` on every page form (a page never ends the flow). The button label this gives is a frontend
+    matter [DEDUCED, not verified], see 23.7 M-b.
+  - Each page's form building moves to a private method, so `save` can show it with errors:
+    `_general_form(suggested, errors, placeholders)`, `_reminders_form(...)`, `_all_day_form(...)`,
+    `_texts_form(...)`, each returning `self.async_show_form(step_id=<its id>, ...)`. The handler calls it with
+    the effective pre-fill (plus `user_input` after an error, as today).
+
+**Cross-page checks per page** (rules and pure functions: 9.3):
+
+1. `general`: after `_general_errors(...)` is empty, `validate_missed_enabled({**self._effective(),
+**self._general_options(values)})`; an error → the form again with `missed_requires_zero_reminders` on
+   `missed_enabled`. Field errors of the page itself win (the cross check runs only when the page is valid).
+2. `reminders`: `validate_timed(user_input, self._missed_enabled(), KindMode(self._effective()[CONF_ALL_DAY_MODE]))`.
+   New: `nothing_to_notify` on `timed_mode` when both kinds would be ignored.
+3. `all_day`: unchanged call, with `timed_mode = KindMode(self._effective()[CONF_TIMED_MODE])`.
+4. `texts`: no cross rule.
+
+**`save`** (`async_step_save(user_input=None)`, reached only from the menu):
+
+```python
+defaults = await self._async_defaults()
+known = default_options(defaults)
+merged = {key: value for key, value in self._effective().items() if key in known}   # as today's texts step
+found = validate_combination(merged)
+if not found:
+    return self.async_create_entry(data=strip_defaults(merged, defaults))
+page = _STEP_REMINDERS if found[0].field == CONF_REMINDERS else _STEP_ALL_DAY
+# errors of that page only (reminders: field `reminders`; all_day: `all_day_mode`, `all_day_reminders`)
+errors, placeholders = _form_errors([e for e in found if e.field in _PAGE_FIELDS[page]])
+return <that page's form>(suggested=<effective pre-fill>, errors=errors, placeholders=placeholders)
+```
+
+- The first error decides the page, in the order of `validate_combination`: `nothing_to_notify` (→ `all_day`,
+  field `all_day_mode`), then the timed start entry (→ `reminders`, field `reminders`), then the all-day one (→
+  `all_day`, field `all_day_reminders`). A menu cannot show errors (fact above), so the offending **page** is shown
+  with the error on its field; its usual `{markers}` placeholder is merged in.
+- Submitting that page goes through its normal handler (`cur_step` is that page): valid → back to the **menu**; the
+  user chooses `save` again. No automatic save after a forced page (one rule: a valid page always returns to the
+  menu).
+- By the invariant of 9.3 this branch is reached only when the entry was already invalid when the flow opened. The
+  user can also fix it from another page (turn missed notices off on `general`), then `save`.
+- `save` with nothing changed: `strip_defaults(merged)` equals the stored options, the entry is not changed and
+  not reloaded (fact above). The flow still ends with `CREATE_ENTRY` (the frontend shows its success dialog).
+
+**Closing the dialog** before `save` discards every page: `_pending` lives only in the flow object, which Home
+Assistant drops [DEDUCED]. The frontend does not ask for confirmation [DEDUCED, not verified]; the menu
+description says so (18). A form has no "back" button [DEDUCED]: to leave a page without changing it, the user
+submits it as pre-filled, which is valid when the effective options are valid (invariant of 9.3).
+
+**Unchanged:** the config flow `user`; `OptionsFlowWithReload`; every field, selector, error code and stored key of
+the four pages; `strip_defaults`, `default_options`, the filtering of unknown stored keys at save (O6); the reload
+and what it does to the queue (`apply_config`, 5.3).
+
+**Left out, and why:** a summary on the menu (counts, modes): `description_placeholders` values are not translated,
+so a readable summary needs per-language words built in code or extra translation keys; not needed to meet the
+request (23.7 M-a). `menu_option_descriptions` (accepted by hassfest): frontend rendering not verified, and the page
+titles are self-explanatory. A "discard" or "back" menu option: closing the dialog already discards. Moving the
+calendar or the creation step into the menu: out of the decided scope.
 
 ## 14. Setup, unload, removal, restart (`__init__.py`)
 
@@ -2216,6 +2458,46 @@ event, title and start only. `invalid_line`, `invalid_offset` and `invalid_days`
   not be empty." / "Le texte ne doit pas être vide.", which also covers an item with a valid duration and no text).
 - No `label` strings in the code (13): every user-facing label of the list comes from the translation files.
 
+**Options flow menu (revision 13, spec).** Changes in `strings.json`, `translations/en.json`,
+`translations/fr.json` (same keys in the three; `strings.json` = English). Wording is a proposal; the owner may edit
+it without code change. No placeholder in any of them.
+
+- `options.step.general` (new): the whole former `options.step.init` block moves here unchanged (`title` "General"
+  / "Général", `description`, `data`, `data_description`), except the `data_description.missed_enabled` sentence
+  about the `0` entry, which becomes: "Send a notice when the start of an event could not be notified. Each kind of
+  event that is notified then needs a reminder at 0: add it on its reminders page before turning this on. Turning it
+  off drops the notices that are queued and not yet sent." / "Envoyer un avis quand le début d'un événement n'a pas
+  pu être notifié. Chaque type d'événement notifié doit alors avoir un rappel à 0 : ajoutez-le dans sa page de
+  rappels avant d'activer cette option. Désactiver cette option supprime les avis en file d'attente et pas encore
+  envoyés."
+- `options.step.init` (replaced, now the menu; no `data`):
+  - `title`: "Notifier options" / "Options du notificateur".
+  - `description`: "Choose a page to edit. Each page comes back here once its values are valid. Nothing is saved
+    until you choose Save; closing this window discards the changes." / "Choisissez une page à modifier. Chaque page
+    revient ici une fois ses valeurs valides. Rien n'est enregistré avant de choisir Enregistrer ; fermer cette
+    fenêtre abandonne les modifications."
+  - `menu_options`: `general` "General" / "Général"; `reminders` "Reminders - Timed events" / "Rappels - Événements
+    horaires"; `all_day` "Reminders - All-day events" / "Rappels - Événements de journée entière"; `texts` "Texts" /
+    "Textes"; `save` "Save" / "Enregistrer". The keys are exactly `_MENU_OPTIONS` (13.2).
+- `options.step.texts.description`: unchanged (it no longer ends the flow, but it never said so).
+- `options.error.missed_requires_zero_reminders` (new, on `missed_enabled`): "Missed notices need a reminder at the
+  start of each kind of event that is notified: offset 0 for timed events, 0 days for all-day events. Add it on the
+  reminders page first, or leave missed notices off." / "Les avis manqués exigent un rappel au début de chaque type
+  d'événement notifié : décalage 0 pour les événements horaires, 0 jour pour les événements de journée entière.
+  Ajoutez-le d'abord dans la page de rappels, ou laissez les avis manqués désactivés."
+- `options.error.missed_requires_start_reminder` (reworded): "Missed notices are on: add a reminder at offset 0, or
+  first turn missed notices off on the General page." / "Les avis manqués sont activés : ajoutez un rappel au
+  décalage 0, ou désactivez d'abord les avis manqués dans la page Général."
+- `options.error.missed_requires_day0_reminder` (reworded): "Missed notices are on: add a reminder at 0 days, or
+  first turn missed notices off on the General page." / "Les avis manqués sont activés : ajoutez un rappel à 0
+  jour, ou désactivez d'abord les avis manqués dans la page Général."
+- `options.error.nothing_to_notify` (reworded, now shown on `timed_mode` too): "Timed events and all-day events
+  would both be ignored, so nothing would be notified. Notify at least one of them: change the other page first if
+  needed." / "Les événements horaires et les événements de journée entière seraient tous deux ignorés : rien ne
+  serait notifié. Notifiez-en au moins un, en modifiant d'abord l'autre page si besoin."
+- Not added: `menu_option_descriptions`, a `submit` label, a `save` step block (`save` never shows a form of its
+  own), an abort reason.
+
 ### 18.1 Default notification texts (`common`)
 
 Read at setup through `async_get_translations` (4.4); never shown by the frontend. Constraints from hassfest (fact
@@ -2328,6 +2610,65 @@ All tests live in `tests/` and count toward the one `integration` gate (`scripts
 - Manual (13.1, not automatable here): the list renders and works in the owner's Home Assistant, French and
   English.
 
+**Options flow menu (revision 13, spec): changes to the plan above.** All in the one `integration` scope (there is
+no separate client scope: no client package).
+
+- `test_validation.py` (pure, no `hass`):
+  - `validate_timed` with the new `all_day_mode` argument: timed ignore + all-day ignore → `nothing_to_notify` on
+    `timed_mode`; timed ignore + all-day notify → `[]`; timed notify → the existing cases, whatever `all_day_mode`.
+  - `validate_missed_enabled` (stored shape): missed off → `[]` whatever the rules; missed on with both kinds
+    notified and both `0` entries → `[]`; missing timed `0` → one error on `missed_enabled`, code
+    `missed_requires_zero_reminders`, no placeholder; missing all-day `0` → the same single error; both missing →
+    still one error; a kind ignored without `0` → no error for it; a rule `{"offset": False}` or `{"offset": 0.0}`,
+    a non-mapping rule, a non-list value → counted as no start entry.
+  - `validate_combination`: valid defaults → `[]`; both ignored → `nothing_to_notify` on `all_day_mode`; timed `0`
+    missing with missed on → `missed_requires_start_reminder` on `reminders`; all-day `0` missing →
+    `missed_requires_day0_reminder` on `all_day_reminders`; all three at once → the three errors in that order;
+    missed off → no missed error.
+- `test_config_flow.py` (hass, options flow driven with `hass.config_entries.options.async_init(entry_id)` and
+  `async_configure(flow_id, {"next_step_id": ...})` [VERIFIED key: `data_entry_flow.py` line 427]):
+  - `init` → result type `MENU`, `step_id == "init"`, `menu_options == ["general", "reminders", "all_day",
+"texts", "save"]`.
+  - Every menu option reached once (an option without its `async_step_*` would raise `UnknownStep` only when
+    chosen): `general`, `reminders`, `all_day`, `texts` → a `FORM` with that `step_id`; `save` → `CREATE_ENTRY`.
+  - Each page, submitted valid → back to the `MENU` `init`, and `entry.options` **unchanged** at that point; then
+    `save` → `entry.options` holds the new values (stored shape, `strip_defaults` applied) and the entry is
+    reloaded.
+  - Pending values survive navigation: change `expiry_minutes` to `2h` on `general`, open `general` again → the
+    form's suggested value is `2h`; same for a reminders list (compact display of the pending integers) and a text.
+  - `save` with no page opened, and `save` after pages submitted unchanged → `CREATE_ENTRY`, options equal to the
+    stored ones, **no reload** (the entry's setup is not run again; e.g. a patched `async_setup_entry` call count,
+    or `entry.state` and the coordinator object unchanged).
+  - Abandon: open pages, submit valid values, then `hass.config_entries.options.async_abort(flow_id)` → `entry.options`
+    unchanged.
+  - The former sequence is gone: submitting `general` returns the menu, not `reminders`; submitting `texts` returns
+    the menu, not `CREATE_ENTRY`.
+  - Cross rules on pages, both orders: (a) stored missed off and timed rules without `0`; `general` with missed on
+    → `missed_requires_zero_reminders` on `missed_enabled`; then `reminders` with a `0` entry added → menu; then
+    `general` with missed on → menu; `save` → stored. (b) missed on; `general` with missed off → menu;
+    `reminders` without `0` → menu (accepted); `save` → stored. (c) all-day ignored pending, `reminders` with
+    `timed_mode` ignore → `nothing_to_notify` on `timed_mode`. (d) timed ignored pending, `all_day` with
+    `all_day_mode` ignore → `nothing_to_notify` on `all_day_mode` (existing case, now through the menu). (e)
+    missed on pending and a page error of the general page itself (`no_recipients`) → that error, not the cross
+    one.
+  - `save` with an entry already invalid (`MockConfigEntry` options `missed_enabled: True` and `reminders:
+[{"offset": -15, "text": "x"}]`) → `FORM` `step_id == "reminders"` with `errors == {"reminders":
+"missed_requires_start_reminder"}`, pre-filled with the effective list; submit a list with `0` → `MENU`; `save`
+    → `CREATE_ENTRY`. Same with `timed_mode` and `all_day_mode` both `ignore` stored → `FORM` `all_day` with
+    `errors == {"all_day_mode": "nothing_to_notify"}`; and with only the all-day `0` missing → `FORM` `all_day`,
+    error on `all_day_reminders`. Also: the invalid entry fixed from another page (`general` with missed off) then
+    `save` → `CREATE_ENTRY`.
+  - The existence check of recipients still exempts only stored names (H1): a stored unregistered name is
+    accepted, a new unregistered one → `unknown_service`, also on a second visit of `general`.
+  - All existing per-page cases (every error code, selectors, ignored-kind storage, `strip_defaults`, unknown stored
+    keys dropped) kept, now reached through the menu, with `general` instead of `init` as the step id.
+- `test_translations.py`: `options.step.init.menu_options` keys equal to `_MENU_OPTIONS` in `strings.json`,
+  `en.json`, `fr.json`; `options.step.init` has no `data`; `options.step.general` holds every field of the general
+  form (`data` and `data_description`); `options.error.missed_requires_zero_reminders` present in the three files;
+  no step block named `save`.
+- Manual (owner): the menu shows the five translated labels in French and in English; after a page, the dialog
+  shows the menu again; the button label of a page (23.7 M-b); closing the dialog discards the changes.
+
 As built (revision 5), the suite also has `test_store.py` (the store wrapper through `hass_storage`),
 `test_translations.py` (keys and placeholders of `strings.json`, `en.json`, `fr.json`, including
 `exceptions.storage_unreadable`) and `test_integration_loads.py`. `test_init.py` covers the unreadable store
@@ -2405,6 +2746,15 @@ Production items are for `ha-developer`; after each, `ha-test-writer` adds the m
     `strings.json` / `en.json` / `fr.json` the `selector.*.fields` keys and reworded descriptions and
     `invalid_line` (18) (→ `test_config_flow.py`, `test_translations.py`). Still to do: the manual check of 13.1 /
     23.6 by the owner; the fallback menu only if it fails and the owner asks for it.
+
+**Options flow menu (revision 13, owner request M1; spec, not built):**
+
+27. `validation.py` — `ERROR_MISSED_REQUIRES_ZERO`, the `all_day_mode` parameter of `validate_timed`,
+    `validate_missed_enabled`, `validate_combination`, `_has_start_entry` (9.3) (→ `test_validation.py`).
+28. `config_flow.py` + `strings.json` / `en.json` / `fr.json` — `init` as the menu, step `general`, every page back
+    to the menu, `_effective()` pre-fill, the page form helpers, `save` with `validate_combination` and the reopened
+    page; the translation keys of 18 (→ `test_config_flow.py`, `test_translations.py`). `README.md`: the options
+    section describes the menu and the Save option.
 
 Matching test files, one commit each after their item: `test_const.py` is not needed (constants are covered through
 the others); 2 → `test_models.py`, 3 → `test_templates.py`, 4 → `test_validation.py`, 5 → `test_planner.py`,
@@ -2595,3 +2945,30 @@ the frontend, which only the owner can check on a real Home Assistant (13.1).
   compact spelling after a save (the submitted list is kept as typed while the form shows an error).
 - **U-d — Empty rows skipped (built).** An item whose duration and text are both blank is ignored; an item that is
   not a mapping is ignored too (the selector refuses it first).
+
+### 23.7 Options flow menu (revision 13)
+
+Owner request and decided scope (`CLAUDE.md`, "Owner decisions on the options flow menu"):
+
+| #   | question                  | decision                                                                                                                                                                                                                                                                                                                    | sections              |
+| --- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| M1  | navigation of the options | Follow the reference integration: a main menu (`init`: `general`, `reminders`, `all_day`, `texts`, `save`); each secondary page, once valid, returns to the menu; only `save` writes the entry. `OptionsFlowWithReload` kept, no reconfigure flow, config step `user` unchanged. Closing the dialog before saving discards. | 9.3, 13.2, 18, 21, 22 |
+
+Open questions (the spec takes the option marked "proposed"; each is cheap to change):
+
+- **M-a — Summary on the menu.** Proposed: none (static description only). Alternative: `description_placeholders`
+  on the menu with, for example, the compact reminder lists (`-15min, 0` / `1d, 0`) and the recipients. The words
+  "ignored" / "notified" would need extra translation keys or per-language strings in code, since placeholder values
+  are not translated. Do you want a summary, and which items?
+- **M-b — Button label of a page.** Every page is shown with `last_step=False`, so the frontend probably labels
+  its button "Next" / "Suivant" although it leads back to the menu [DEDUCED, not verified]. hassfest accepts a
+  per-step `submit` translation (fact in 13.2); whether this frontend version uses it is not verified. Keep the
+  default label, or try a `submit` label such as "OK" / "Valider" (to check on your Home Assistant)?
+- **M-c — Order of edits for the cross rules (9.3).** Proposed: every page refuses a combination that breaks a
+  cross rule, so turning missed notices on requires the `0` entries to be added first, and swapping which kind is
+  ignored requires enabling the other kind first; the messages say so. Alternative: accept each page alone and
+  check only at `save` (fewer refusals, but the error then appears later, on a page the user did not open).
+  Acceptable as proposed?
+- **M-d — After a page reopened by `save`.** Proposed: once fixed, it returns to the menu and the user chooses Save
+  again (same rule as every page). Alternative: save at once after that page. Only reachable when the stored
+  options were already invalid (9.3), so rare.
