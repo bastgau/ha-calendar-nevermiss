@@ -5,21 +5,28 @@
 from datetime import datetime, timedelta
 from typing import Any
 
-from custom_components.calendar_nevermiss.models import MissedNotice, NotifierState, PendingItem, event_key
+from custom_components.calendar_nevermiss.models import MissedNotice, NotifierState, PendingItem
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 
 from homeassistant.core import HomeAssistant
 
-from .ha_helpers import EVENT, FakeCalendar, FakeNotify, make_entry, prefill_store, setup_entry, setup_notifier
-from .helpers import CALENDAR
+from .ha_helpers import (
+    EVENT,
+    EXPIRE_AT,
+    KEY,
+    NOTIFY_AT,
+    T_BEFORE,
+    T_EARLY,
+    FakeCalendar,
+    FakeNotify,
+    make_entry,
+    prefill_store,
+    setup_entry,
+    setup_notifier,
+)
 
-KEY = event_key(CALENDAR, EVENT)
 PROBLEM = "binary_sensor.family_send_problem"
-T_EARLY = "2027-03-10 07:30:00+00:00"
-T_BEFORE = "2027-03-10 07:50:00+00:00"
-NOTIFY_AT = datetime.fromisoformat("2027-03-10 07:45:00+00:00")
-EXPIRE_AT = datetime.fromisoformat("2027-03-10 08:15:00+00:00")
 LATER = datetime.fromisoformat("2027-03-11 08:00:00+00:00")
 
 
