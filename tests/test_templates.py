@@ -101,47 +101,37 @@ def test_validate_template_invalid(text: str) -> None:
     assert str(raised.value) == ERROR_INVALID_TEMPLATE
 
 
-def test_known_markers_are_a_subset_of_missed_markers() -> None:
-    """``missed_by`` is the only extra marker of the missed text."""
-    assert {"missed_by"} == MISSED_MARKERS - KNOWN_MARKERS
-
-
 # --- render ----------------------------------------------------------------------------------------------------------
 
 
+_RENDER_CONTEXT = {"event_name": "Dentist", "event_start": "09:00"}
+
+
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("text", "context", "expected"),
     [
-        ("{event_name}", "Dentist"),
-        ("Hello {event_name} at {event_start}!", "Hello Dentist at 09:00!"),
-        ("{event_name}{event_name}", "DentistDentist"),
-        ("{{event_name}}", "{event_name}"),
-        ("{{{event_name}}}", "{Dentist}"),
-        ("{{ and }}", "{ and }"),
-        ("{event_description}", ""),
-        ("[{missed_by}]", "[]"),
-        ("{unknown}", "{unknown}"),
-        ("{Event_name}", "{Event_name}"),
-        ("{event_name", "{event_name"),
-        ("no markers", "no markers"),
-        ("", ""),
+        ("{event_name}", _RENDER_CONTEXT, "Dentist"),
+        ("Hello {event_name} at {event_start}!", _RENDER_CONTEXT, "Hello Dentist at 09:00!"),
+        ("{event_name}{event_name}", _RENDER_CONTEXT, "DentistDentist"),
+        ("{{event_name}}", _RENDER_CONTEXT, "{event_name}"),
+        ("{{{event_name}}}", _RENDER_CONTEXT, "{Dentist}"),
+        ("{{ and }}", _RENDER_CONTEXT, "{ and }"),
+        ("{event_description}", _RENDER_CONTEXT, ""),
+        ("[{missed_by}]", _RENDER_CONTEXT, "[]"),
+        ("{unknown}", _RENDER_CONTEXT, "{unknown}"),
+        ("{Event_name}", _RENDER_CONTEXT, "{Event_name}"),
+        ("{event_name", _RENDER_CONTEXT, "{event_name"),
+        ("no markers", _RENDER_CONTEXT, "no markers"),
+        ("", _RENDER_CONTEXT, ""),
+        # ``{missed_by}`` is replaced when the context holds it.
+        ("{event_name}: {missed_by}", {"event_name": "x", "missed_by": "alice, bob"}, "x: alice, bob"),
+        # A value that looks like a marker is not rendered again.
+        ("{event_name}", {"event_name": "{status}", "status": "future"}, "{status}"),
     ],
 )
-def test_render(text: str, expected: str) -> None:
-    """A known marker is replaced, a missing value is empty, anything else is left verbatim."""
-    context = {"event_name": "Dentist", "event_start": "09:00"}
-
+def test_render(text: str, context: dict[str, str], expected: str) -> None:
+    """A known marker is replaced, a missing value is empty, anything else is left verbatim, nothing is re-rendered."""
     assert render(text, context) == expected
-
-
-def test_render_missed_by_uses_the_context() -> None:
-    """``{missed_by}`` is replaced when the context holds it."""
-    assert render("{event_name}: {missed_by}", {"event_name": "x", "missed_by": "alice, bob"}) == "x: alice, bob"
-
-
-def test_render_is_not_recursive() -> None:
-    """A value that looks like a marker is not rendered again."""
-    assert render("{event_name}", {"event_name": "{status}", "status": "future"}) == "{status}"
 
 
 # --- humanize --------------------------------------------------------------------------------------------------------

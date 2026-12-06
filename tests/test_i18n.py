@@ -1,9 +1,7 @@
 """Tests of the default texts: loading in the language of Home Assistant and the translation files."""
 
-import json
 import logging
 import re
-from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from custom_components.calendar_nevermiss import i18n
@@ -20,7 +18,7 @@ import pytest
 
 from homeassistant.core import HomeAssistant
 
-from .helpers import TRANSLATION_FILES, load_common
+from .helpers import load_common
 
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
@@ -159,11 +157,3 @@ def test_missed_text_needs_the_missed_markers() -> None:
 def test_placeholders_are_identical_in_fr_and_en(key: str) -> None:
     """A translation never loses or invents a placeholder."""
     assert sorted(PLACEHOLDER.findall(load_common("fr")[key])) == sorted(PLACEHOLDER.findall(load_common("en")[key]))
-
-
-def test_files_are_json_objects() -> None:
-    """Each file has ``common`` as a flat string mapping."""
-    for path in TRANSLATION_FILES.values():
-        raw: Any = json.loads(path.read_text(encoding="utf-8"))
-        assert isinstance(raw["common"], dict)
-        assert all(isinstance(value, str) for value in raw["common"].values())

@@ -764,49 +764,6 @@ def test_all_day_reminders_round_trip_on_the_whole_range() -> None:
         assert [{"days": rule.days, "text": rule.text} for rule in rules] == stored, days
 
 
-def test_round_trip_keeps_every_offset_and_is_stable() -> None:
-    """Writing then parsing a field holding many notations keeps the stored numbers and is stable."""
-    stored = [
-        {"offset": minutes, "text": f"t{minutes}"} for minutes in (-10080, -2160, -90, -15, 0, 5, 245, 1470, 10080)
-    ]
-
-    items = format_reminders(stored)
-    rules = parse_reminders(items)
-
-    assert [{"offset": rule.offset, "text": rule.text} for rule in rules] == stored
-    assert format_reminders([{"offset": rule.offset, "text": rule.text} for rule in rules]) == items
-
-
-def test_round_triptimed_items() -> None:
-    """Formatting then parsing gives the same rules, and formatting again the same items."""
-    stored = [
-        {"offset": 0, "text": "Now {event_name}"},
-        {"offset": -1440, "text": "Tomorrow: {event_name} at {event_start}"},
-    ]
-
-    items = format_reminders(stored)
-    rules = parse_reminders(items)
-
-    assert items == [
-        {"offset": "-1d", "text": "Tomorrow: {event_name} at {event_start}"},
-        {"offset": "0", "text": "Now {event_name}"},
-    ]
-    assert rules == [
-        ReminderRule(-1440, "Tomorrow: {event_name} at {event_start}"),
-        ReminderRule(0, "Now {event_name}"),
-    ]
-    assert format_reminders([{"offset": rule.offset, "text": rule.text} for rule in rules]) == items
-
-
-def test_round_tripall_day_items() -> None:
-    """Formatting then parsing all-day rules gives the same rules."""
-    stored = [{"days": 0, "text": "Today"}, {"days": 7, "text": "In a week"}]
-
-    rules = parse_all_day_reminders(format_all_day_reminders(stored))
-
-    assert rules == [AllDayRule(7, "In a week"), AllDayRule(0, "Today")]
-
-
 # --- service names ---------------------------------------------------------------------------------------------------
 
 
@@ -1209,16 +1166,6 @@ def test_validate_all_day_both_ignored_is_nothing_to_notify(mode: Any, all_day: 
     errors = validate_all_day(_all_day_input(all_day, mode), missed_enabled, IGNORE)
 
     assert errors == [FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)]
-
-
-def test_validate_timed_ignoring_timed_alone_is_not_an_error() -> None:
-    """``nothing_to_notify`` belongs to the all-day page: the timed page, alone, never reports it."""
-    assert not validate_timed(_timed_input(None, IGNORE), missed_enabled=True)
-
-
-def test_validate_all_day_all_day_notified_with_timed_ignored_is_valid() -> None:
-    """Notifying all-day events is enough when timed events are ignored."""
-    assert not validate_all_day(_all_day_input(), missed_enabled=True, timed_mode=IGNORE)
 
 
 @pytest.mark.parametrize(

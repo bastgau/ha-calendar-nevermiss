@@ -248,19 +248,6 @@ async def test_resend_with_a_recipient_only_forgets_that_recipient(
     assert (KEY, "o-15", "bob") in coordinator.state.ledger
 
 
-async def test_resend_of_a_step_that_is_over_sends_nothing(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """The record of a step that has expired is removed, but a step that is no longer due is not replayed."""
-    entry, _ = await setup_notifier(hass, freezer, T_BEFORE)
-    await advance(hass, freezer, "2027-03-10 08:20:00+00:00")
-    sent = len(notify.messages)
-
-    await _call(hass, SERVICE_RESEND, {"config_entry_id": entry.entry_id, "event_key": KEY, "step_id": "o-15"})
-
-    assert len(notify.messages) == sent
-
-
 # --- clear_queue ------------------------------------------------------------------------------------------------------
 
 

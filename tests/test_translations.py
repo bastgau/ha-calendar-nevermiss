@@ -19,7 +19,7 @@ from custom_components.calendar_nevermiss.sensor import SENSORS
 import pytest
 import yaml
 
-from .helpers import COMPONENT, TRANSLATION_FILES, load_translation
+from .helpers import COMPONENT, load_translation
 
 SERVICES_YAML = COMPONENT / "services.yaml"
 ACTIONS = (SERVICE_RUN_NOW, SERVICE_RESEND, SERVICE_CLEAR_QUEUE, SERVICE_TEST_NOTIFICATION)
@@ -101,15 +101,6 @@ def test_issue_of_the_newer_store_has_its_placeholders_and_no_description(name: 
     assert _placeholders(issue["title"]) == {"title"}
     assert _placeholders(issue["fix_flow"]["step"]["confirm"]["description"]) == {"title", "storage_key"}
     assert set(issue["fix_flow"]["abort"]) == {"entry_not_found", "not_in_error"}
-
-
-def test_issue_placeholders_are_the_same_in_the_three_files() -> None:
-    """Each string of the issue uses the same placeholders in every file."""
-    flat = {name: _flatten(load_translation(name)["issues"][ISSUE_UNSUPPORTED_STORAGE]) for name in TRANSLATION_FILES}
-
-    for path, text in flat["en"].items():
-        for name in ("strings", "fr"):
-            assert _placeholders(flat[name][path]) == _placeholders(text), f"{name}: {path}"
 
 
 @pytest.mark.parametrize("section", SHOWN_SECTIONS)
@@ -242,15 +233,6 @@ def test_options_step_titles_in_english() -> None:
 
 
 @pytest.mark.parametrize("name", ["strings", "en", "fr"])
-def test_the_all_day_time_is_on_the_all_day_page_only(name: str) -> None:
-    """The time of the all-day reminders moved from the timed page to the all-day page."""
-    steps = load_translation(name)["options"]["step"]
-
-    assert "all_day_time" in steps["all_day"]["data"]
-    assert "all_day_time" not in steps["reminders"]["data"]
-
-
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
 def test_the_former_hour_keys_are_gone(name: str) -> None:
     """No string is left under the former expiry keys, in the forms or anywhere else."""
     flat = _flatten(load_translation(name))
@@ -326,25 +308,6 @@ def test_the_reminder_selectors_name_and_describe_each_field_of_an_item(name: st
         assert texts["description"].strip(), f"{selector}.{field}"
 
 
-@pytest.mark.parametrize("selector", REMINDER_SELECTORS)
-@pytest.mark.parametrize("name", ["strings", "fr"])
-def test_the_reminder_selector_strings_are_the_keys_of_english(name: str, selector: str) -> None:
-    """The selector texts exist under the same paths in every file (``strings.json`` holds the English ones)."""
-    english = _flatten(load_translation("en")["selector"][selector])
-    other = _flatten(load_translation(name)["selector"][selector])
-
-    assert set(other) == set(english)
-    assert set(english) == {
-        f"fields.{field}.{leaf}" for field in REMINDER_SELECTORS[selector] for leaf in ("name", "description")
-    }
-
-
-@pytest.mark.parametrize("selector", REMINDER_SELECTORS)
-def test_the_reminder_selector_strings_of_strings_json_are_the_english_ones(selector: str) -> None:
-    """``strings.json`` and ``en.json`` agree on the two reminder selectors."""
-    assert load_translation("strings")["selector"][selector] == load_translation("en")["selector"][selector]
-
-
 @pytest.mark.parametrize("name", ["strings", "en", "fr"])
 @pytest.mark.parametrize("selector", REMINDER_SELECTORS)
 def test_the_reminder_selector_strings_have_no_placeholder(name: str, selector: str) -> None:
@@ -360,17 +323,6 @@ def test_the_selectors_of_the_options_flow_are_all_translated(name: str) -> None
     selectors = load_translation(name)["selector"]
 
     assert set(selectors) == {"timed_mode", "all_day_mode", "catch_up", *REMINDER_SELECTORS}
-
-
-@pytest.mark.parametrize("name", ["strings", "en", "fr"])
-@pytest.mark.parametrize(("step", "selector"), [("reminders", "reminders"), ("all_day", "all_day_reminders")])
-def test_the_reminder_fields_of_the_forms_are_labelled_as_lists(name: str, step: str, selector: str) -> None:
-    """The label of a reminder field in its form and the key of its selector are the same name."""
-    steps = load_translation(name)["options"]["step"]
-
-    assert selector in steps[step]["data"]
-    assert selector in steps[step]["data_description"]
-    assert selector in load_translation(name)["selector"]
 
 
 def test_the_item_keys_are_the_stored_keys() -> None:

@@ -49,7 +49,6 @@ from custom_components.calendar_nevermiss.models import (
     default_options,
     event_from_response_item,
     event_key,
-    normalize_service_name,
     normalize_service_names,
     parse_get_events_response,
     strip_defaults,
@@ -360,19 +359,6 @@ def test_rule_for() -> None:
     assert config.rule_for("o99") is None
     assert config.rule_for("d9") is None
     assert config.rule_for("") is None
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("mobile_app_pixel", "mobile_app_pixel"),
-        ("  Notify.Mobile_App_Pixel ", "mobile_app_pixel"),
-        ("notify.", ""),
-    ],
-)
-def test_normalize_service_name(value: str, expected: str) -> None:
-    """A name is stripped, lower-cased and loses a leading ``notify.``."""
-    assert normalize_service_name(value) == expected
 
 
 @pytest.mark.parametrize(

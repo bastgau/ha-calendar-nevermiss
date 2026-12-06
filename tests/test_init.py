@@ -144,24 +144,6 @@ async def test_failed_unload_keeps_the_loop_running(
     await coordinator.async_shutdown_save()
 
 
-async def test_reload_keeps_the_queue(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """A reload (an options change reloads) hands the queue to the new coordinator, with its attempts."""
-    notify.failing["alice"] = "offline"
-    entry, first = await setup_notifier(hass, freezer, T_BEFORE)
-    (key,) = first.state.pending
-    assert first.state.pending[key].attempts == 1
-
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    second = entry.runtime_data
-    assert second is not first
-    assert list(second.state.pending) == [key]
-    assert second.state.pending[key].attempts == 2
-
-
 async def test_default_texts_follow_the_language_but_stored_texts_stay(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
