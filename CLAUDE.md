@@ -72,3 +72,8 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 
 - R1: after a purge the history of sent reminders and `last_scan_at` are lost; accepted, the confirm text warns about it.
 - R2: the purge deletes the stored file (no `.bak` copy).
+
+## Owner decisions from the review of the Home Assistant side
+
+- Options flow: the existence of a `notify.*` service is checked only for recipients newly added; recipients already stored are accepted even if their service is not registered right now.
+- Read frequency stays every minute. Hypothesis to check on the owner's real Google or local calendar (deduced from HA source, not run): every `calendar.get_events` also forces an update of the calendar entity at its provider (`should_poll`), which may be costly for polling providers such as CalDAV.
