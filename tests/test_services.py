@@ -83,7 +83,7 @@ def _other_entry() -> MockConfigEntry:
 
 async def _run_to_missed(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> NeverMissCoordinator:
     """Run until the start step expires undelivered, which queues a notice to the fallback recipient."""
-    options = {"expiry_hours": 0.1, "fallback_recipients": ["backup"]}
+    options = {"expiry_minutes": 6, "fallback_recipients": ["backup"]}
     _, coordinator = await setup_notifier(hass, freezer, T_START, options)
     await run_minutes(hass, freezer, datetime.fromisoformat("2027-03-10 08:01:00+00:00"), 6)
     return coordinator
