@@ -5,29 +5,32 @@ import logging
 from typing import Any
 
 from custom_components.calendar_nevermiss.const import (
+    CONF_ALL_DAY_IGNORED_LOG,
     CONF_ALL_DAY_MODE,
     CONF_ALL_DAY_REMINDERS,
     CONF_ALL_DAY_TIME,
     CONF_CALENDAR_ENTITY,
     CONF_CATCH_UP,
-    CONF_EXPIRY_HOURS,
+    CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
     CONF_GROUP,
     CONF_MISSED_ENABLED,
-    CONF_MISSED_EXPIRY_HOURS,
+    CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
     CONF_ONGOING_TEXT,
     CONF_PAST_TEXT,
     CONF_RECIPIENTS,
     CONF_REMINDERS,
+    CONF_TIMED_IGNORED_LOG,
+    CONF_TIMED_MODE,
     CONF_TITLE_TEXT,
     DAYS_MAX,
     DEFAULT_TITLE_TEXT,
     EVENT_FIELD_MAX_LEN,
     MISSING_TEXT_FALLBACK,
     OFFSET_MIN,
-    AllDayMode,
     CatchUp,
+    KindMode,
     Outcome,
 )
 from custom_components.calendar_nevermiss.models import (
@@ -46,7 +49,6 @@ from custom_components.calendar_nevermiss.models import (
     default_options,
     event_from_response_item,
     event_key,
-    hours_to_timedelta,
     normalize_service_name,
     normalize_service_names,
     parse_get_events_response,
@@ -95,13 +97,15 @@ def test_all_day_rule_step_id(days: int, step_id: str) -> None:
     assert AllDayRule(days, "text").step_id == step_id
 
 
-@pytest.mark.parametrize(
-    ("hours", "minutes"),
-    [(0.5, 30), (24, 1440), (0.1, 6), (168, 10080), (0.0083, 0), (0.1083, 6), (0.1084, 7)],
-)
-def test_hours_to_timedelta(hours: float, minutes: int) -> None:
-    """Hours become a whole number of minutes, rounded to the nearest."""
-    assert hours_to_timedelta(hours) == timedelta(minutes=minutes)
+@pytest.mark.parametrize(("expiry", "missed_expiry"), [(30, 1440), (6, 10080), (90, 45)])
+def test_expiries_are_durations_of_the_stored_minutes(expiry: int, missed_expiry: int) -> None:
+    """``expiry`` and ``missed_expiry`` are the stored minutes as durations."""
+    options = {CONF_EXPIRY_MINUTES: expiry, CONF_MISSED_EXPIRY_MINUTES: missed_expiry}
+
+    config = NotifierConfig.from_entry(ENTRY_DATA, options, DEFAULT_TEXTS)
+
+    assert config.expiry == timedelta(minutes=expiry)
+    assert config.missed_expiry == timedelta(minutes=missed_expiry)
 
 
 # --- default texts ---------------------------------------------------------------------------------------------------
@@ -160,10 +164,13 @@ def test_from_entry_defaults() -> None:
         AllDayRule(1, DEFAULT_TEXTS.all_day_before),
         AllDayRule(0, DEFAULT_TEXTS.all_day_start),
     )
-    assert config.all_day_mode == AllDayMode.NOTIFY
+    assert config.timed_mode == KindMode.NOTIFY
+    assert config.timed_ignored_log is False
+    assert config.all_day_mode == KindMode.NOTIFY
+    assert config.all_day_ignored_log is False
     assert config.all_day_time == time(8, 0)
-    assert config.expiry_hours == 0.5
-    assert config.missed_expiry_hours == 24.0
+    assert config.expiry_minutes == 30
+    assert config.missed_expiry_minutes == 1440
     assert config.expiry == timedelta(minutes=30)
     assert config.missed_expiry == timedelta(hours=24)
     assert config.missed_enabled is True
@@ -185,11 +192,14 @@ def test_from_entry_stored_options_win() -> None:
             {"offset": -60, "text": "hour"},
             {"offset": 0, "text": "now"},
         ],
+        CONF_TIMED_MODE: "ignore",
+        CONF_TIMED_IGNORED_LOG: True,
         CONF_ALL_DAY_MODE: "ignore",
+        CONF_ALL_DAY_IGNORED_LOG: True,
         CONF_ALL_DAY_TIME: "07:30:00",
         CONF_ALL_DAY_REMINDERS: [{"days": 0, "text": "today"}, {"days": 3, "text": "in three"}],
-        CONF_EXPIRY_HOURS: 2,
-        CONF_MISSED_EXPIRY_HOURS: 48.5,
+        CONF_EXPIRY_MINUTES: 120,
+        CONF_MISSED_EXPIRY_MINUTES: 2910,
         CONF_MISSED_ENABLED: False,
         CONF_GROUP: True,
         CONF_CATCH_UP: "all",
@@ -197,7 +207,7 @@ def test_from_entry_stored_options_win() -> None:
         CONF_ONGOING_TEXT: "O",
         CONF_PAST_TEXT: "P",
         CONF_MISSED_TEXT: "M",
-        "expiry_minutes": 99,
+        "expiry_hours": 9,
         "something_else": object(),
     }
 
@@ -207,15 +217,27 @@ def test_from_entry_stored_options_win() -> None:
     assert config.fallback_recipients == ("carol",)
     assert [rule.offset for rule in config.reminders] == [-60, 0, 30]
     assert [rule.days for rule in config.all_day_reminders] == [3, 0]
-    assert config.all_day_mode == AllDayMode.IGNORE
+    assert config.timed_mode == KindMode.IGNORE
+    assert config.timed_ignored_log is True
+    assert config.all_day_mode == KindMode.IGNORE
+    assert config.all_day_ignored_log is True
     assert config.all_day_time == time(7, 30)
-    assert config.expiry_hours == 2.0
+    assert config.expiry_minutes == 120
     assert config.expiry == timedelta(hours=2)
-    assert config.missed_expiry_hours == 48.5
+    assert config.missed_expiry_minutes == 2910
     assert config.missed_enabled is False
     assert config.group is True
     assert config.catch_up == CatchUp.ALL
     assert (config.title_text, config.ongoing_text, config.past_text, config.missed_text) == ("T", "O", "P", "M")
+
+
+@pytest.mark.parametrize("key", ["expiry_hours", "missed_expiry_hours"])
+def test_from_entry_ignores_the_former_hour_options(key: str) -> None:
+    """A stored value of the former hour options is not read: the defaults apply."""
+    config = NotifierConfig.from_entry(ENTRY_DATA, {key: 2}, DEFAULT_TEXTS)
+
+    assert config.expiry_minutes == 30
+    assert config.missed_expiry_minutes == 1440
 
 
 def test_from_entry_empty_rule_lists_are_kept() -> None:
@@ -275,10 +297,19 @@ def test_from_entry_rules_not_a_list(raw: Any) -> None:
         (CONF_RECIPIENTS, ("alice", 3), "recipients", ("alice", "3")),
         (CONF_RECIPIENTS, ["Notify.Alice", " bob ", "alice", "", "notify."], "recipients", ("alice", "bob")),
         (CONF_FALLBACK_RECIPIENTS, None, "fallback_recipients", ()),
-        (CONF_EXPIRY_HOURS, True, "expiry_hours", 0.5),
-        (CONF_EXPIRY_HOURS, "2", "expiry_hours", 0.5),
-        (CONF_MISSED_EXPIRY_HOURS, None, "missed_expiry_hours", 24.0),
-        (CONF_ALL_DAY_MODE, "bogus", "all_day_mode", AllDayMode.NOTIFY),
+        (CONF_EXPIRY_MINUTES, True, "expiry_minutes", 30),
+        (CONF_EXPIRY_MINUTES, "2h", "expiry_minutes", 30),
+        (CONF_EXPIRY_MINUTES, 1.5, "expiry_minutes", 30),
+        (CONF_MISSED_EXPIRY_MINUTES, None, "missed_expiry_minutes", 1440),
+        (CONF_ALL_DAY_MODE, "bogus", "all_day_mode", KindMode.NOTIFY),
+        (CONF_ALL_DAY_MODE, None, "all_day_mode", KindMode.NOTIFY),
+        (CONF_TIMED_MODE, "bogus", "timed_mode", KindMode.NOTIFY),
+        (CONF_TIMED_MODE, 3, "timed_mode", KindMode.NOTIFY),
+        (CONF_TIMED_MODE, "ignore", "timed_mode", KindMode.IGNORE),
+        (CONF_TIMED_IGNORED_LOG, "yes", "timed_ignored_log", False),
+        (CONF_TIMED_IGNORED_LOG, True, "timed_ignored_log", True),
+        (CONF_ALL_DAY_IGNORED_LOG, 1, "all_day_ignored_log", False),
+        (CONF_ALL_DAY_IGNORED_LOG, True, "all_day_ignored_log", True),
         (CONF_CATCH_UP, "bogus", "catch_up", CatchUp.LATEST_ONLY),
         (CONF_MISSED_ENABLED, "yes", "missed_enabled", True),
         (CONF_GROUP, 1, "group", False),
@@ -384,8 +415,11 @@ def test_default_options() -> None:
     assert options[CONF_ALL_DAY_MODE] == "notify"
     assert options[CONF_CATCH_UP] == "latest_only"
     assert options[CONF_ALL_DAY_TIME] == "08:00:00"
-    assert options[CONF_EXPIRY_HOURS] == 0.5
-    assert options[CONF_MISSED_EXPIRY_HOURS] == 24.0
+    assert options[CONF_TIMED_MODE] == "notify"
+    assert options[CONF_TIMED_IGNORED_LOG] is False
+    assert options[CONF_ALL_DAY_IGNORED_LOG] is False
+    assert options[CONF_EXPIRY_MINUTES] == 30
+    assert options[CONF_MISSED_EXPIRY_MINUTES] == 1440
     assert options[CONF_MISSED_ENABLED] is True
     assert options[CONF_GROUP] is False
     assert not options[CONF_RECIPIENTS]
@@ -419,8 +453,9 @@ def test_strip_defaults_drops_what_equals_the_defaults() -> None:
     ):
         assert key not in stripped
     assert stripped[CONF_RECIPIENTS] == ["alice"]
-    assert stripped[CONF_EXPIRY_HOURS] == 0.5
-    assert stripped[CONF_MISSED_EXPIRY_HOURS] == 24.0
+    assert stripped[CONF_EXPIRY_MINUTES] == 30
+    assert stripped[CONF_MISSED_EXPIRY_MINUTES] == 1440
+    assert stripped[CONF_TIMED_MODE] == "notify"
     assert stripped[CONF_GROUP] is False
     assert stripped[CONF_CATCH_UP] == "latest_only"
     assert CONF_REMINDERS in options  # the input is not changed
