@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import patch
 
 from custom_components.calendar_nevermiss.const import ATTR_ITEMS_MAX, DOMAIN, STATE_MAX_LEN
-from custom_components.calendar_nevermiss.models import ErrorInfo, NotifierState, PendingItem, SuccessInfo, event_key
+from custom_components.calendar_nevermiss.models import ErrorInfo, NotifierState, PendingItem, SuccessInfo
 from custom_components.calendar_nevermiss.sensor import NeverMissSensor
 from freezegun.api import FrozenDateTimeFactory
 
@@ -22,6 +22,11 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from .ha_helpers import (
     ENTRY_ID,
     EVENT,
+    EXPIRE_AT,
+    KEY,
+    NOTIFY_AT,
+    T_BEFORE,
+    T_EARLY,
     FakeCalendar,
     FakeNotify,
     make_entry,
@@ -29,9 +34,8 @@ from .ha_helpers import (
     setup_entry,
     setup_notifier,
 )
-from .helpers import CALENDAR, TZ, make_event
+from .helpers import TZ, make_event
 
-KEY = event_key(CALENDAR, EVENT)
 PENDING = "sensor.family_pending_reminders"
 LAST_ERROR = "sensor.family_last_error"
 LAST_SUCCESS = "sensor.family_last_reminder_sent"
@@ -39,10 +43,6 @@ SEND_PROBLEM = "binary_sensor.family_send_problem"
 ALL_ENTITIES = (PENDING, LAST_ERROR, LAST_SUCCESS, SEND_PROBLEM)
 
 # The event starts at 08:00 UTC; o-15 is due at 07:45 and o0 at 08:00.
-T_EARLY = "2027-03-10 07:30:00+00:00"
-T_BEFORE = "2027-03-10 07:50:00+00:00"
-NOTIFY_AT = datetime.fromisoformat("2027-03-10 07:45:00+00:00")
-EXPIRE_AT = datetime.fromisoformat("2027-03-10 08:15:00+00:00")
 SENT_AT = datetime.fromisoformat("2027-03-09 18:00:00+00:00")
 FAILED_AT = datetime.fromisoformat("2027-03-09 19:00:00+00:00")
 
