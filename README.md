@@ -19,7 +19,7 @@ Notify calendar events with reminders, retry and catch-up
 
 2. Use HACS to install the integration.
 3. Restart Home Assistant.
-4. Set up the integration using the UI (once it has a config flow):
+4. Set up the integration using the UI:
 
 [![Add Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=calendar_nevermiss)
 
@@ -28,7 +28,7 @@ Notify calendar events with reminders, retry and catch-up
 1. Download the integration files from the GitHub repository.
 2. Place the `calendar_nevermiss` folder in the `custom_components` directory of Home Assistant.
 3. Restart Home Assistant.
-4. Set up the integration using the UI (once it has a config flow):
+4. Set up the integration using the UI:
 
 [![Add Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=calendar_nevermiss)
 
@@ -203,7 +203,7 @@ If the stored data cannot be read for another reason (a disk error), Home Assist
 
 ### Known limits
 
-- **Notify services that fail silently.** Some notify services report success even when the message does not arrive. According to the design notes this is the case of most push failures of the mobile app (phone unreachable, push service error): they are logged by Home Assistant, not reported to the caller. Retry cannot help there; add fallback recipients for the events that matter.
+- **Notify services that fail silently.** Some notify services report success even when the message does not arrive. This may be the case of push failures of the mobile app (phone unreachable, push service error): Home Assistant may only log them without reporting them to the caller (deduced, not checked on a real device). Retry cannot help there; add fallback recipients for the events that matter.
 - **Editing an event.** `calendar.get_events` gives no stable event id, so an event is recognised by its start, end and title. Changing the title or the time while a reminder is due makes it a new event: its pending reminders are cancelled, and a reminder that is still due is sent again under the new title.
 - **Read every minute.** Every notifier reads its calendar every minute. Some calendar providers may be slow; a read is given up after 30 seconds and a read still running skips the next minute. Each read may also make the calendar integration refresh from its provider (deduced from the Home Assistant source, not observed), which may be costly for providers that poll, such as CalDAV. On the other hand, changes made in a remote calendar may take some time (about 15 minutes for some providers) to reach Home Assistant.
 - **Hypotheses not yet checked on a real calendar.** The integration was not yet run against the real output of `calendar.get_events` from Google, CalDAV or a local calendar. Not checked yet: the format of all-day events (start without a time, end exclusive; some CalDAV servers are reported to return all-day events wrongly), that events which started before the read window are returned, how providers report cancelled events, the cost of a read for the provider, and which notify services raise an error when a send fails.
