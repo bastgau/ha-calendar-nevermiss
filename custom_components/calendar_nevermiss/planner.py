@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import TYPE_CHECKING, Final
 
 from .const import OUTAGE_LOOKBACK_CAP, EventStatus, KindMode
-from .models import AllDayRule, ReminderRule, Step, event_key, local_midnight
+from .models import STEP_TIMED, AllDayRule, ReminderRule, Step, event_key, local_midnight, parse_step_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -244,15 +244,11 @@ def _is_early_step(step_id: str) -> bool:
         identifier that cannot be read.
 
     """
-    try:
-        number = int(step_id[1:])
-    except ValueError:
+    parsed = parse_step_id(step_id)
+    if parsed is None:
         return False
-    if step_id.startswith("o"):
-        return number < 0
-    if step_id.startswith("d"):
-        return number >= 1
-    return False
+    kind, number = parsed
+    return number < 0 if kind == STEP_TIMED else number >= 1
 
 
 def choose_text(step_id: str, status: EventStatus, config: NotifierConfig) -> str:
