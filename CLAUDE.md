@@ -62,3 +62,8 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 - F3: a step cancelled because its event vanished from a successful read is re-queued if the event comes back and the step is still due. `clear_queue` keeps its effect (what was cleared on purpose is not re-queued).
 - F8: a "missed" notice is still created for an event that already ended (plan rule kept); `{status}` lets the text say so.
 - F7: switching `missed_enabled` off drops the queued, unsent missed notices.
+
+## Owner decisions from the coordinator review
+
+- A stored data file written by a newer version: the entry refuses to start (`ConfigEntryError`, translated message) and offers a button to purge the stored data. Deduced mechanism, to be confirmed by the design: a Repairs issue with a fix flow (an entry in error has no entities).
+- One small delayed write of the store per pass is accepted for now; optimise later if needed.
