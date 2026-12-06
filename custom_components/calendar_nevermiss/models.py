@@ -52,6 +52,7 @@ from .const import (
     DEFAULT_TITLE_TEXT,
     EVENT_FIELD_MAX_LEN,
     MISSING_TEXT_FALLBACK,
+    NOTIFY_DOMAIN,
     TK_ALL_DAY_BEFORE,
     TK_ALL_DAY_START,
     TK_MISSED,
@@ -71,7 +72,7 @@ _LOGGER = logging.getLogger(__name__)
 type ItemKey = tuple[str, str, str]
 
 _ISO_DATE_LEN = 10
-_NOTIFY_PREFIX = "notify."
+_NOTIFY_PREFIX = f"{NOTIFY_DOMAIN}."
 
 
 class ModelError(Exception):

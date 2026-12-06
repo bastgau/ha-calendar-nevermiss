@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from homeassistant.exceptions import ServiceNotFound
 
-from .const import READ_TIMEOUT_S
+from .const import CALENDAR_DOMAIN, READ_TIMEOUT_S
 from .models import CalendarEventData, parse_get_events_response
 
 if TYPE_CHECKING:
@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-_CALENDAR_DOMAIN = "calendar"
 _GET_EVENTS_SERVICE = "get_events"
 
 
@@ -72,7 +71,7 @@ async def async_read_events(
     try:
         async with asyncio.timeout(READ_TIMEOUT_S):
             response = await hass.services.async_call(
-                _CALENDAR_DOMAIN,
+                CALENDAR_DOMAIN,
                 _GET_EVENTS_SERVICE,
                 {"start_date_time": start, "end_date_time": end},
                 target={"entity_id": entity_id},

@@ -11,6 +11,13 @@ DOMAIN: Final = "calendar_nevermiss"
 # Platform names; __init__.py turns them into the Platform enum.
 PLATFORMS: Final = ("sensor", "binary_sensor")
 
+# Home Assistant domains the integration talks to (plain strings; this module stays free of Home Assistant).
+NOTIFY_DOMAIN: Final = "notify"
+CALENDAR_DOMAIN: Final = "calendar"
+
+MINUTES_PER_HOUR: Final = 60
+MINUTES_PER_DAY: Final = 24 * MINUTES_PER_HOUR
+
 # Config entry data.
 CONF_CALENDAR_ENTITY: Final = "calendar_entity"
 

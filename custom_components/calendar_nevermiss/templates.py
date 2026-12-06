@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 import re
 from typing import TYPE_CHECKING, Final
 
+from .const import MINUTES_PER_DAY, MINUTES_PER_HOUR
 from .models import local_midnight
 from .planner import event_status
 
@@ -46,9 +47,6 @@ _TOKEN: Final = re.compile(r"\{\{|\}\}|\{([a-z_]+)\}")
 # Every token validation must classify: an escaped brace, any braced group, or a stray brace.
 _SCAN: Final = re.compile(r"\{\{|\}\}|\{[^{}]*\}|[{}]")
 _MARKER_NAME: Final = re.compile(r"[a-z_]+")
-
-_MINUTES_PER_HOUR: Final = 60
-_MINUTES_PER_DAY: Final = 1440
 
 
 class TemplateError(ValueError):
@@ -190,16 +188,16 @@ def humanize_minutes(minutes: int, lang: str) -> str:
 
     """
     minutes = max(0, minutes)
-    if minutes < _MINUTES_PER_HOUR:
+    if minutes < MINUTES_PER_HOUR:
         return f"{minutes} min"
-    if minutes < _MINUTES_PER_DAY:
-        hours, rest = divmod(minutes, _MINUTES_PER_HOUR)
+    if minutes < MINUTES_PER_DAY:
+        hours, rest = divmod(minutes, MINUTES_PER_HOUR)
         if rest == 0:
             return f"{hours} h"
         return f"{hours} h {rest}" if _is_french(lang) else f"{hours} h {rest} min"
-    days, rest = divmod(minutes, _MINUTES_PER_DAY)
+    days, rest = divmod(minutes, MINUTES_PER_DAY)
     text = f"{days} {_day_unit(days, lang)}"
-    hours = rest // _MINUTES_PER_HOUR
+    hours = rest // MINUTES_PER_HOUR
     return f"{text} {hours} h" if hours else text
 
 

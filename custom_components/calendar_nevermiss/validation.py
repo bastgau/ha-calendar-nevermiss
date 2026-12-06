@@ -37,6 +37,8 @@ from .const import (
     ITEM_DAYS,
     ITEM_OFFSET,
     ITEM_TEXT,
+    MINUTES_PER_DAY,
+    MINUTES_PER_HOUR,
     OFFSET_MAX,
     OFFSET_MIN,
     TEXT_MAX_LEN,
@@ -85,9 +87,6 @@ __all__ = [
     "validate_texts",
     "validate_timed",
 ]
-
-_MINUTES_PER_HOUR: Final = 60
-_MINUTES_PER_DAY: Final = 24 * _MINUTES_PER_HOUR
 
 # Durations, tried in order on the lowercase string without whitespace and without sign; full match only. The groups
 # are ``d`` (days), ``h`` (hours) and ``m`` (minutes). A bare number counts as minutes alone (``15``) or right after
@@ -225,7 +224,7 @@ def parse_duration_minutes(text: str) -> int | None:
             continue
         groups = match.groupdict()
         days, hours, minutes = (int(groups.get(key) or 0) for key in ("d", "h", "m"))
-        return sign * (days * _MINUTES_PER_DAY + hours * _MINUTES_PER_HOUR + minutes)
+        return sign * (days * MINUTES_PER_DAY + hours * MINUTES_PER_HOUR + minutes)
     return None
 
 
@@ -287,8 +286,8 @@ def format_duration_minutes(minutes: int) -> str:
     """
     if minutes == 0:
         return "0"
-    days, rest = divmod(abs(minutes), _MINUTES_PER_DAY)
-    hours, mins = divmod(rest, _MINUTES_PER_HOUR)
+    days, rest = divmod(abs(minutes), MINUTES_PER_DAY)
+    hours, mins = divmod(rest, MINUTES_PER_HOUR)
     parts: list[str] = []
     if days:
         parts.append(f"{days}d")

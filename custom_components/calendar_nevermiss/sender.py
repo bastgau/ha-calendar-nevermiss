@@ -13,14 +13,12 @@ from typing import TYPE_CHECKING
 from homeassistant.exceptions import ServiceNotFound
 
 from .catchup import SendResult
-from .const import EXCLUDED_NOTIFY_SERVICES, SEND_TIMEOUT_S, STATE_MAX_LEN
+from .const import EXCLUDED_NOTIFY_SERVICES, NOTIFY_DOMAIN, SEND_TIMEOUT_S, STATE_MAX_LEN
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
-
-_NOTIFY_DOMAIN = "notify"
 
 
 def _failure(message: str) -> SendResult:
@@ -54,7 +52,7 @@ async def async_send(hass: HomeAssistant, service: str, title: str, message: str
     try:
         async with asyncio.timeout(SEND_TIMEOUT_S):
             await hass.services.async_call(
-                _NOTIFY_DOMAIN,
+                NOTIFY_DOMAIN,
                 service,
                 {"message": message, "title": title},
                 blocking=True,
@@ -79,5 +77,5 @@ def available_notify_services(hass: HomeAssistant) -> list[str]:
         list[str]: The bare service names, sorted, without the entity-targeted ones (``EXCLUDED_NOTIFY_SERVICES``).
 
     """
-    services = hass.services.async_services_for_domain(_NOTIFY_DOMAIN)
+    services = hass.services.async_services_for_domain(NOTIFY_DOMAIN)
     return sorted(name for name in services if name not in EXCLUDED_NOTIFY_SERVICES)

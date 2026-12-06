@@ -32,6 +32,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CALENDAR_DOMAIN,
     CONF_ALL_DAY_IGNORED_LOG,
     CONF_ALL_DAY_MODE,
     CONF_ALL_DAY_REMINDERS,
@@ -98,7 +99,6 @@ _EXPIRY_DEFAULTS: Final = {
     CONF_EXPIRY_MINUTES: DEFAULT_EXPIRY_MINUTES,
     CONF_MISSED_EXPIRY_MINUTES: DEFAULT_MISSED_EXPIRY_MINUTES,
 }
-_CALENDAR_DOMAIN: Final = "calendar"
 
 
 def _service_selector(options: list[str]) -> Selector[Any]:
@@ -296,7 +296,7 @@ class NeverMissConfigFlow(ConfigFlow, domain=DOMAIN):
         services = available_notify_services(self.hass)
         schema = probatio.Schema(
             {
-                probatio.Required(CONF_CALENDAR_ENTITY): EntitySelector(EntitySelectorConfig(domain=_CALENDAR_DOMAIN)),
+                probatio.Required(CONF_CALENDAR_ENTITY): EntitySelector(EntitySelectorConfig(domain=CALENDAR_DOMAIN)),
                 probatio.Required(CONF_RECIPIENTS): _service_selector(services),
                 probatio.Optional(CONF_FALLBACK_RECIPIENTS): _service_selector(services),
             }
