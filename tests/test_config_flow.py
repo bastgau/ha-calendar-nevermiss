@@ -318,10 +318,10 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
     }
     reminders = await _step(hass, init, GENERAL)
     assert _suggested(reminders) == {
-        "reminders": f"-15 | {texts['default_reminder_before']}\n0 | {texts['default_reminder_start']}",
+        "reminders": f"-15min | {texts['default_reminder_before']}\n0 | {texts['default_reminder_start']}",
         "all_day_mode": "notify",
         "all_day_time": "08:00:00",
-        "all_day_reminders": f"1 | {texts['default_all_day_before']}\n0 | {texts['default_all_day_start']}",
+        "all_day_reminders": f"1d | {texts['default_all_day_before']}\n0 | {texts['default_all_day_start']}",
     }
     assert "{calendar_name}" in reminders["description_placeholders"]["markers"]
     form = await _step(hass, reminders, REMINDERS)
@@ -444,7 +444,7 @@ async def test_options_hours_out_of_range_are_refused_by_the_form(
     [
         ({"reminders": "garbage"}, "reminders", "invalid_line", {"line": "garbage"}),
         ({"reminders": "x | text"}, "reminders", "invalid_line", {}),
-        ({"reminders": "-99999 | x\n0 | y"}, "reminders", "invalid_offset", {"value": "-99999"}),
+        ({"reminders": "-99999 | x\n0 | y"}, "reminders", "invalid_offset", {"value": "-69d10h39"}),
         ({"reminders": "0 | a\n0 | b"}, "reminders", "duplicate_offset", {"value": "0"}),
         ({"reminders": ""}, "reminders", "no_reminders", {}),
         ({"reminders": "0 |   "}, "reminders", "empty_text", {}),
@@ -453,8 +453,8 @@ async def test_options_hours_out_of_range_are_refused_by_the_form(
         ({"reminders": "0 | {missed_by}"}, "reminders", "unknown_marker", {"marker": "missed_by"}),
         ({"reminders": "0 | {event_name"}, "reminders", "invalid_template", {}),
         ({"reminders": "-15 | soon"}, "reminders", "missed_requires_start_reminder", {}),
-        ({"all_day_reminders": "99 | x\n0 | y"}, "all_day_reminders", "invalid_days", {"value": "99"}),
-        ({"all_day_reminders": "1 | a\n1 | b\n0 | c"}, "all_day_reminders", "duplicate_days", {"value": "1"}),
+        ({"all_day_reminders": "99 | x\n0 | y"}, "all_day_reminders", "invalid_days", {"value": "99d"}),
+        ({"all_day_reminders": "1 | a\n1 | b\n0 | c"}, "all_day_reminders", "duplicate_days", {"value": "1d"}),
         ({"all_day_reminders": "1 | tomorrow"}, "all_day_reminders", "missed_requires_day0_reminder", {}),
         ({"all_day_reminders": ""}, "all_day_reminders", "no_reminders", {}),
     ],
@@ -551,8 +551,8 @@ async def test_options_defaults_are_not_stored_and_edits_are(
     await setup_entry(hass, entry)
     texts = _common("en")
     defaults = {
-        "reminders": f"-15 | {texts['default_reminder_before']}\n0 | {texts['default_reminder_start']}",
-        "all_day_reminders": f"1 | {texts['default_all_day_before']}\n0 | {texts['default_all_day_start']}",
+        "reminders": f"-15min | {texts['default_reminder_before']}\n0 | {texts['default_reminder_start']}",
+        "all_day_reminders": f"1d | {texts['default_all_day_before']}\n0 | {texts['default_all_day_start']}",
     }
     default_texts = {
         "title_text": "{calendar_name}",
@@ -589,6 +589,50 @@ async def test_options_edited_reminder_list_is_stored_whole(
         {"days": 1, "text": "tomorrow {event_name}"},
         {"days": 0, "text": "today {event_name}"},
     ]
+
+
+async def test_options_reminders_accept_durations_and_store_numbers(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Durations are stored as minutes and days (integers), whatever the notation typed."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    options = await _finish(
+        hass,
+        reminders={
+            "reminders": "-1d12h | in a day and a half\n 0 | now\n2 h 5 | later",
+            "all_day_reminders": "2j | in two days\n0d | today",
+        },
+    )
+
+    assert options["reminders"] == [
+        {"offset": -2160, "text": "in a day and a half"},
+        {"offset": 0, "text": "now"},
+        {"offset": 125, "text": "later"},
+    ]
+    assert options["all_day_reminders"] == [{"days": 2, "text": "in two days"}, {"days": 0, "text": "today"}]
+
+
+async def test_options_reminders_form_shows_the_canonical_durations(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The reminders form writes the stored numbers back in the compact notation."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(
+        hass,
+        make_entry(
+            {
+                "reminders": [{"offset": 245, "text": "a"}, {"offset": -2160, "text": "b"}, {"offset": 0, "text": "c"}],
+                "all_day_reminders": [{"days": 0, "text": "d"}, {"days": 2, "text": "e"}],
+            }
+        ),
+    )
+
+    form = await _to_reminders(hass)
+
+    assert _suggested(form)["reminders"] == "-1d12h | b\n0 | c\n4h05 | a"
+    assert _suggested(form)["all_day_reminders"] == "2d | e\n0 | d"
 
 
 async def test_options_ignored_all_day_events_skip_the_validation_of_their_field(
