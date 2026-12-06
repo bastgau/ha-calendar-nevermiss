@@ -2,7 +2,7 @@
 
 # pylint: disable=protected-access,too-many-arguments,too-many-positional-arguments
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -40,7 +40,7 @@ from .ha_helpers import (
     setup_entry,
     setup_notifier,
 )
-from .helpers import CALENDAR, load_common
+from .helpers import CALENDAR, at, load_common
 
 KEY = storage_key(ENTRY_ID)
 EVENT_KEY = event_key(CALENDAR, EVENT)
@@ -302,8 +302,8 @@ async def test_setup_retried_after_an_unreadable_store_starts_normally(
         "o-15",
         "alice",
         Outcome.SENT,
-        datetime.fromisoformat(T_BEFORE),
-        datetime.fromisoformat(T_BEFORE) + timedelta(days=8),
+        at(T_BEFORE),
+        at(T_BEFORE) + timedelta(days=8),
     )
     prefill_store(hass_storage, state)
     freezer.move_to(T_BEFORE)
