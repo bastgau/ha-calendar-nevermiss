@@ -445,6 +445,9 @@ async def test_options_hours_out_of_range_are_refused_by_the_form(
         ({"reminders": "garbage"}, "reminders", "invalid_line", {"line": "garbage"}),
         ({"reminders": "x | text"}, "reminders", "invalid_line", {}),
         ({"reminders": "-99999 | x\n0 | y"}, "reminders", "invalid_offset", {"value": "-69d10h39"}),
+        ({"reminders": "-10081 | x\n0 | y"}, "reminders", "invalid_offset", {"value": "-7d1min"}),
+        ({"reminders": "-8d | x\n0 | y"}, "reminders", "invalid_offset", {"value": "-8d"}),
+        ({"reminders": "10081 | x\n0 | y"}, "reminders", "invalid_offset", {"value": "7d1min"}),
         ({"reminders": "0 | a\n0 | b"}, "reminders", "duplicate_offset", {"value": "0"}),
         ({"reminders": ""}, "reminders", "no_reminders", {}),
         ({"reminders": "0 |   "}, "reminders", "empty_text", {}),
@@ -454,6 +457,7 @@ async def test_options_hours_out_of_range_are_refused_by_the_form(
         ({"reminders": "0 | {event_name"}, "reminders", "invalid_template", {}),
         ({"reminders": "-15 | soon"}, "reminders", "missed_requires_start_reminder", {}),
         ({"all_day_reminders": "99 | x\n0 | y"}, "all_day_reminders", "invalid_days", {"value": "99d"}),
+        ({"all_day_reminders": "8 | x\n0 | y"}, "all_day_reminders", "invalid_days", {"value": "8d"}),
         ({"all_day_reminders": "1 | a\n1 | b\n0 | c"}, "all_day_reminders", "duplicate_days", {"value": "1d"}),
         ({"all_day_reminders": "1 | tomorrow"}, "all_day_reminders", "missed_requires_day0_reminder", {}),
         ({"all_day_reminders": ""}, "all_day_reminders", "no_reminders", {}),
@@ -633,6 +637,53 @@ async def test_options_reminders_form_shows_the_canonical_durations(
 
     assert _suggested(form)["reminders"] == "-1d12h | b\n0 | c\n4h05 | a"
     assert _suggested(form)["all_day_reminders"] == "2d | e\n0 | d"
+
+
+async def test_options_reminders_at_the_bounds_are_saved(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Seven days before and after for timed events, seven days before for all-day events, are accepted."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    options = await _finish(
+        hass,
+        reminders={"reminders": "-7d | far\n0 | now\n7d | late", "all_day_reminders": "7d | far\n0 | today"},
+    )
+
+    assert options["reminders"] == [
+        {"offset": -10080, "text": "far"},
+        {"offset": 0, "text": "now"},
+        {"offset": 10080, "text": "late"},
+    ]
+    assert options["all_day_reminders"] == [{"days": 7, "text": "far"}, {"days": 0, "text": "today"}]
+
+
+async def test_options_rules_stored_out_of_bounds_work_but_cannot_be_saved_again(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """An entry saved with the former limits still starts and fills the form; saving it unchanged is refused."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry(
+        {
+            "reminders": [{"offset": -20160, "text": "far"}, {"offset": 0, "text": "now"}],
+            "all_day_reminders": [{"days": 28, "text": "far"}, {"days": 0, "text": "today"}],
+        }
+    )
+    await setup_entry(hass, entry)
+    assert entry.state is ConfigEntryState.LOADED
+
+    form = await _to_reminders(hass)
+
+    assert _suggested(form)["reminders"] == "-14d | far\n0 | now"
+    assert _suggested(form)["all_day_reminders"] == "28d | far\n0 | today"
+
+    result = await _step(hass, form, {**REMINDERS, **_suggested(form)})
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reminders"
+    assert result["errors"] == {"reminders": "invalid_offset", "all_day_reminders": "invalid_days"}
+    assert entry.options["reminders"][0] == {"offset": -20160, "text": "far"}
 
 
 async def test_options_ignored_all_day_events_skip_the_validation_of_their_field(
