@@ -17,12 +17,16 @@ CONF_CALENDAR_ENTITY: Final = "calendar_entity"
 # Config entry options.
 CONF_RECIPIENTS: Final = "recipients"
 CONF_FALLBACK_RECIPIENTS: Final = "fallback_recipients"
+CONF_TIMED_MODE: Final = "timed_mode"
+CONF_TIMED_IGNORED_LOG: Final = "timed_ignored_log"
 CONF_REMINDERS: Final = "reminders"
 CONF_ALL_DAY_MODE: Final = "all_day_mode"
+CONF_ALL_DAY_IGNORED_LOG: Final = "all_day_ignored_log"
 CONF_ALL_DAY_TIME: Final = "all_day_time"
 CONF_ALL_DAY_REMINDERS: Final = "all_day_reminders"
-CONF_EXPIRY_HOURS: Final = "expiry_hours"
-CONF_MISSED_EXPIRY_HOURS: Final = "missed_expiry_hours"
+# Stored as integer minutes; the form edits them as a text duration (``30min``, ``1d``) under the same keys.
+CONF_EXPIRY_MINUTES: Final = "expiry_minutes"
+CONF_MISSED_EXPIRY_MINUTES: Final = "missed_expiry_minutes"
 CONF_MISSED_ENABLED: Final = "missed_enabled"
 CONF_GROUP: Final = "group"
 CONF_CATCH_UP: Final = "catch_up"
@@ -32,12 +36,12 @@ CONF_PAST_TEXT: Final = "past_text"
 CONF_MISSED_TEXT: Final = "missed_text"
 
 
-class AllDayMode(StrEnum):
-    """What to do with all-day events.
+class KindMode(StrEnum):
+    """What to do with one kind of events (timed or all-day).
 
     Attributes:
-        IGNORE (str): All-day events are never notified.
-        NOTIFY (str): All-day events are notified with the all-day reminders.
+        IGNORE (str): Events of this kind are never notified.
+        NOTIFY (str): Events of this kind are notified with their reminders.
 
     """
 
@@ -93,11 +97,14 @@ class Outcome(StrEnum):
     DISMISSED = "dismissed"
 
 
-# Defaults. The expiry is in hours (0.5 = 30 minutes); reminder offsets stay in minutes.
-DEFAULT_EXPIRY_HOURS: Final = 0.5
-DEFAULT_MISSED_EXPIRY_HOURS: Final = 24.0
+# Defaults. Expiries and reminder offsets are in minutes.
+DEFAULT_EXPIRY_MINUTES: Final = 30
+DEFAULT_MISSED_EXPIRY_MINUTES: Final = 1440
 DEFAULT_ALL_DAY_TIME: Final = "08:00:00"
-DEFAULT_ALL_DAY_MODE: Final = AllDayMode.NOTIFY
+DEFAULT_TIMED_MODE: Final = KindMode.NOTIFY
+DEFAULT_ALL_DAY_MODE: Final = KindMode.NOTIFY
+DEFAULT_TIMED_IGNORED_LOG: Final = False
+DEFAULT_ALL_DAY_IGNORED_LOG: Final = False
 DEFAULT_CATCH_UP: Final = CatchUp.LATEST_ONLY
 DEFAULT_GROUP: Final = False
 DEFAULT_MISSED_ENABLED: Final = True
@@ -138,9 +145,9 @@ OFFSET_MAX: Final = 10080
 # Days before the start, for all-day events.
 DAYS_MIN: Final = 0
 DAYS_MAX: Final = 7
-# 6 minutes to 7 days, inclusive; the same bounds apply to missed_expiry_hours.
-EXPIRY_HOURS_MIN: Final = 0.1
-EXPIRY_HOURS_MAX: Final = 168.0
+# 6 minutes to 7 days, inclusive; the same bounds apply to the missed notice lifetime.
+EXPIRY_MINUTES_MIN: Final = 6
+EXPIRY_MINUTES_MAX: Final = 10080
 # A read-window cap, not an expiry.
 OUTAGE_LOOKBACK_CAP: Final = timedelta(days=7)
 LEDGER_RETENTION: Final = OUTAGE_LOOKBACK_CAP + timedelta(days=1)
