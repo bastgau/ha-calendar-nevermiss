@@ -1,19 +1,24 @@
 """Builders shared by the tests of the pure modules (no Home Assistant instance)."""
 
 from dataclasses import replace
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 import json
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from custom_components.calendar_nevermiss.const import DOMAIN, CatchUp, KindMode
+from custom_components.calendar_nevermiss.const import DOMAIN, CatchUp, KindMode, Outcome
 from custom_components.calendar_nevermiss.models import (
     AllDayRule,
     CalendarEventData,
     DefaultTexts,
+    LedgerEntry,
+    MissedNotice,
     NotifierConfig,
+    NotifierState,
+    PendingItem,
     ReminderRule,
+    event_key,
 )
 
 TZ = ZoneInfo("Europe/Paris")
@@ -114,3 +119,87 @@ def timed_items(*pairs: tuple[str, str]) -> list[dict[str, str]]:
 def all_day_items(*pairs: tuple[str, str]) -> list[dict[str, str]]:
     """Return the items of the all-day reminders field, as the object selector submits them."""
     return [{"days": left, "text": text} for left, text in pairs]
+
+
+def at(text: str) -> datetime:
+    """Return an instant given as ``YYYY-MM-DD HH:MM:SS+00:00``."""
+    return datetime.fromisoformat(text)
+
+
+# The event of the state builders below: 09:00 in Paris, the instant ``START``; every builder times its items in
+# minutes from it.
+START = datetime(2027, 3, 10, 8, 0, tzinfo=UTC)
+EVENT = make_event(datetime(2027, 3, 10, 9, 0, tzinfo=TZ), summary="Dentist")
+KEY = event_key(CALENDAR, EVENT)
+MISSED_EXPIRY = timedelta(hours=24)
+
+
+def after_start(minutes: float) -> datetime:
+    """Return the instant ``minutes`` after the start of the event."""
+    return START + timedelta(minutes=minutes)
+
+
+def pending(
+    step_id: str,
+    notify_minutes: float,
+    recipient: str = "alice",
+    *,
+    event: CalendarEventData = EVENT,
+    expiry: float = 30,
+    **fields: Any,
+) -> PendingItem:
+    """Return a queued item of an event, due at a number of minutes from the start."""
+    return PendingItem(
+        event_key=event_key(CALENDAR, event),
+        step_id=step_id,
+        recipient=recipient,
+        notify_at=after_start(notify_minutes),
+        expire_at=after_start(notify_minutes + expiry),
+        event=event,
+        created_at=after_start(notify_minutes),
+        **fields,
+    )
+
+
+def notice(
+    recipient: str = "alice",
+    *,
+    step_id: str = "o0",
+    is_fallback: bool = False,
+    created: float = 30,
+    event: CalendarEventData = EVENT,
+    missed_by: tuple[str, ...] = (),
+) -> MissedNotice:
+    """Return a queued "missed" notice."""
+    return MissedNotice(
+        event_key=event_key(CALENDAR, event),
+        step_id=step_id,
+        recipient=recipient,
+        event=event,
+        created_at=after_start(created),
+        expire_at=after_start(created) + MISSED_EXPIRY,
+        is_fallback=is_fallback,
+        missed_by=missed_by or (recipient,),
+    )
+
+
+def ledger(step_id: str, outcome: Outcome, recipient: str = "alice", *, event_key_: str = KEY) -> LedgerEntry:
+    """Return a ledger entry."""
+    return LedgerEntry(event_key_, step_id, recipient, outcome, after_start(0), after_start(0) + timedelta(days=9))
+
+
+def state_with(
+    *items: PendingItem | MissedNotice | LedgerEntry,
+    last_scan_at: datetime | None = None,
+) -> NotifierState:
+    """Return a state holding the given items."""
+    state = NotifierState.empty()
+    state.last_scan_at = last_scan_at
+    for item in items:
+        if isinstance(item, PendingItem):
+            state.pending[item.key] = item
+        elif isinstance(item, MissedNotice):
+            state.missed[item.key] = item
+        else:
+            state.ledger[(item.event_key, item.step_id, item.recipient)] = item
+    return state

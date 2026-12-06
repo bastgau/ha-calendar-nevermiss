@@ -20,7 +20,7 @@ from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
 
-from .helpers import CALENDAR, TZ, make_event
+from .helpers import CALENDAR, TZ, at, make_event
 
 ENTRY_ID = "notifier_1"
 CALENDAR_NAME = "Family"
@@ -35,8 +35,8 @@ KEY = event_key(CALENDAR, EVENT)
 T_EARLY = "2027-03-10 07:30:00+00:00"
 T_BEFORE = "2027-03-10 07:50:00+00:00"
 T_START = "2027-03-10 08:00:30+00:00"
-NOTIFY_AT = datetime.fromisoformat("2027-03-10 07:45:00+00:00")
-EXPIRE_AT = datetime.fromisoformat("2027-03-10 08:15:00+00:00")
+NOTIFY_AT = at("2027-03-10 07:45:00+00:00")
+EXPIRE_AT = at("2027-03-10 08:15:00+00:00")
 
 # Texts that name their kind, so that a message tells which text was chosen.
 BASE_OPTIONS: dict[str, Any] = {
@@ -171,7 +171,7 @@ async def run_to_missed(
     """
     merged = {"expiry_minutes": 6, "fallback_recipients": ["backup"], **(options or {})}
     _, coordinator = await setup_notifier(hass, freezer, T_START, merged)
-    await run_minutes(hass, freezer, datetime.fromisoformat("2027-03-10 08:01:00+00:00"), 6)
+    await run_minutes(hass, freezer, at("2027-03-10 08:01:00+00:00"), 6)
     return coordinator
 
 
