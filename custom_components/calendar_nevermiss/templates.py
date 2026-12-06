@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 import re
 from typing import TYPE_CHECKING, Final
 
-from .const import EventStatus
+from .planner import event_status
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -239,25 +239,6 @@ def truncate(text: str, limit: int) -> str:
     return text[: limit - 1] + "…"
 
 
-def _status(event: CalendarEventData, now: datetime) -> EventStatus:
-    """Return where the event stands relative to ``now``.
-
-    Args:
-        event (CalendarEventData): The event.
-        now (datetime): The current time.
-
-    Returns:
-        EventStatus: ``FUTURE`` before the start, ``ONGOING`` until the (exclusive) end, then ``PAST``.
-
-    """
-    now = now.astimezone(UTC)
-    if now < event.start.astimezone(UTC):
-        return EventStatus.FUTURE
-    if now < event.end.astimezone(UTC):
-        return EventStatus.ONGOING
-    return EventStatus.PAST
-
-
 def build_context(  # noqa: PLR0913, PLR0917
     event: CalendarEventData,
     now: datetime,
@@ -306,7 +287,7 @@ def build_context(  # noqa: PLR0913, PLR0917
         "days_until": str((start_day - today).days),
         "minutes_until": str(max(0, round((start - now) / one_minute))),
         "minutes_ago": str(max(0, round((now - start) / one_minute))),
-        "status": _status(event, now).value,
+        "status": event_status(event, now).value,
     }
     if missed_by:
         context["missed_by"] = ", ".join(missed_by)
