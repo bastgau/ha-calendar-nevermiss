@@ -90,3 +90,7 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 - All-day field (`all_day_reminders`): a bare number or `<n>d` (days); hours and minutes are refused (`invalid_line`).
 - Display (what the form shows from stored values): compact, sign `-` only, largest exact units: `-15min`, `0`, `2h`, `4h35`, `6d`, `1d1h`, `1d30min`; all-day: `2d`, `0`. Stored data stays integers (minutes / days).
 - Follow-up answers: minutes after `h` are displayed on two digits (`4h05`, `1h05`; `4h5` is still read). `j` (jour) is accepted as a synonym of `d` in timed and all-day fields (`6j`, `1j2h`); the display always uses `d`.
+
+## Owner decision on the bounds of reminders
+
+- Reminders are bounded to 7 days on both sides: timed offsets from -7 days to +7 days (`OFFSET_MIN` -10080, `OFFSET_MAX` 10080 minutes, was -40320), all-day reminders from 0 to 7 days before (`DAYS_MAX` 7, was 60). Out of bounds keeps `invalid_offset` / `invalid_days`. The 7-day look-back cap after an outage is unchanged.
