@@ -20,7 +20,6 @@ from custom_components.calendar_nevermiss.catchup import (
 from custom_components.calendar_nevermiss.const import (
     LEDGER_RETENTION,
     STATE_MAX_LEN,
-    CatchUp,
     KindMode,
     Outcome,
 )
@@ -198,7 +197,7 @@ def test_reconcile_cancel_then_event_back_round_trip() -> None:
 
 
 def test_reconcile_requeued_cancelled_step_is_superseded_by_a_later_delivered_step() -> None:
-    """With ``latest_only`` a cancelled step that returns is superseded when a later step was delivered."""
+    """A cancelled step that returns is superseded when a later step was delivered."""
     state = state_with(ledger("o-15", Outcome.CANCELLED), ledger("o0", Outcome.SENT))
 
     transitions = run(state, at(5))
@@ -223,11 +222,11 @@ def test_reconcile_refreshes_the_copy_of_a_queued_event() -> None:
     assert [t.step_id for t in transitions] == ["o-15"]
 
 
-# --- reconcile: latest_only and unseen steps -------------------------------------------------------------------------
+# --- reconcile: the latest step only, and unseen steps -------------------------------------------------------------------------
 
 
 def test_reconcile_latest_only_supersedes_a_step_before_a_delivered_one() -> None:
-    """With ``latest_only`` a due step earlier than a delivered one is recorded as superseded, not queued."""
+    """A due step earlier than a delivered one is recorded as superseded, not queued."""
     state = state_with(ledger("o0", Outcome.SENT))
 
     transitions = run(state, at(5))
@@ -238,15 +237,6 @@ def test_reconcile_latest_only_supersedes_a_step_before_a_delivered_one() -> Non
     assert entry.outcome == Outcome.SUPERSEDED
     assert entry.at == at(5)
     assert entry.purge_after == at(15) + LEDGER_RETENTION
-
-
-def test_reconcile_all_queues_a_step_before_a_delivered_one() -> None:
-    """With ``all`` the earlier due step is still sent."""
-    state = state_with(ledger("o0", Outcome.SENT))
-
-    transitions = run(state, at(5), make_config(catch_up=CatchUp.ALL))
-
-    assert kinds(transitions) == [("added", "o-15", "alice")]
 
 
 def test_reconcile_a_later_delivered_step_of_another_recipient_does_not_supersede() -> None:
@@ -426,7 +416,7 @@ def test_reconcile_fallback_gets_a_new_notice_once_the_first_was_delivered() -> 
     first = state.missed[(KEY, "o0", "carol")]
     assert first.missed_by == ("alice",)
     delivery = Delivery("carol", (), ((KEY, "o0", "carol"),))
-    apply_result(state, delivery, OK, config, at(31))
+    apply_result(state, delivery, OK, at(31))
 
     transitions = reconcile(state, None, None, config, at(35))
 
@@ -630,7 +620,7 @@ def _step_keys(deliveries: list[Delivery]) -> list[tuple[str, tuple[Any, ...], t
 
 
 def test_select_latest_only_sends_the_latest_due_step() -> None:
-    """With ``latest_only`` the earlier due steps of an event are held."""
+    """The earlier due steps of an event are held."""
     state = state_with(pending("o-15", -15), pending("o0", 0))
 
     deliveries = select_deliveries(state, make_config(), at(5))
@@ -667,15 +657,6 @@ def test_select_latest_only_is_per_event_and_per_recipient() -> None:
     assert [delivery.recipient for delivery in deliveries] == ["alice", "alice", "bob"]
 
 
-def test_select_all_sends_every_due_step_in_order() -> None:
-    """With ``all`` every due step is attempted, oldest first."""
-    state = state_with(pending("o0", 0), pending("o-15", -15))
-
-    deliveries = select_deliveries(state, make_config(catch_up=CatchUp.ALL), at(5))
-
-    assert _step_keys(deliveries) == [("alice", ("o-15",), ()), ("alice", ("o0",), ())]
-
-
 def test_select_ignores_steps_not_due_or_expired() -> None:
     """A step is selected from its ``notify_at`` up to one second before its ``expire_at``."""
     state = state_with(pending("o0", 0))
@@ -689,11 +670,11 @@ def test_select_ignores_steps_not_due_or_expired() -> None:
 
 def test_select_orders_by_notify_time_then_step_then_event() -> None:
     """Ties on the time are broken by the order of the step, then by the event key."""
-    first = pending("o30", 0)
+    first = pending("o30", 0, event=OTHER)
     second = pending("o0", 0)
     state = state_with(first, second)
 
-    deliveries = select_deliveries(state, make_config(catch_up=CatchUp.ALL), at(5))
+    deliveries = select_deliveries(state, make_config(), at(5))
 
     assert _step_keys(deliveries) == [("alice", ("o0",), ()), ("alice", ("o30",), ())]
 
@@ -734,7 +715,7 @@ def test_select_without_grouping_gives_one_delivery_per_step_and_one_for_the_not
         notice("alice", created=0),
         notice("alice", event=OTHER, created=1),
     )
-    config = make_config(catch_up=CatchUp.ALL)
+    config = make_config()
 
     deliveries = select_deliveries(state, config, at(10))
 
@@ -754,7 +735,7 @@ def test_select_with_grouping_gives_one_delivery_per_recipient() -> None:
         pending("o0", 0, "bob"),
         notice("alice", created=0),
     )
-    config = make_config(group=True, catch_up=CatchUp.ALL, recipients=("alice", "bob"))
+    config = make_config(group=True, recipients=("alice", "bob"))
 
     deliveries = select_deliveries(state, config, at(10))
 
@@ -769,51 +750,47 @@ def test_select_notice_only_recipient_with_grouping() -> None:
     assert _step_keys(select_deliveries(state, config, at(31))) == [("carol", (), ("o0",))]
 
 
-def _notice_case(state: NotifierState, *, group: bool, catch_up: CatchUp, now: datetime) -> list[Delivery]:
-    """Return the deliveries of a state for a grouping and a catch-up mode."""
-    config = make_config(group=group, catch_up=catch_up, fallback_recipients=("carol",))
+def _notice_case(state: NotifierState, *, group: bool, now: datetime) -> list[Delivery]:
+    """Return the deliveries of a state for a grouping."""
+    config = make_config(group=group, fallback_recipients=("carol",))
     return select_deliveries(state, config, now)
 
 
-@pytest.mark.parametrize("catch_up", [CatchUp.LATEST_ONLY, CatchUp.ALL])
 @pytest.mark.parametrize("group", [False, True])
-def test_select_skips_the_own_notice_when_a_later_step_is_selected(group: bool, catch_up: CatchUp) -> None:
+def test_select_skips_the_own_notice_when_a_later_step_is_selected(group: bool) -> None:
     """A recipient that gets a later step of the event in the same pass does not also get its own earlier notice."""
     state = state_with(pending("o30", 30), notice("alice", step_id="o0", created=10))
 
-    deliveries = _notice_case(state, group=group, catch_up=catch_up, now=at(35))
+    deliveries = _notice_case(state, group=group, now=at(35))
 
     assert _step_keys(deliveries) == [("alice", ("o30",), ())]
     assert (KEY, "o0", "alice") in state.missed
 
 
-@pytest.mark.parametrize("catch_up", [CatchUp.LATEST_ONLY, CatchUp.ALL])
-def test_select_skips_the_own_notice_when_one_of_several_steps_is_later(catch_up: CatchUp) -> None:
+def test_select_skips_the_own_notice_when_one_of_several_steps_is_later() -> None:
     """The notice is skipped when any selected step of the event is later than its step, even if others are earlier."""
     state = state_with(pending("o-15", -15, expiry=60), pending("o15", 15), notice("alice", step_id="o0", created=10))
 
-    deliveries = _notice_case(state, group=False, catch_up=catch_up, now=at(20))
+    deliveries = _notice_case(state, group=False, now=at(20))
 
     assert all(not delivery.notice_keys for delivery in deliveries)
     assert (KEY, "o15", "alice") in deliveries[-1].step_keys
 
 
-@pytest.mark.parametrize("catch_up", [CatchUp.LATEST_ONLY, CatchUp.ALL])
-def test_select_keeps_the_notice_when_the_due_step_is_earlier(catch_up: CatchUp) -> None:
+def test_select_keeps_the_notice_when_the_due_step_is_earlier() -> None:
     """A due step earlier than the notice's step does not hide the notice (ungrouped: two deliveries)."""
     state = state_with(pending("o0", 0, expiry=60), notice("alice", step_id="o30", created=10))
 
-    deliveries = _notice_case(state, group=False, catch_up=catch_up, now=at(20))
+    deliveries = _notice_case(state, group=False, now=at(20))
 
     assert _step_keys(deliveries) == [("alice", ("o0",), ()), ("alice", (), ("o30",))]
 
 
-@pytest.mark.parametrize("catch_up", [CatchUp.LATEST_ONLY, CatchUp.ALL])
-def test_select_keeps_the_notice_when_the_due_step_is_earlier_grouped(catch_up: CatchUp) -> None:
+def test_select_keeps_the_notice_when_the_due_step_is_earlier_grouped() -> None:
     """With grouping the earlier step and the notice travel in the same delivery."""
     state = state_with(pending("o0", 0, expiry=60), notice("alice", step_id="o30", created=10))
 
-    deliveries = _notice_case(state, group=True, catch_up=catch_up, now=at(20))
+    deliveries = _notice_case(state, group=True, now=at(20))
 
     assert _step_keys(deliveries) == [("alice", ("o0",), ("o30",))]
 
@@ -822,7 +799,7 @@ def test_select_keeps_the_notice_of_the_same_step() -> None:
     """A step and a notice of the same step id are both attempted."""
     state = state_with(pending("o0", 0, expiry=60), notice("alice", step_id="o0", created=10))
 
-    deliveries = _notice_case(state, group=True, catch_up=CatchUp.LATEST_ONLY, now=at(20))
+    deliveries = _notice_case(state, group=True, now=at(20))
 
     assert _step_keys(deliveries) == [("alice", ("o0",), ("o0",))]
 
@@ -832,7 +809,7 @@ def test_select_keeps_a_fallback_notice_when_a_later_step_is_selected(group: boo
     """A fallback notice is always attempted, even when the same name gets a later step of the event."""
     state = state_with(pending("o30", 30, "carol"), notice("carol", step_id="o0", is_fallback=True, created=10))
 
-    deliveries = _notice_case(state, group=group, catch_up=CatchUp.LATEST_ONLY, now=at(35))
+    deliveries = _notice_case(state, group=group, now=at(35))
 
     assert [key for delivery in deliveries for key in delivery.notice_keys] == [(KEY, "o0", "carol")]
 
@@ -867,7 +844,7 @@ def test_apply_success_removes_the_step_and_records_it() -> None:
     state = state_with(pending("o0", 0, attempts=2))
     delivery = Delivery("alice", ((KEY, "o0", "alice"),), ())
 
-    transitions = apply_result(state, delivery, OK, make_config(), at(3))
+    transitions = apply_result(state, delivery, OK, at(3))
 
     assert not state.pending
     assert kinds(transitions) == [("sent", "o0", "alice")]
@@ -887,7 +864,7 @@ def test_apply_success_removes_the_step_and_records_it() -> None:
 
 
 def test_apply_success_latest_only_supersedes_earlier_queued_steps() -> None:
-    """With ``latest_only`` the earlier queued steps of the event and recipient become superseded."""
+    """The earlier queued steps of the event and recipient become superseded."""
     state = state_with(
         pending("o-15", -15),
         pending("o0", 0),
@@ -896,22 +873,11 @@ def test_apply_success_latest_only_supersedes_earlier_queued_steps() -> None:
     )
     delivery = Delivery("alice", ((KEY, "o0", "alice"),), ())
 
-    transitions = apply_result(state, delivery, OK, make_config(recipients=("alice", "bob")), at(3))
+    transitions = apply_result(state, delivery, OK, at(3))
 
     assert kinds(transitions) == [("sent", "o0", "alice"), ("superseded", "o-15", "alice")]
     assert state.ledger[(KEY, "o-15", "alice")].outcome == Outcome.SUPERSEDED
     assert set(state.pending) == {(KEY, "o-15", "bob"), (OTHER_KEY, "o-15", "alice")}
-
-
-def test_apply_success_all_keeps_earlier_queued_steps() -> None:
-    """With ``all`` the earlier queued steps stay queued."""
-    state = state_with(pending("o-15", -15), pending("o0", 0))
-    delivery = Delivery("alice", ((KEY, "o0", "alice"),), ())
-
-    transitions = apply_result(state, delivery, OK, make_config(catch_up=CatchUp.ALL), at(3))
-
-    assert kinds(transitions) == [("sent", "o0", "alice")]
-    assert list(state.pending) == [(KEY, "o-15", "alice")]
 
 
 def test_apply_success_does_not_supersede_later_steps() -> None:
@@ -919,7 +885,7 @@ def test_apply_success_does_not_supersede_later_steps() -> None:
     state = state_with(pending("o-15", -15), pending("o0", 0))
     delivery = Delivery("alice", ((KEY, "o-15", "alice"),), ())
 
-    apply_result(state, delivery, OK, make_config(), at(3))
+    apply_result(state, delivery, OK, at(3))
 
     assert list(state.pending) == [(KEY, "o0", "alice")]
 
@@ -934,9 +900,8 @@ def test_apply_success_drops_the_own_notices_but_not_the_fallback_ones() -> None
         notice("bob"),
     )
     delivery = Delivery("alice", ((KEY, "o30", "alice"),), ())
-    config = make_config(recipients=("alice", "bob"), fallback_recipients=("carol",))
 
-    transitions = apply_result(state, delivery, OK, config, at(31))
+    transitions = apply_result(state, delivery, OK, at(31))
 
     assert kinds(transitions) == [("sent", "o30", "alice"), ("notice_dropped", "o0", "alice")]
     assert set(state.missed) == {(OTHER_KEY, "o0", "alice"), (KEY, "o0", "carol"), (KEY, "o0", "bob")}
@@ -947,7 +912,7 @@ def test_apply_success_leaves_a_notice_of_a_later_step_alone() -> None:
     state = state_with(pending("o-15", -15), notice("alice", step_id="o0"))
     delivery = Delivery("alice", ((KEY, "o-15", "alice"),), ())
 
-    transitions = apply_result(state, delivery, OK, make_config(), at(3))
+    transitions = apply_result(state, delivery, OK, at(3))
 
     assert kinds(transitions) == [("sent", "o-15", "alice")]
     assert list(state.missed) == [(KEY, "o0", "alice")]
@@ -958,7 +923,7 @@ def test_apply_success_drops_a_notice_of_an_earlier_step() -> None:
     state = state_with(pending("o15", 15), notice("alice", step_id="o0"))
     delivery = Delivery("alice", ((KEY, "o15", "alice"),), ())
 
-    transitions = apply_result(state, delivery, OK, make_config(), at(16))
+    transitions = apply_result(state, delivery, OK, at(16))
 
     assert kinds(transitions) == [("sent", "o15", "alice"), ("notice_dropped", "o0", "alice")]
     assert not state.missed
@@ -969,7 +934,7 @@ def test_apply_success_grouped_early_step_and_later_notice() -> None:
     state = state_with(pending("o-15", -15), notice("alice", step_id="o0", created=0))
     delivery = Delivery("alice", ((KEY, "o-15", "alice"),), ((KEY, "o0", "alice"),))
 
-    transitions = apply_result(state, delivery, OK, make_config(group=True), at(3))
+    transitions = apply_result(state, delivery, OK, at(3))
 
     assert [(t.kind, t.step_id, t.is_notice) for t in transitions] == [
         (TransitionKind.SENT, "o-15", False),
@@ -984,7 +949,7 @@ def test_apply_success_skips_a_step_no_longer_queued() -> None:
     state = NotifierState.empty()
     delivery = Delivery("alice", ((KEY, "o0", "alice"),), ((KEY, "o0", "alice"),))
 
-    assert not apply_result(state, delivery, OK, make_config(), at(3))
+    assert not apply_result(state, delivery, OK, at(3))
     assert not state.ledger
     assert state.last_success is None
 
@@ -995,7 +960,7 @@ def test_apply_success_of_a_notice() -> None:
     state.missed[(KEY, "o0", "alice")].attempts = 4
     delivery = Delivery("alice", (), ((KEY, "o0", "alice"),))
 
-    transitions = apply_result(state, delivery, OK, make_config(), at(31))
+    transitions = apply_result(state, delivery, OK, at(31))
 
     assert not state.missed
     assert not state.ledger
@@ -1014,7 +979,7 @@ def test_apply_success_grouped_delivery() -> None:
         ((OTHER_KEY, "o0", "alice"),),
     )
 
-    transitions = apply_result(state, delivery, OK, make_config(catch_up=CatchUp.ALL), at(3))
+    transitions = apply_result(state, delivery, OK, at(3))
 
     assert [(t.kind, t.step_id, t.is_notice) for t in transitions] == [
         (TransitionKind.SENT, "o-15", False),
@@ -1034,7 +999,7 @@ def test_apply_failure_keeps_the_step_and_counts_the_attempt() -> None:
     state = state_with(pending("o0", 0), pending("o0", 0, "bob"))
     delivery = Delivery("alice", ((KEY, "o0", "alice"),), ())
 
-    transitions = apply_result(state, delivery, SendResult(ok=False, error="boom"), make_config(), at(2))
+    transitions = apply_result(state, delivery, SendResult(ok=False, error="boom"), at(2))
 
     item = state.pending[(KEY, "o0", "alice")]
     assert (item.attempts, item.last_error, item.last_attempt_at) == (1, "boom", at(2))
@@ -1061,7 +1026,7 @@ def test_apply_failure_counts_every_attempt() -> None:
     delivery = Delivery("alice", ((KEY, "o0", "alice"),), ())
 
     for minute in (1, 2, 3):
-        transitions = apply_result(state, delivery, SendResult(ok=False, error=f"e{minute}"), make_config(), at(minute))
+        transitions = apply_result(state, delivery, SendResult(ok=False, error=f"e{minute}"), at(minute))
 
     assert transitions[0].attempts == 3
     item = state.pending[(KEY, "o0", "alice")]
@@ -1072,9 +1037,9 @@ def test_apply_failure_then_success_counts_the_attempts() -> None:
     """The delivered transition counts the failed attempts and the successful one."""
     state = state_with(pending("o0", 0))
     delivery = Delivery("alice", ((KEY, "o0", "alice"),), ())
-    apply_result(state, delivery, SendResult(ok=False, error="x"), make_config(), at(1))
+    apply_result(state, delivery, SendResult(ok=False, error="x"), at(1))
 
-    transitions = apply_result(state, delivery, OK, make_config(), at(2))
+    transitions = apply_result(state, delivery, OK, at(2))
 
     assert transitions[0].attempts == 2
 
@@ -1094,7 +1059,7 @@ def test_apply_failure_error_message(error: str | None, expected: str) -> None:
     state = state_with(pending("o0", 0))
     delivery = Delivery("alice", ((KEY, "o0", "alice"),), ())
 
-    transitions = apply_result(state, delivery, SendResult(ok=False, error=error), make_config(), at(1))
+    transitions = apply_result(state, delivery, SendResult(ok=False, error=error), at(1))
 
     assert transitions[0].error == expected
     assert state.pending[(KEY, "o0", "alice")].last_error == expected
@@ -1107,7 +1072,7 @@ def test_apply_failure_of_a_notice() -> None:
     state = state_with(notice("alice"))
     delivery = Delivery("alice", (), ((KEY, "o0", "alice"),))
 
-    transitions = apply_result(state, delivery, SendResult(ok=False, error="boom"), make_config(), at(31))
+    transitions = apply_result(state, delivery, SendResult(ok=False, error="boom"), at(31))
 
     queued = state.missed[(KEY, "o0", "alice")]
     assert (queued.attempts, queued.last_error, queued.last_attempt_at) == (1, "boom", at(31))
@@ -1120,7 +1085,7 @@ def test_apply_failure_of_a_grouped_delivery_fails_every_item() -> None:
     state = state_with(pending("o0", 0), pending("o0", 0, event=OTHER), notice("alice"))
     delivery = Delivery("alice", ((KEY, "o0", "alice"), (OTHER_KEY, "o0", "alice")), ((KEY, "o0", "alice"),))
 
-    transitions = apply_result(state, delivery, SendResult(ok=False, error="boom"), make_config(), at(2))
+    transitions = apply_result(state, delivery, SendResult(ok=False, error="boom"), at(2))
 
     assert [t.kind for t in transitions] == [TransitionKind.FAILED] * 3
     assert [t.is_notice for t in transitions] == [False, False, True]
@@ -1131,7 +1096,7 @@ def test_apply_failure_of_an_item_no_longer_queued() -> None:
     state = NotifierState.empty()
     delivery = Delivery("alice", ((KEY, "o0", "alice"),), ((KEY, "o0", "alice"),))
 
-    assert not apply_result(state, delivery, SendResult(ok=False, error="x"), make_config(), at(2))
+    assert not apply_result(state, delivery, SendResult(ok=False, error="x"), at(2))
     assert state.last_error is None
 
 
@@ -1143,7 +1108,7 @@ def test_one_failing_recipient_is_never_resent_to_the_others() -> None:
     deliveries = select_deliveries(state, config, at(1))
     results = {"alice": SendResult(ok=False, error="down"), "bob": OK}
     for delivery in deliveries:
-        apply_result(state, delivery, results[delivery.recipient], config, at(1))
+        apply_result(state, delivery, results[delivery.recipient], at(1))
 
     run(state, at(2), config)
     next_deliveries = select_deliveries(state, config, at(2))
@@ -1306,7 +1271,7 @@ def test_clear_queue() -> None:
     """Pending steps are dismissed in the ledger, notices are dropped, and the number removed is returned."""
     state = state_with(pending("o0", 0), pending("o-15", -15, "bob"), notice("alice"), ledger("o30", Outcome.SENT))
 
-    removed = clear_queue(state, make_config(), at(5))
+    removed = clear_queue(state, at(5))
 
     assert removed == 3
     assert not state.pending
@@ -1323,7 +1288,7 @@ def test_clear_queue_prevents_the_steps_from_coming_back() -> None:
     state = NotifierState.empty()
     run(state, at(5))
 
-    clear_queue(state, make_config(), at(5))
+    clear_queue(state, at(5))
     transitions = run(state, at(6))
 
     assert not transitions
@@ -1332,7 +1297,7 @@ def test_clear_queue_prevents_the_steps_from_coming_back() -> None:
 
 def test_clear_queue_empty() -> None:
     """Clearing an empty queue removes nothing."""
-    assert clear_queue(NotifierState.empty(), make_config(), at(0)) == 0
+    assert clear_queue(NotifierState.empty(), at(0)) == 0
 
 
 def test_forget() -> None:
@@ -1355,7 +1320,7 @@ def test_forget() -> None:
 def test_forget_lets_the_step_be_queued_again() -> None:
     """After ``forget`` a step that is still due is queued by the next pass."""
     state = state_with(ledger("o0", Outcome.SENT))
-    config = make_config(catch_up=CatchUp.ALL)
+    config = make_config()
 
     assert ("added", "o0", "alice") not in kinds(run(state, at(5), config))
     forget(state, KEY, "o0", None)
@@ -1400,7 +1365,7 @@ def test_scenario_retry_until_expiry_then_notice() -> None:
     for minute in range(30):
         run(state, at(minute), config)
         for delivery in select_deliveries(state, config, at(minute)):
-            apply_result(state, delivery, failing, config, at(minute))
+            apply_result(state, delivery, failing, at(minute))
     item = state.pending[(KEY, "o0", "alice")]
     assert item.attempts >= 29
 
@@ -1412,7 +1377,7 @@ def test_scenario_retry_until_expiry_then_notice() -> None:
     deliveries = select_deliveries(state, config, at(30))
     assert {delivery.recipient for delivery in deliveries} == {"alice", "carol"}
     for delivery in deliveries:
-        apply_result(state, delivery, OK, config, at(30))
+        apply_result(state, delivery, OK, at(30))
     assert not state.missed
 
 
@@ -1424,7 +1389,7 @@ def test_scenario_outage_with_latest_only_sends_one_message_per_event() -> None:
     deliveries = select_deliveries(state, make_config(), at(5))
 
     assert _step_keys(deliveries) == [("alice", ("o0",), ())]
-    apply_result(state, deliveries[0], OK, make_config(), at(5))
+    apply_result(state, deliveries[0], OK, at(5))
     assert not state.pending
     assert state.ledger[(KEY, "o-15", "alice")].outcome == Outcome.SUPERSEDED
     assert state.ledger[(KEY, "o0", "alice")].outcome == Outcome.SENT
