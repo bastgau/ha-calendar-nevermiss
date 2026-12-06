@@ -531,11 +531,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             transitions (list[Transition]): What happened during the pass.
 
         """
-        created = {
-            (transition.event_key, transition.step_id, transition.recipient)
-            for transition in transitions
-            if transition.kind is TransitionKind.NOTICE_CREATED
-        }
+        created = {transition.key for transition in transitions if transition.kind is TransitionKind.NOTICE_CREATED}
         for transition in transitions:
             data: dict[str, Any] = {
                 "entry_id": self._entry.entry_id,
@@ -546,7 +542,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
                 "recipient": transition.recipient,
                 "kind": _KIND_MISSED if transition.is_notice else _KIND_STEP,
             }
-            key = (transition.event_key, transition.step_id, transition.recipient)
+            key = transition.key
             match transition.kind:
                 case TransitionKind.SENT:
                     data["attempts"] = transition.attempts

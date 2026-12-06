@@ -965,6 +965,16 @@ class LedgerEntry:
     at: datetime
     purge_after: datetime
 
+    @property
+    def key(self) -> ItemKey:
+        """Return the key of the entry.
+
+        Returns:
+            ItemKey: ``(event_key, step_id, recipient)``.
+
+        """
+        return (self.event_key, self.step_id, self.recipient)
+
 
 @dataclass(frozen=True, slots=True)
 class ErrorInfo:
@@ -1446,7 +1456,7 @@ class NotifierState:
         for notice in _tolerant_all("missed-notice record", _records(data, "missed"), _missed_from_dict, tz):
             state.missed[notice.key] = notice
         for entry in _tolerant_all("ledger record", _records(data, "ledger"), _ledger_from_dict):
-            state.ledger[(entry.event_key, entry.step_id, entry.recipient)] = entry
+            state.ledger[entry.key] = entry
 
         state.last_error = _tolerant("last_error", _error_info_from_dict, data.get("last_error"))
         state.last_success = _tolerant("last_success", _success_info_from_dict, data.get("last_success"))

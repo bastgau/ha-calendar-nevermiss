@@ -76,6 +76,16 @@ class Transition:  # pylint: disable=too-many-instance-attributes
     attempts: int = 0
     error: str | None = None
 
+    @property
+    def key(self) -> ItemKey:
+        """Return the key of the item concerned.
+
+        Returns:
+            ItemKey: ``(event_key, step_id, recipient)``.
+
+        """
+        return (self.event_key, self.step_id, self.recipient)
+
 
 @dataclass(frozen=True, slots=True)
 class Delivery:
