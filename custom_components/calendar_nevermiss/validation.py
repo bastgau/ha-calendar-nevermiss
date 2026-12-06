@@ -1,7 +1,8 @@
 """Parsing and validation of the options of the Calendar NeverMiss integration.
 
 The reminder lists are edited as lists of objects (object selectors), one item per rule: a duration typed as text and a
-text. The duration is ``-15``, ``2h``, ``4h35``, ``1d12h``... for timed events and ``1``, ``1d`` for all-day events. The
+text. The duration is ``-15``, ``2h``, ``4h35``, ``1d12h``... for timed events and ``1``, ``1d`` for all-day events; the
+start reminder (offset 0, or 0 days) is set by a box and its text outside the list. The
 two expiries are edited as a text duration with a unit (``30min``, ``2h``, ``1d``). Pure module: it imports nothing from Home Assistant, so a form
 error is a ``FieldError`` (field, code, placeholders) that the config flow translates.
 
@@ -36,6 +37,10 @@ from .const import (
     DEFAULT_TIMED_MODE,
     EXPIRY_MINUTES_MAX,
     EXPIRY_MINUTES_MIN,
+    FORM_SAME_DAY_REMINDER,
+    FORM_SAME_DAY_TEXT,
+    FORM_START_REMINDER,
+    FORM_START_TEXT,
     ITEM_DAYS,
     ITEM_OFFSET,
     ITEM_TEXT,
@@ -70,6 +75,8 @@ __all__ = [
     "ERROR_NOTHING_TO_NOTIFY",
     "ERROR_NO_RECIPIENTS",
     "ERROR_NO_REMINDERS",
+    "ERROR_SAME_DAY_IN_LIST",
+    "ERROR_START_IN_LIST",
     "ERROR_TEXT_TOO_LONG",
     "ERROR_UNKNOWN_MARKER",
     "FieldError",
@@ -80,11 +87,12 @@ __all__ = [
     "format_reminders",
     "normalize_service_name",
     "normalize_service_names",
-    "parse_all_day_reminders",
+    "parse_all_day_page",
     "parse_days",
     "parse_duration_minutes",
     "parse_expiry_minutes",
-    "parse_reminders",
+    "parse_timed_page",
+    "start_rule_text",
     "validate_all_day",
     "validate_combination",
     "validate_general",
@@ -129,6 +137,8 @@ ERROR_NOTHING_TO_NOTIFY: Final = "nothing_to_notify"
 ERROR_NO_RECIPIENTS: Final = "no_recipients"
 ERROR_FALLBACK_OVERLAP: Final = "fallback_overlap"
 ERROR_INVALID_SERVICE: Final = "invalid_service"
+ERROR_START_IN_LIST: Final = "start_in_list"
+ERROR_SAME_DAY_IN_LIST: Final = "same_day_in_list"
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,16 +328,20 @@ def format_days(days: int) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _RuleSyntax:
-    """How the items of one reminder field are read.
+class _RuleSyntax:  # pylint: disable=too-many-instance-attributes
+    """How one reminder page is read: the items of its list, and the box of the start reminder with its text.
 
     Attributes:
-        field_name (str): The option key of the field.
+        field_name (str): The option key of the list field.
         item_key (str): The key of the duration in a submitted item (``offset`` or ``days``).
         bounds (tuple[int, int]): The smallest and largest accepted number.
         codes (tuple[str, str]): The error codes for a number out of bounds and for a duplicated number.
         parse (Callable[[str], int | None]): Reads the duration of an item; None when it is unreadable.
         display (Callable[[int], str]): Writes a number as the user would read it (the ``value`` placeholder).
+        box_field (str): The form field of the start reminder box.
+        text_field (str): The form field of the text of the start reminder.
+        in_list_code (str): The error code of a list item whose duration is 0.
+        missed_code (str): The error code of an unticked box while "missed" notices are enabled.
 
     """
 
@@ -337,6 +351,10 @@ class _RuleSyntax:
     codes: tuple[str, str]
     parse: Callable[[str], int | None]
     display: Callable[[int], str]
+    box_field: str
+    text_field: str
+    in_list_code: str
+    missed_code: str
 
 
 _TIMED_SYNTAX: Final = _RuleSyntax(
@@ -346,6 +364,10 @@ _TIMED_SYNTAX: Final = _RuleSyntax(
     (ERROR_INVALID_OFFSET, ERROR_DUPLICATE_OFFSET),
     parse_duration_minutes,
     format_duration_minutes,
+    FORM_START_REMINDER,
+    FORM_START_TEXT,
+    ERROR_START_IN_LIST,
+    ERROR_MISSED_REQUIRES_START,
 )
 _ALL_DAY_SYNTAX: Final = _RuleSyntax(
     CONF_ALL_DAY_REMINDERS,
@@ -354,6 +376,10 @@ _ALL_DAY_SYNTAX: Final = _RuleSyntax(
     (ERROR_INVALID_DAYS, ERROR_DUPLICATE_DAYS),
     parse_days,
     format_days,
+    FORM_SAME_DAY_REMINDER,
+    FORM_SAME_DAY_TEXT,
+    ERROR_SAME_DAY_IN_LIST,
+    ERROR_MISSED_REQUIRES_DAY0,
 )
 
 
@@ -386,14 +412,16 @@ def _submitted_pairs(items: object, syntax: _RuleSyntax) -> list[tuple[str, str]
 def _parse_pair(
     left: str, text: str, syntax: _RuleSyntax, seen: set[int]
 ) -> tuple[tuple[int, str] | None, list[FieldError]]:
-    """Parse one reminder: its duration and its text.
+    """Parse one item of a reminder list: its duration and its text.
+
+    A duration of 0, however written, is refused: the start reminder is set by the box of the page, not in the list.
 
     Args:
         left (str): The duration as typed, e.g. ``-15min``.
         text (str): The text of the reminder.
         syntax (_RuleSyntax): How the items of the field are read.
         seen (set[int]): The numbers of the previous valid items; the number of this item is added when it is not
-        unreadable, out of bounds nor duplicated.
+        unreadable, zero, out of bounds nor duplicated.
 
     Returns:
         tuple[tuple[int, str] | None, list[FieldError]]: The ``(number, text)`` pair when the reminder is valid, else
@@ -405,6 +433,8 @@ def _parse_pair(
     if number is None:
         shown = f"{left.strip()} | {' '.join(text.split())}"
         return None, [FieldError(field_name, ERROR_INVALID_LINE, {"line": truncate(shown, _LINE_PLACEHOLDER_MAX_LEN)})]
+    if number == 0:
+        return None, [FieldError(field_name, syntax.in_list_code)]
     if not syntax.bounds[0] <= number <= syntax.bounds[1]:
         return None, [FieldError(field_name, syntax.codes[0], {"value": syntax.display(number)})]
     if number in seen:
@@ -418,7 +448,7 @@ def _parse_pair(
 
 
 def _parse_items(items: object, syntax: _RuleSyntax) -> tuple[list[tuple[int, str]], list[FieldError]]:
-    """Parse the reminders of a field, collecting every error.
+    """Parse the items of a reminder list, collecting every error.
 
     Args:
         items (object): The submitted value of the field (see ``_submitted_pairs``).
@@ -426,7 +456,7 @@ def _parse_items(items: object, syntax: _RuleSyntax) -> tuple[list[tuple[int, st
 
     Returns:
         tuple[list[tuple[int, str]], list[FieldError]]: The valid ``(number, text)`` pairs in submitted order, and the
-        errors found; ``no_reminders`` when there is no item at all.
+        errors found.
 
     """
     pairs: list[tuple[int, str]] = []
@@ -437,85 +467,131 @@ def _parse_items(items: object, syntax: _RuleSyntax) -> tuple[list[tuple[int, st
         errors.extend(item_errors)
         if pair is not None:
             pairs.append(pair)
+    return pairs, errors
+
+
+def _start_text(user_input: Mapping[str, Any], syntax: _RuleSyntax) -> str | None:
+    """Read the start reminder of a page: its box and its text.
+
+    Args:
+        user_input (Mapping[str, Any]): The submitted values of the page.
+        syntax (_RuleSyntax): How the page is read.
+
+    Returns:
+        str | None: None when the box is not ticked (absent, False or None), else the text as submitted, an absent text
+        being an empty string.
+
+    """
+    if not user_input.get(syntax.box_field):
+        return None
+    return str(user_input.get(syntax.text_field) or "")
+
+
+def _page_pairs(user_input: Mapping[str, Any], syntax: _RuleSyntax) -> tuple[list[tuple[int, str]], list[FieldError]]:
+    """Parse a reminder page: the items of its list and its start reminder box, collecting every error.
+
+    Args:
+        user_input (Mapping[str, Any]): The submitted values of the page.
+        syntax (_RuleSyntax): How the page is read.
+
+    Returns:
+        tuple[list[tuple[int, str]], list[FieldError]]: The valid ``(number, text)`` pairs, the start reminder being
+        ``(0, text)`` when its box is ticked, and the errors found; ``no_reminders`` on the list field when there is no
+        reminder and no other error.
+
+    """
+    pairs, errors = _parse_items(user_input.get(syntax.field_name), syntax)
+    start_text = _start_text(user_input, syntax)
+    if start_text is not None:
+        text = start_text.strip()
+        text_errors = _text_errors(syntax.text_field, text, KNOWN_MARKERS)
+        errors.extend(text_errors)
+        if not text_errors:
+            pairs.append((0, text))
     if not pairs and not errors:
         errors.append(FieldError(syntax.field_name, ERROR_NO_REMINDERS))
     return pairs, errors
 
 
-def _timed_rules(items: object) -> tuple[list[ReminderRule], list[FieldError]]:
-    """Parse the timed reminders, collecting every error.
+def _timed_rules(user_input: Mapping[str, Any]) -> tuple[list[ReminderRule], list[FieldError]]:
+    """Parse the timed reminders page, collecting every error.
 
     Args:
-        items (object): The submitted value of the ``reminders`` field.
+        user_input (Mapping[str, Any]): The submitted values of the page.
 
     Returns:
         tuple[list[ReminderRule], list[FieldError]]: The valid rules, offsets ascending, and the errors found.
 
     """
-    pairs, errors = _parse_items(items, _TIMED_SYNTAX)
+    pairs, errors = _page_pairs(user_input, _TIMED_SYNTAX)
     return [ReminderRule(offset=number, text=rule_text) for number, rule_text in sorted(pairs)], errors
 
 
-def _all_day_rules(items: object) -> tuple[list[AllDayRule], list[FieldError]]:
-    """Parse the all-day reminders, collecting every error.
+def _all_day_rules(user_input: Mapping[str, Any]) -> tuple[list[AllDayRule], list[FieldError]]:
+    """Parse the all-day reminders page, collecting every error.
 
     Args:
-        items (object): The submitted value of the ``all_day_reminders`` field.
+        user_input (Mapping[str, Any]): The submitted values of the page.
 
     Returns:
         tuple[list[AllDayRule], list[FieldError]]: The valid rules, days descending, and the errors found.
 
     """
-    pairs, errors = _parse_items(items, _ALL_DAY_SYNTAX)
+    pairs, errors = _page_pairs(user_input, _ALL_DAY_SYNTAX)
     return [AllDayRule(days=number, text=rule_text) for number, rule_text in sorted(pairs, reverse=True)], errors
 
 
-def parse_reminders(items: object) -> list[ReminderRule]:
-    """Parse the timed reminders submitted by the form, one ``{"offset": duration, "text": text}`` per item.
+def parse_timed_page(user_input: Mapping[str, Any]) -> list[ReminderRule]:
+    """Parse the reminders of the timed events page: the start reminder box and the list.
 
-    The duration is read by ``parse_duration_minutes``, such as ``-15``, ``-15min``, ``0``, ``+30``, ``2h``, ``4h35`` or
-    ``1d12h``. The bounds and the duplicates are checked on the value in minutes.
+    The list holds one ``{"offset": duration, "text": text}`` per item; the duration is read by
+    ``parse_duration_minutes``, such as ``-15``, ``-15min``, ``+30``, ``2h``, ``4h35`` or ``1d12h``, and may not be 0.
+    The bounds and the duplicates are checked on the value in minutes. A ticked ``start_reminder`` box adds the rule
+    at offset 0 with the text of ``start_text``.
 
     Args:
-        items (object): The value of the ``reminders`` field: a list of dictionaries of strings.
+        user_input (Mapping[str, Any]): The submitted values of the page.
 
     Returns:
-        list[ReminderRule]: The rules, offsets ascending.
+        list[ReminderRule]: The rules, offsets ascending, the rule at offset 0 included when the box is ticked.
 
     Raises:
-        OptionsInvalid: A duration or a text is invalid, an offset is out of bounds or duplicated, or there is no item.
+        OptionsInvalid: A duration or a text is invalid, an offset is 0, out of bounds or duplicated, or there is no
+        reminder at all.
 
     """
-    rules, errors = _timed_rules(items)
+    rules, errors = _timed_rules(user_input)
     if errors:
         raise OptionsInvalid(errors)
     return rules
 
 
-def parse_all_day_reminders(items: object) -> list[AllDayRule]:
-    """Parse the all-day reminders submitted by the form, one ``{"days": duration, "text": text}`` per item.
+def parse_all_day_page(user_input: Mapping[str, Any]) -> list[AllDayRule]:
+    """Parse the reminders of the all-day events page: the same-day reminder box and the list.
 
-    The days are a bare number or ``<n>d`` (see ``parse_days``).
+    The list holds one ``{"days": duration, "text": text}`` per item; the days are a bare number or ``<n>d`` (see
+    ``parse_days``) and may not be 0. A ticked ``same_day_reminder`` box adds the rule at 0 days with the text of
+    ``same_day_text``.
 
     Args:
-        items (object): The value of the ``all_day_reminders`` field: a list of dictionaries of strings.
+        user_input (Mapping[str, Any]): The submitted values of the page.
 
     Returns:
-        list[AllDayRule]: The rules, days descending.
+        list[AllDayRule]: The rules, days descending, the rule at 0 days included when the box is ticked.
 
     Raises:
-        OptionsInvalid: A day count or a text is invalid, a day count is out of bounds or duplicated, or there is no
-        item.
+        OptionsInvalid: A day count or a text is invalid, a day count is 0, out of bounds or duplicated, or there is no
+        reminder at all.
 
     """
-    rules, errors = _all_day_rules(items)
+    rules, errors = _all_day_rules(user_input)
     if errors:
         raise OptionsInvalid(errors)
     return rules
 
 
 def _format_items(rules: Iterable[Mapping[str, Any]], syntax: _RuleSyntax, *, reverse: bool) -> list[dict[str, str]]:
-    """Write stored rules as the items the form shows.
+    """Write stored rules as the items the list of the form shows, without the start rule (set by the box).
 
     Args:
         rules (Iterable[Mapping[str, Any]]): The stored rules; a malformed one is skipped.
@@ -523,14 +599,15 @@ def _format_items(rules: Iterable[Mapping[str, Any]], syntax: _RuleSyntax, *, re
         reverse (bool): True to write the largest number first.
 
     Returns:
-        list[dict[str, str]]: One ``{"offset" | "days": duration, "text": text}`` per rule, in canonical order.
+        list[dict[str, str]]: One ``{"offset" | "days": duration, "text": text}`` per rule whose number is not 0, in
+        canonical order.
 
     """
     pairs: list[tuple[int, str]] = []
     for rule in rules:
         number = rule.get(syntax.item_key)
         text = rule.get(ITEM_TEXT)
-        if isinstance(number, bool) or not isinstance(number, int) or not isinstance(text, str):
+        if isinstance(number, bool) or not isinstance(number, int) or not isinstance(text, str) or number == 0:
             continue
         pairs.append((number, text))
     return [
@@ -539,31 +616,56 @@ def _format_items(rules: Iterable[Mapping[str, Any]], syntax: _RuleSyntax, *, re
 
 
 def format_reminders(rules: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
-    """Write the stored timed reminders as the items of the form field.
+    """Write the stored timed reminders as the items of the list field, without the rule at offset 0.
 
     Args:
         rules (Iterable[Mapping[str, Any]]): The stored rules, e.g. ``{"offset": -15, "text": "..."}``.
 
     Returns:
-        list[dict[str, str]]: One item per rule, offsets ascending, e.g. ``{"offset": "-15min", "text": "..."}`` or
-        ``{"offset": "2h", "text": "..."}``.
+        list[dict[str, str]]: One item per rule except the start rule, offsets ascending, e.g.
+        ``{"offset": "-15min", "text": "..."}`` or ``{"offset": "2h", "text": "..."}``.
 
     """
     return _format_items(rules, _TIMED_SYNTAX, reverse=False)
 
 
 def format_all_day_reminders(rules: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
-    """Write the stored all-day reminders as the items of the form field.
+    """Write the stored all-day reminders as the items of the list field, without the rule at 0 days.
 
     Args:
         rules (Iterable[Mapping[str, Any]]): The stored rules, e.g. ``{"days": 1, "text": "..."}``.
 
     Returns:
-        list[dict[str, str]]: One item per rule, days descending, e.g. ``{"days": "1d", "text": "..."}`` or
-        ``{"days": "0", "text": "..."}``.
+        list[dict[str, str]]: One item per rule except the same-day rule, days descending, e.g.
+        ``{"days": "1d", "text": "..."}``.
 
     """
     return _format_items(rules, _ALL_DAY_SYNTAX, reverse=True)
+
+
+def start_rule_text(rules: object, item_key: str) -> str | None:
+    """Find the text of the stored start rule (offset 0, or 0 days).
+
+    Args:
+        rules (object): The stored rules, a list of dictionaries; anything malformed counts as absent.
+        item_key (str): The key of the duration in a rule (``offset`` or ``days``).
+
+    Returns:
+        str | None: The text of the first rule holding the integer 0 under ``item_key`` (a boolean is not 0 here) and a
+        string text; None when there is none.
+
+    """
+    if not isinstance(rules, list):
+        return None
+    for rule in cast("list[object]", rules):
+        if not isinstance(rule, Mapping):
+            continue
+        fields = cast("Mapping[str, Any]", rule)
+        value = fields.get(item_key)
+        text = fields.get(ITEM_TEXT)
+        if isinstance(value, int) and not isinstance(value, bool) and value == 0 and isinstance(text, str):
+            return text
+    return None
 
 
 def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
@@ -619,11 +721,12 @@ def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool, all_day_
     """Validate the timed events page: the mode and the reminders.
 
     Both kinds ignored is refused (``nothing_to_notify``, on the mode field). When timed events are ignored the
-    reminders field is not checked (it is stored only if it parses). When they are notified and "missed" notices are
-    enabled, a rule at offset 0 is required: a notice only ever comes from the expiry of the start step.
+    reminders are not checked (they are stored only if they parse). When they are notified and "missed" notices are
+    enabled, the start reminder box must be ticked: a notice only ever comes from the expiry of the start step.
 
     Args:
-        user_input (Mapping[str, Any]): The submitted values; the reminders field holds the list of items of the form.
+        user_input (Mapping[str, Any]): The submitted values: the list of items of the form, the start reminder box and
+        its text.
         missed_enabled (bool): Whether "missed" notices are enabled (the effective value of the general page).
         all_day_mode (KindMode): The effective mode of all-day events (from the all-day page, else as stored).
 
@@ -635,9 +738,9 @@ def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool, all_day_
         if all_day_mode != KindMode.NOTIFY:
             return [FieldError(CONF_TIMED_MODE, ERROR_NOTHING_TO_NOTIFY)]
         return []
-    rules, errors = _timed_rules(user_input.get(CONF_REMINDERS))
-    if rules and missed_enabled and all(rule.offset != 0 for rule in rules):
-        errors.append(FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START))
+    _, errors = _timed_rules(user_input)
+    if missed_enabled and _start_text(user_input, _TIMED_SYNTAX) is None:
+        errors.append(FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START))
     return errors
 
 
@@ -649,11 +752,12 @@ def validate_all_day(
     """Validate the all-day events page: the mode and the reminders.
 
     Both kinds ignored is refused (``nothing_to_notify``, on the mode field). When all-day events are ignored the
-    reminders field is not checked (it is stored only if it parses). When they are notified and "missed" notices are
-    enabled, a rule at 0 days is required.
+    reminders are not checked (they are stored only if they parse). When they are notified and "missed" notices are
+    enabled, the same-day reminder box must be ticked.
 
     Args:
-        user_input (Mapping[str, Any]): The submitted values; the reminders field holds the list of items of the form.
+        user_input (Mapping[str, Any]): The submitted values: the list of items of the form, the same-day reminder box
+        and its text.
         missed_enabled (bool): Whether "missed" notices are enabled (the effective value of the general page).
         timed_mode (KindMode): The effective mode of timed events (from the timed page, else as stored).
 
@@ -665,9 +769,9 @@ def validate_all_day(
         if timed_mode != KindMode.NOTIFY:
             return [FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)]
         return []
-    rules, errors = _all_day_rules(user_input.get(CONF_ALL_DAY_REMINDERS))
-    if rules and missed_enabled and all(rule.days != 0 for rule in rules):
-        errors.append(FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0))
+    _, errors = _all_day_rules(user_input)
+    if missed_enabled and _start_text(user_input, _ALL_DAY_SYNTAX) is None:
+        errors.append(FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0))
     return errors
 
 
@@ -679,18 +783,10 @@ def _has_start_entry(rules: object, item_key: str) -> bool:
         item_key (str): The key of the duration in a rule (``offset`` or ``days``).
 
     Returns:
-        bool: True when one rule has the integer 0 under ``item_key`` (a boolean is not 0 here).
+        bool: True when ``start_rule_text`` finds the start rule, so the form and the cross checks agree.
 
     """
-    if not isinstance(rules, list):
-        return False
-    for rule in cast("list[object]", rules):
-        if not isinstance(rule, Mapping):
-            continue
-        value = cast("Mapping[str, Any]", rule).get(item_key)
-        if isinstance(value, int) and not isinstance(value, bool) and value == 0:
-            return True
-    return False
+    return start_rule_text(rules, item_key) is not None
 
 
 def _missing_start_entries(options: Mapping[str, Any]) -> tuple[bool, bool]:
@@ -740,8 +836,8 @@ def validate_combination(options: Mapping[str, Any]) -> list[FieldError]:
 
     Returns:
         list[FieldError]: In this order: ``nothing_to_notify`` on ``all_day_mode`` when both kinds are ignored, the
-        missing timed start entry on ``reminders``, the missing all-day start entry on ``all_day_reminders``; empty
-        when the combination is valid.
+        missing timed start entry on ``start_reminder``, the missing all-day start entry on ``same_day_reminder``
+        (the boxes of the reminder pages); empty when the combination is valid.
 
     """
     errors: list[FieldError] = []
@@ -752,9 +848,9 @@ def validate_combination(options: Mapping[str, Any]) -> list[FieldError]:
         errors.append(FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY))
     timed, all_day = _missing_start_entries(options)
     if timed:
-        errors.append(FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START))
+        errors.append(FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START))
     if all_day:
-        errors.append(FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0))
+        errors.append(FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0))
     return errors
 
 
