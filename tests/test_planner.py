@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime, time, timedelta
 
-from custom_components.calendar_nevermiss.const import OUTAGE_LOOKBACK_CAP, AllDayMode, EventStatus
+from custom_components.calendar_nevermiss.const import OUTAGE_LOOKBACK_CAP, EventStatus, KindMode
 from custom_components.calendar_nevermiss.models import AllDayRule, ReminderRule, event_key
 from custom_components.calendar_nevermiss.planner import (
     ReadWindow,
@@ -10,6 +10,7 @@ from custom_components.calendar_nevermiss.planner import (
     build_steps,
     choose_text,
     event_status,
+    ignored_events,
     is_start_step,
     read_window,
 )
@@ -18,7 +19,8 @@ import pytest
 from .helpers import CALENDAR, TZ, make_config, make_event
 
 NOW = datetime(2027, 3, 10, 12, 0, tzinfo=TZ)
-TIMED_ONLY = {"all_day_mode": AllDayMode.IGNORE}
+TIMED_ONLY = {"all_day_mode": KindMode.IGNORE}
+ALL_DAY_ONLY = {"timed_mode": KindMode.IGNORE}
 
 
 # --- all_day_notify_at -----------------------------------------------------------------------------------------------
@@ -92,12 +94,12 @@ def test_build_steps_timed_event() -> None:
     assert all(step.event_key == key and step.event is event for step in steps)
 
 
-@pytest.mark.parametrize(("hours", "minutes"), [(0.5, 30), (2.5, 150), (0.1, 6), (168, 10080)])
-def test_build_steps_expiry(hours: float, minutes: int) -> None:
-    """A step expires ``expiry_hours`` after it is due."""
+@pytest.mark.parametrize("minutes", [30, 150, 6, 10080])
+def test_build_steps_expiry(minutes: int) -> None:
+    """A step expires ``expiry_minutes`` after it is due."""
     event = make_event(datetime(2027, 3, 10, 9, 0, tzinfo=TZ))
 
-    steps = build_steps([event], make_config(expiry_hours=hours), TZ)
+    steps = build_steps([event], make_config(expiry_minutes=minutes), TZ)
 
     assert all(step.expire_at - step.notify_at == timedelta(minutes=minutes) for step in steps)
 
@@ -199,6 +201,25 @@ def test_build_steps_all_day_event_ignored() -> None:
     assert {step.event for step in steps} == {timed}
 
 
+def test_build_steps_timed_event_ignored() -> None:
+    """In ``ignore`` mode timed events have no step, all-day ones are still planned."""
+    all_day = make_event(date(2027, 3, 12), all_day=True)
+    timed = make_event(datetime(2027, 3, 12, 9, 0, tzinfo=TZ))
+
+    steps = build_steps([all_day, timed], make_config(**ALL_DAY_ONLY), TZ)
+
+    assert {step.event for step in steps} == {all_day}
+    assert [step.step_id for step in steps] == ["d1", "d0"]
+
+
+def test_build_steps_both_kinds_ignored() -> None:
+    """With both kinds ignored no event has a step."""
+    events = [make_event(date(2027, 3, 12), all_day=True), make_event(datetime(2027, 3, 12, 9, 0, tzinfo=TZ))]
+    config = make_config(timed_mode=KindMode.IGNORE, all_day_mode=KindMode.IGNORE)
+
+    assert not build_steps(events, config, TZ)
+
+
 def test_build_steps_all_day_event_on_dst_days() -> None:
     """The all-day time on the day of the spring change, or in the autumn fold, is the one the local clock shows first."""
     spring = make_event(date(2027, 3, 28), all_day=True)
@@ -233,6 +254,103 @@ def test_build_steps_timed_event_in_the_autumn_fold() -> None:
 
     assert first_step.notify_at == datetime(2027, 10, 30, 23, 30, tzinfo=UTC)
     assert second_step.notify_at == datetime(2027, 10, 31, 0, 30, tzinfo=UTC)
+
+
+# --- ignored_events --------------------------------------------------------------------------------------------------
+
+TIMED_EVENT = make_event(datetime(2027, 3, 12, 9, 0, tzinfo=TZ), summary="Dentist")
+ALL_DAY_EVENT = make_event(date(2027, 3, 12), all_day=True, summary="Holiday")
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"timed_mode": KindMode.IGNORE, "timed_ignored_log": True}, [TIMED_EVENT]),
+        ({"all_day_mode": KindMode.IGNORE, "all_day_ignored_log": True}, [ALL_DAY_EVENT]),
+        (
+            {
+                "timed_mode": KindMode.IGNORE,
+                "timed_ignored_log": True,
+                "all_day_mode": KindMode.IGNORE,
+                "all_day_ignored_log": True,
+            },
+            [TIMED_EVENT, ALL_DAY_EVENT],
+        ),
+        # The log flag of a kind only counts when that kind is ignored.
+        ({"timed_ignored_log": True, "all_day_ignored_log": True}, []),
+        # Ignored but not logged.
+        ({"timed_mode": KindMode.IGNORE, "all_day_mode": KindMode.IGNORE}, []),
+        ({"timed_mode": KindMode.IGNORE, "all_day_ignored_log": True}, []),
+        ({"all_day_mode": KindMode.IGNORE, "timed_ignored_log": True}, []),
+        ({"timed_mode": KindMode.IGNORE}, []),
+        ({}, []),
+    ],
+)
+def test_ignored_events_picks_the_events_of_an_ignored_logged_kind(changes: dict[str, object], expected: list) -> None:
+    """An event is picked when its kind is ignored and the log flag of that kind is on, in the order given."""
+    seen: set[str] = set()
+
+    picked = ignored_events([TIMED_EVENT, ALL_DAY_EVENT], make_config(**changes), seen)
+
+    assert picked == expected
+    assert seen == {event_key(CALENDAR, event) for event in expected}
+
+
+def test_ignored_events_once_per_key() -> None:
+    """A second call with the same ``seen`` set picks nothing for an event already picked."""
+    config = make_config(timed_mode=KindMode.IGNORE, timed_ignored_log=True)
+    seen: set[str] = set()
+
+    first = ignored_events([TIMED_EVENT], config, seen)
+    second = ignored_events([TIMED_EVENT], config, seen)
+
+    assert first == [TIMED_EVENT]
+    assert not second
+
+
+def test_ignored_events_once_per_key_within_one_call() -> None:
+    """The same event twice in one read is picked once."""
+    config = make_config(timed_mode=KindMode.IGNORE, timed_ignored_log=True)
+
+    assert ignored_events([TIMED_EVENT, TIMED_EVENT], config, set()) == [TIMED_EVENT]
+
+
+def test_ignored_events_new_event_is_picked_next_time() -> None:
+    """Another event (another key) is picked even when the first one is already seen."""
+    config = make_config(timed_mode=KindMode.IGNORE, timed_ignored_log=True)
+    other = make_event(datetime(2027, 3, 12, 14, 0, tzinfo=TZ), summary="Lunch")
+    seen: set[str] = set()
+    ignored_events([TIMED_EVENT], config, seen)
+
+    assert ignored_events([TIMED_EVENT, other], config, seen) == [other]
+    assert len(seen) == 2
+
+
+def test_ignored_events_a_kind_is_logged_once_per_key_and_kind() -> None:
+    """A timed and an all-day event with the same title have different keys: both are picked."""
+    timed = make_event(datetime(2027, 3, 12, 0, 0, tzinfo=TZ), summary="Same")
+    all_day = make_event(date(2027, 3, 12), all_day=True, summary="Same")
+    config = make_config(
+        timed_mode=KindMode.IGNORE, timed_ignored_log=True, all_day_mode=KindMode.IGNORE, all_day_ignored_log=True
+    )
+
+    assert ignored_events([timed, all_day], config, set()) == [timed, all_day]
+
+
+def test_ignored_events_the_flag_off_does_not_mark_the_event_as_seen() -> None:
+    """An event of a kind whose flag is off is not recorded, so turning the flag on later logs it."""
+    seen: set[str] = set()
+
+    assert not ignored_events([TIMED_EVENT], make_config(timed_mode=KindMode.IGNORE), seen)
+    assert not seen
+    assert ignored_events([TIMED_EVENT], make_config(timed_mode=KindMode.IGNORE, timed_ignored_log=True), seen) == [
+        TIMED_EVENT
+    ]
+
+
+def test_ignored_events_no_event() -> None:
+    """No event, nothing to pick."""
+    assert not ignored_events([], make_config(timed_mode=KindMode.IGNORE, timed_ignored_log=True), set())
 
 
 # --- read_window -----------------------------------------------------------------------------------------------------
@@ -275,7 +393,7 @@ def test_read_window_without_rules() -> None:
 
 def test_read_window_expiry_widens_the_past() -> None:
     """A longer expiry moves the start of the window back."""
-    window = read_window(make_config(expiry_hours=2.5, **TIMED_ONLY), NOW, None, TZ)
+    window = read_window(make_config(expiry_minutes=150, **TIMED_ONLY), NOW, None, TZ)
 
     assert window.start == NOW - timedelta(minutes=150)
 
@@ -290,7 +408,7 @@ def test_read_window_with_all_day_reminders() -> None:
 
 def test_read_window_all_day_far_lead_and_long_expiry() -> None:
     """A ``d0`` of two days ago is still due with a 72 hour expiry, so its event is read."""
-    config = make_config(expiry_hours=72, all_day_reminders=(AllDayRule(7, "x"), AllDayRule(0, "y")))
+    config = make_config(expiry_minutes=4320, all_day_reminders=(AllDayRule(7, "x"), AllDayRule(0, "y")))
     window = read_window(config, NOW, None, TZ)
     two_days_ago = make_event(date(2027, 3, 8), all_day=True)
     in_seven_days = make_event(date(2027, 3, 17), all_day=True)
@@ -304,12 +422,54 @@ def test_read_window_all_day_ignored_or_without_rules() -> None:
     """All-day settings are not used when all-day events are ignored or have no rule."""
     expected = read_window(make_config(**TIMED_ONLY), NOW, None, TZ)
 
-    assert read_window(make_config(all_day_reminders=(), all_day_mode=AllDayMode.NOTIFY), NOW, None, TZ) == expected
+    assert read_window(make_config(all_day_reminders=(), all_day_mode=KindMode.NOTIFY), NOW, None, TZ) == expected
+
+
+def test_read_window_timed_ignored_does_not_use_the_offsets() -> None:
+    """The reminders of ignored timed events widen neither side of the window."""
+    config = make_config(
+        reminders=(ReminderRule(-10080, "x"), ReminderRule(120, "y")),
+        all_day_reminders=(),
+        **ALL_DAY_ONLY,
+    )
+
+    window = read_window(config, NOW, None, TZ)
+
+    assert window == ReadWindow(start=NOW - timedelta(minutes=30), end=NOW + timedelta(minutes=1))
+
+
+def test_read_window_timed_ignored_keeps_the_all_day_bounds() -> None:
+    """With timed events ignored the window is the one of the all-day reminders alone."""
+    config = make_config(reminders=(ReminderRule(-10080, "x"), ReminderRule(0, "y")), **ALL_DAY_ONLY)
+
+    window = read_window(config, NOW, None, TZ)
+
+    assert window.end == datetime(2027, 3, 12, 0, 0, tzinfo=TZ)
+    assert window.start == datetime(2027, 3, 9, 0, 0, tzinfo=TZ) - timedelta(minutes=30)
+
+
+def test_read_window_timed_ignored_outage_ignores_the_late_reminders() -> None:
+    """After an outage a late reminder of ignored timed events does not move the start back."""
+    config = make_config(reminders=(ReminderRule(0, "x"), ReminderRule(45, "y")), all_day_reminders=(), **ALL_DAY_ONLY)
+    last_scan = NOW - timedelta(hours=5)
+
+    window = read_window(config, NOW, last_scan, TZ)
+
+    assert window.start == last_scan - timedelta(minutes=30)
+
+
+def test_read_window_both_kinds_ignored() -> None:
+    """With both kinds ignored the window is the last expiry period and the next minute."""
+    config = make_config(timed_mode=KindMode.IGNORE, all_day_mode=KindMode.IGNORE)
+
+    assert read_window(config, NOW, None, TZ) == ReadWindow(
+        start=NOW - timedelta(minutes=30), end=NOW + timedelta(minutes=1)
+    )
 
 
 def test_read_window_all_day_does_not_shrink_a_wide_timed_window() -> None:
     """The all-day bounds only widen the window: the far end of the timed lead is kept."""
-    config = make_config(reminders=(ReminderRule(-10080, "x"), ReminderRule(0, "y")), expiry_hours=100)
+    config = make_config(reminders=(ReminderRule(-10080, "x"), ReminderRule(0, "y")), expiry_minutes=6000)
 
     window = read_window(config, NOW, None, TZ)
 
@@ -376,27 +536,27 @@ def _paris(*args: int, fold: int = 0) -> datetime:
 
 
 @pytest.mark.parametrize(
-    ("now", "reminder", "expiry_hours", "start", "end"),
+    ("now", "reminder", "expiry_minutes", "start", "end"),
     [
         # Spring forward (2027-03-28, 02:00 CET -> 03:00 CEST): the day has 23 hours.
         (
             _paris(2027, 3, 27, 12, 0),
             -1440,
-            0.5,
+            30,
             datetime(2027, 3, 27, 10, 30, tzinfo=UTC),
             datetime(2027, 3, 28, 11, 1, tzinfo=UTC),
         ),
         (
             _paris(2027, 3, 28, 12, 0),
             -15,
-            24,
+            1440,
             datetime(2027, 3, 27, 10, 0, tzinfo=UTC),
             datetime(2027, 3, 28, 10, 16, tzinfo=UTC),
         ),
         (
             _paris(2027, 3, 28, 3, 10),
             -15,
-            0.5,
+            30,
             datetime(2027, 3, 28, 0, 40, tzinfo=UTC),
             datetime(2027, 3, 28, 1, 26, tzinfo=UTC),
         ),
@@ -404,31 +564,31 @@ def _paris(*args: int, fold: int = 0) -> datetime:
         (
             _paris(2026, 10, 24, 12, 0),
             -1440,
-            0.5,
+            30,
             datetime(2026, 10, 24, 9, 30, tzinfo=UTC),
             datetime(2026, 10, 25, 10, 1, tzinfo=UTC),
         ),
         (
             _paris(2026, 10, 25, 12, 0),
             -15,
-            24,
+            1440,
             datetime(2026, 10, 24, 11, 0, tzinfo=UTC),
             datetime(2026, 10, 25, 11, 16, tzinfo=UTC),
         ),
         (
             _paris(2026, 10, 25, 2, 40, fold=1),
             -15,
-            0.5,
+            30,
             datetime(2026, 10, 25, 1, 10, tzinfo=UTC),
             datetime(2026, 10, 25, 1, 56, tzinfo=UTC),
         ),
     ],
 )
 def test_read_window_across_a_time_change(
-    now: datetime, reminder: int, expiry_hours: float, start: datetime, end: datetime
+    now: datetime, reminder: int, expiry_minutes: int, start: datetime, end: datetime
 ) -> None:
     """The window is exact elapsed time across a time change, and its bounds are in UTC."""
-    config = make_config(reminders=(ReminderRule(reminder, "x"),), expiry_hours=expiry_hours, **TIMED_ONLY)
+    config = make_config(reminders=(ReminderRule(reminder, "x"),), expiry_minutes=expiry_minutes, **TIMED_ONLY)
 
     window = read_window(config, now, None, TZ)
 
