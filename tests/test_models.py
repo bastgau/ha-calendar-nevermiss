@@ -21,9 +21,11 @@ from custom_components.calendar_nevermiss.const import (
     CONF_RECIPIENTS,
     CONF_REMINDERS,
     CONF_TITLE_TEXT,
+    DAYS_MAX,
     DEFAULT_TITLE_TEXT,
     EVENT_FIELD_MAX_LEN,
     MISSING_TEXT_FALLBACK,
+    OFFSET_MIN,
     AllDayMode,
     CatchUp,
     Outcome,
@@ -80,14 +82,14 @@ def _translations(**overrides: str) -> dict[str, str]:
 
 @pytest.mark.parametrize(
     ("offset", "step_id"),
-    [(-15, "o-15"), (0, "o0"), (30, "o30"), (-40320, "o-40320")],
+    [(-15, "o-15"), (0, "o0"), (30, "o30"), (-10080, "o-10080")],
 )
 def test_reminder_rule_step_id(offset: int, step_id: str) -> None:
     """A timed rule produces the step ``o<offset>``."""
     assert ReminderRule(offset, "text").step_id == step_id
 
 
-@pytest.mark.parametrize(("days", "step_id"), [(0, "d0"), (1, "d1"), (60, "d60")])
+@pytest.mark.parametrize(("days", "step_id"), [(0, "d0"), (1, "d1"), (7, "d7")])
 def test_all_day_rule_step_id(days: int, step_id: str) -> None:
     """An all-day rule produces the step ``d<days>``."""
     assert AllDayRule(days, "text").step_id == step_id
@@ -463,6 +465,26 @@ def test_strip_defaults_keeps_a_list_with_one_edited_rule() -> None:
         CONF_ALL_DAY_REMINDERS: [{"days": 1, "text": DEFAULT_TEXTS.all_day_before}],
     }
 
+    assert strip_defaults(options, DEFAULT_TEXTS) == options
+
+
+def test_rules_stored_out_of_bounds_still_load() -> None:
+    """The bounds are checked when the options form is saved, not when a stored entry is read.
+
+    An entry saved with the former limits (28 days before, 28 days of all-day lead) keeps working after the limits
+    were lowered to 7 days: ``from_entry`` and ``strip_defaults`` neither refuse nor clamp such a rule.
+    """
+    options = {
+        CONF_REMINDERS: [{"offset": -20160, "text": "far"}, {"offset": 0, "text": "now"}],
+        CONF_ALL_DAY_REMINDERS: [{"days": 28, "text": "far"}, {"days": 0, "text": "today"}],
+    }
+    assert OFFSET_MIN > -20160
+    assert DAYS_MAX < 28
+
+    config = NotifierConfig.from_entry(ENTRY_DATA, options, DEFAULT_TEXTS)
+
+    assert config.reminders == (ReminderRule(-20160, "far"), ReminderRule(0, "now"))
+    assert config.all_day_reminders == (AllDayRule(28, "far"), AllDayRule(0, "today"))
     assert strip_defaults(options, DEFAULT_TEXTS) == options
 
 

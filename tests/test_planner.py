@@ -247,12 +247,12 @@ def test_read_window_with_negative_offsets() -> None:
 
 
 def test_read_window_with_a_long_lead_and_a_late_reminder() -> None:
-    """A 28-day lead and a reminder after the start widen both sides."""
-    config = make_config(reminders=(ReminderRule(-40320, "x"), ReminderRule(120, "y")), **TIMED_ONLY)
+    """A 7-day lead and a reminder after the start widen both sides."""
+    config = make_config(reminders=(ReminderRule(-10080, "x"), ReminderRule(120, "y")), **TIMED_ONLY)
 
     window = read_window(config, NOW, None, TZ)
 
-    assert window.end == NOW.astimezone(UTC) + timedelta(days=28, minutes=1)
+    assert window.end == NOW.astimezone(UTC) + timedelta(days=7, minutes=1)
     assert window.start == NOW.astimezone(UTC) - timedelta(minutes=150)
 
 
@@ -290,14 +290,14 @@ def test_read_window_with_all_day_reminders() -> None:
 
 def test_read_window_all_day_far_lead_and_long_expiry() -> None:
     """A ``d0`` of two days ago is still due with a 72 hour expiry, so its event is read."""
-    config = make_config(expiry_hours=72, all_day_reminders=(AllDayRule(10, "x"), AllDayRule(0, "y")))
+    config = make_config(expiry_hours=72, all_day_reminders=(AllDayRule(7, "x"), AllDayRule(0, "y")))
     window = read_window(config, NOW, None, TZ)
     two_days_ago = make_event(date(2027, 3, 8), all_day=True)
-    in_ten_days = make_event(date(2027, 3, 20), all_day=True)
+    in_seven_days = make_event(date(2027, 3, 17), all_day=True)
 
     assert window.covers(two_days_ago)
-    assert window.covers(in_ten_days)
-    assert window.end == datetime(2027, 3, 21, 0, 0, tzinfo=TZ)
+    assert window.covers(in_seven_days)
+    assert window.end == datetime(2027, 3, 18, 0, 0, tzinfo=TZ)
 
 
 def test_read_window_all_day_ignored_or_without_rules() -> None:
@@ -309,11 +309,11 @@ def test_read_window_all_day_ignored_or_without_rules() -> None:
 
 def test_read_window_all_day_does_not_shrink_a_wide_timed_window() -> None:
     """The all-day bounds only widen the window: the far end of the timed lead is kept."""
-    config = make_config(reminders=(ReminderRule(-40320, "x"), ReminderRule(0, "y")), expiry_hours=100)
+    config = make_config(reminders=(ReminderRule(-10080, "x"), ReminderRule(0, "y")), expiry_hours=100)
 
     window = read_window(config, NOW, None, TZ)
 
-    assert window.end == NOW.astimezone(UTC) + timedelta(days=28, minutes=1)
+    assert window.end == NOW.astimezone(UTC) + timedelta(days=7, minutes=1)
     assert window.start == datetime(2027, 3, 9, 0, 0, tzinfo=TZ).astimezone(UTC) - timedelta(hours=100)
 
 
