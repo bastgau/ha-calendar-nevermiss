@@ -2,9 +2,6 @@
 
 # pylint: disable=too-many-arguments,too-many-positional-arguments
 
-from datetime import datetime
-import json
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -16,8 +13,6 @@ from custom_components.calendar_nevermiss.const import (
     SERVICE_TEST_NOTIFICATION,
     Outcome,
 )
-from custom_components.calendar_nevermiss.coordinator import NeverMissCoordinator
-from custom_components.calendar_nevermiss.models import event_key
 from custom_components.calendar_nevermiss.store import storage_key
 from freezegun.api import FrozenDateTimeFactory
 import probatio
@@ -30,25 +25,22 @@ from homeassistant.setup import async_setup_component
 
 from .ha_helpers import (
     ENTRY_ID,
-    EVENT,
+    KEY,
+    T_BEFORE,
+    T_EARLY,
     FakeCalendar,
     FakeNotify,
     SentMessage,
     advance,
-    run_minutes,
+    run_to_missed,
     setup_entry,
     setup_notifier,
 )
-from .helpers import CALENDAR
+from .helpers import load_common
 
-COMPONENT = Path(__file__).parent.parent / "custom_components" / DOMAIN
-KEY = event_key(CALENDAR, EVENT)
 OTHER_CALENDAR = "calendar.other"
 OTHER_ENTRY_ID = "notifier_2"
 
-T_EARLY = "2027-03-10 07:30:00+00:00"
-T_BEFORE = "2027-03-10 07:50:00+00:00"
-T_START = "2027-03-10 08:00:30+00:00"
 
 # The actions that take the id of a notifier, with the other fields they need.
 ENTRY_ACTIONS = [
@@ -57,11 +49,6 @@ ENTRY_ACTIONS = [
     (SERVICE_CLEAR_QUEUE, {}),
     (SERVICE_TEST_NOTIFICATION, {}),
 ]
-
-
-def _common(language: str) -> dict[str, str]:
-    """Return the default texts of a language, from its translation file."""
-    return json.loads((COMPONENT / "translations" / f"{language}.json").read_text(encoding="utf-8"))["common"]
 
 
 async def _call(hass: HomeAssistant, action: str, data: dict[str, Any], *, response: bool = False) -> ServiceResponse:
@@ -79,14 +66,6 @@ def _other_entry() -> MockConfigEntry:
         unique_id=OTHER_CALENDAR,
         entry_id=OTHER_ENTRY_ID,
     )
-
-
-async def _run_to_missed(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> NeverMissCoordinator:
-    """Run until the start step expires undelivered, which queues a notice to the fallback recipient."""
-    options = {"expiry_minutes": 6, "fallback_recipients": ["backup"]}
-    _, coordinator = await setup_notifier(hass, freezer, T_START, options)
-    await run_minutes(hass, freezer, datetime.fromisoformat("2027-03-10 08:01:00+00:00"), 6)
-    return coordinator
 
 
 # --- the lookup of the notifier ---------------------------------------------------------------------------------------
@@ -319,7 +298,7 @@ async def test_clear_queue_clears_the_missed_notices(
     """A "missed" notice that waits to be sent is dropped with the steps, and is not sent afterwards."""
     notify.failing["backup"] = "offline"
     notify.failing["alice"] = "offline"
-    coordinator = await _run_to_missed(hass, freezer)
+    coordinator = await run_to_missed(hass, freezer)
     assert coordinator.state.missed
 
     await _call(hass, SERVICE_CLEAR_QUEUE, {"config_entry_id": coordinator.config_entry.entry_id})
@@ -359,7 +338,7 @@ async def test_test_notification_uses_the_text_of_the_language_of_home_assistant
     """The title and the message come from the translation files, with the name of the calendar filled in."""
     hass.config.language = language
     entry, _ = await setup_notifier(hass, freezer, T_EARLY)
-    texts = _common(language)
+    texts = load_common(language)
 
     await _call(hass, SERVICE_TEST_NOTIFICATION, {"config_entry_id": entry.entry_id}, response=True)
 
