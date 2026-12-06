@@ -22,7 +22,7 @@ from custom_components.calendar_nevermiss.const import (
     TITLE_MAX_LEN,
     Outcome,
 )
-from custom_components.calendar_nevermiss.coordinator import NeverMissCoordinator
+from custom_components.calendar_nevermiss.coordinator import NeverMissCoordinator, _Streak
 from custom_components.calendar_nevermiss.models import MissedNotice, NotifierState, PendingItem, event_key
 from custom_components.calendar_nevermiss.sender import async_send
 from custom_components.calendar_nevermiss.store import storage_key
@@ -54,7 +54,7 @@ from .ha_helpers import (
     setup_entry,
     setup_notifier,
 )
-from .helpers import CALENDAR, TZ, make_event
+from .helpers import CALENDAR, TZ, at, make_event
 
 COORDINATOR_LOGGER = "custom_components.calendar_nevermiss.coordinator"
 
@@ -66,12 +66,6 @@ ONLY_EARLY_STEP: dict[str, Any] = {
     "reminders": [{"offset": -15, "text": "before {event_name}"}],
     "missed_enabled": False,
 }
-
-
-def _at(text: str) -> datetime:
-    """Return an instant given as ``YYYY-MM-DD HH:MM:SS+00:00``."""
-
-    return datetime.fromisoformat(text)
 
 
 def _warnings(caplog: pytest.LogCaptureFixture, text: str) -> list[logging.LogRecord]:
@@ -118,7 +112,7 @@ async def test_setup_shows_what_the_time_implies(
     assert [message.message for message in notify.to("alice")] == expected
     assert calendar.calls == 1
     assert coordinator.data.last_read_ok
-    assert coordinator.data.last_scan_at == _at(now)
+    assert coordinator.data.last_scan_at == at(now)
 
 
 async def test_pass_runs_at_second_zero_of_each_minute(
@@ -193,12 +187,12 @@ async def test_tick_does_not_refresh_while_the_lock_is_held(
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
 
     with patch.object(coordinator, "async_refresh", new_callable=AsyncMock) as refresh:
-        await coordinator._async_tick(_at(T_BEFORE))
+        await coordinator._async_tick(at(T_BEFORE))
         refresh.assert_awaited_once_with()
 
         refresh.reset_mock()
         async with coordinator._lock:
-            await coordinator._async_tick(_at(T_BEFORE))
+            await coordinator._async_tick(at(T_BEFORE))
         refresh.assert_not_awaited()
 
 
@@ -214,7 +208,7 @@ async def test_tick_does_not_refresh_while_home_assistant_stops(
     try:
         assert hass.is_stopping
         with patch.object(coordinator, "async_refresh", new_callable=AsyncMock) as refresh:
-            await coordinator._async_tick(_at("2027-03-10 07:31:00+00:00"))
+            await coordinator._async_tick(at("2027-03-10 07:31:00+00:00"))
         refresh.assert_not_awaited()
 
         await advance(hass, freezer, "2027-03-10 07:31:00+00:00")
@@ -234,7 +228,7 @@ async def test_run_pass_with_the_lock_taken_returns_the_current_snapshot(
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
 
     async with coordinator._lock:
-        snapshot = await coordinator.async_run_pass(_at(T_BEFORE))
+        snapshot = await coordinator.async_run_pass(at(T_BEFORE))
 
     assert snapshot == coordinator.snapshot()
     assert calendar.calls == 1
@@ -355,7 +349,7 @@ async def test_expired_step_that_is_not_the_start_creates_no_notice(
     expired = record_events(hass, EVENT_EXPIRED)
 
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {"expiry_minutes": 6})
-    await run_minutes(hass, freezer, _at("2027-03-10 07:51:00+00:00"), 6)
+    await run_minutes(hass, freezer, at("2027-03-10 07:51:00+00:00"), 6)
 
     assert [(_data(event)["step_id"], _data(event)["notice_created"]) for event in expired] == [("o-15", False)]
     assert not coordinator.state.missed
@@ -374,7 +368,7 @@ async def test_missed_notice_expires_with_its_own_lifetime(
     coordinator = await run_to_missed(hass, freezer, {"missed_expiry_minutes": 6})
     assert list(coordinator.state.missed) == [(KEY, "o0", "alice")]
 
-    await run_minutes(hass, freezer, _at("2027-03-10 08:07:00+00:00"), 6)
+    await run_minutes(hass, freezer, at("2027-03-10 08:07:00+00:00"), 6)
 
     assert not coordinator.state.missed
     assert len(_warnings(caplog, "The missed notice for Meeting (o0) to alice expired without delivery")) == 1
@@ -416,7 +410,7 @@ async def test_notice_missed_during_an_outage_is_grouped_and_no_reminder_is_stal
     """After hours without a scan, the missed starts give one grouped message and no old reminder is sent."""
     calendar.events = [EVENT, make_event(datetime(2027, 3, 10, 10, 0, tzinfo=TZ), summary="Lunch")]
     state = NotifierState.empty()
-    state.last_scan_at = _at("2027-03-10 06:00:00+00:00")
+    state.last_scan_at = at("2027-03-10 06:00:00+00:00")
     prefill_store(hass_storage, state)
     expired = record_events(hass, EVENT_EXPIRED)
     freezer.move_to("2027-03-10 12:00:00+00:00")
@@ -453,16 +447,16 @@ async def test_restart_resumes_the_attempts_of_a_stored_step(
         event_key=KEY,
         step_id="o-15",
         recipient="alice",
-        notify_at=_at("2027-03-10 07:45:00+00:00"),
-        expire_at=_at("2027-03-10 08:15:00+00:00"),
+        notify_at=at("2027-03-10 07:45:00+00:00"),
+        expire_at=at("2027-03-10 08:15:00+00:00"),
         event=EVENT,
-        created_at=_at("2027-03-10 07:45:00+00:00"),
+        created_at=at("2027-03-10 07:45:00+00:00"),
         attempts=2,
         last_error="offline",
-        last_attempt_at=_at("2027-03-10 07:49:00+00:00"),
+        last_attempt_at=at("2027-03-10 07:49:00+00:00"),
     )
     state.pending[item.key] = item
-    state.last_scan_at = _at("2027-03-10 07:49:00+00:00")
+    state.last_scan_at = at("2027-03-10 07:49:00+00:00")
     prefill_store(hass_storage, state)
     notify.failing["alice"] = "still offline"
     failed = record_events(hass, EVENT_FAILED)
@@ -497,11 +491,11 @@ async def test_calendar_read_failures_remove_nothing_and_are_logged_once(
     notify.failing["alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
     scan = coordinator.state.last_scan_at
-    assert scan == _at(T_BEFORE)
+    assert scan == at(T_BEFORE)
 
     calendar.error = "calendar offline"
     calendar.events = []
-    await run_minutes(hass, freezer, _at("2027-03-10 07:51:00+00:00"), 3)
+    await run_minutes(hass, freezer, at("2027-03-10 07:51:00+00:00"), 3)
 
     assert list(coordinator.state.pending) == [(KEY, "o-15", "alice")]
     assert coordinator.state.pending[(KEY, "o-15", "alice")].attempts == 4
@@ -516,7 +510,7 @@ async def test_calendar_read_failures_remove_nothing_and_are_logged_once(
     await advance(hass, freezer, "2027-03-10 07:54:00+00:00")
 
     assert coordinator.data.last_read_ok
-    assert coordinator.data.last_scan_at == _at("2027-03-10 07:54:00+00:00")
+    assert coordinator.data.last_scan_at == at("2027-03-10 07:54:00+00:00")
     assert caplog.text.count("The calendar calendar.test is readable again") == 1
     assert [message.message for message in notify.to("alice")] == ["before Meeting"]
     assert not coordinator.state.pending
@@ -706,7 +700,7 @@ async def test_nothing_to_render_gives_no_message(
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
     delivery = Delivery("alice", step_keys=(("k", "o0", "alice"),), notice_keys=(("k", "o0", "bob"),))
 
-    assert coordinator._render_delivery(delivery, _at(T_BEFORE), UTC, "Family") is None
+    assert coordinator._render_delivery(delivery, at(T_BEFORE), UTC, "Family") is None
 
 
 # --- unexpected errors ----------------------------------------------------------------------------------------------
@@ -764,13 +758,27 @@ async def test_failing_pass_is_logged_once_per_streak(
     await coordinator.async_refresh()
 
     assert coordinator.last_update_success
-    assert not coordinator._pass_failing
+    assert not coordinator._pass_streak._running
 
     with patch(f"{COORDINATOR_LOGGER}.reconcile", side_effect=RuntimeError("boom again")):
         await coordinator.async_refresh()
         await coordinator.async_refresh()
 
     assert len(_pass_errors(caplog, "Unexpected error in the pass")) == 2
+
+
+def test_streak_tells_the_first_failure_and_the_end() -> None:
+    """Only the first failure of a streak is new, a success reports a running streak once, then a new streak starts."""
+    streak = _Streak()
+
+    assert not streak.ok()
+    assert streak.failed()
+    assert not streak.failed()
+    assert not streak.failed()
+    assert streak.ok()
+    assert not streak.ok()
+    assert streak.failed()
+    assert not streak.failed()
 
 
 @pytest.mark.parametrize("target", ["read_window", "build_steps"])
@@ -800,7 +808,7 @@ async def test_planning_error_is_a_failed_read_that_cancels_nothing_and_still_se
         assert coordinator.last_update_success
         assert not coordinator.data.last_read_ok
         assert coordinator.state.last_scan_at == scan
-        assert coordinator._plan_failing
+        assert coordinator._plan_streak._running
         assert len(_pass_errors(caplog, "Unexpected error while planning the steps of calendar.test")) == 1
 
         # The queued step is still sent while the planning is broken.
@@ -815,9 +823,9 @@ async def test_planning_error_is_a_failed_read_that_cancels_nothing_and_still_se
     # The planning works again: the streak ends, the read is good, and a new failure is logged again.
     await advance(hass, freezer, "2027-03-10 07:54:00+00:00")
 
-    assert not coordinator._plan_failing
+    assert not coordinator._plan_streak._running
     assert coordinator.data.last_read_ok
-    assert coordinator.state.last_scan_at == _at("2027-03-10 07:54:00+00:00")
+    assert coordinator.state.last_scan_at == at("2027-03-10 07:54:00+00:00")
 
     with patch(f"{COORDINATOR_LOGGER}.{target}", side_effect=RuntimeError("plan boom")):
         await advance(hass, freezer, "2027-03-10 07:55:00+00:00")
@@ -844,7 +852,7 @@ async def test_error_while_sending_closes_and_saves_the_pass_then_fails_the_upda
 
     assert not coordinator.last_update_success
     assert "Unexpected error while sending" in caplog.text
-    assert coordinator.state.last_scan_at == _at(T_BEFORE)
+    assert coordinator.state.last_scan_at == at(T_BEFORE)
     # Once when the pass is closed, once when the error leaves it.
     save.assert_called_with(coordinator.state)
     assert not coordinator._lock.locked()
@@ -1044,7 +1052,7 @@ async def test_a_recipient_task_that_dies_of_a_base_exception_is_logged_and_retu
     abort = _Abort("stop")
 
     with patch.object(coordinator, "_async_send_all", side_effect=abort):
-        transitions, errors = await coordinator._async_deliver([delivery], _at(T_BEFORE), UTC)
+        transitions, errors = await coordinator._async_deliver([delivery], at(T_BEFORE), UTC)
 
     assert (transitions, errors) == ([], [abort])
     assert "Unexpected error while sending" in caplog.text
@@ -1078,7 +1086,7 @@ async def test_snapshot_counts_caps_and_sorts_the_items(
     }
     assert snapshot.last_error is not None
     assert snapshot.last_success is None
-    assert snapshot.last_scan_at == _at("2027-03-10 08:10:00+00:00")
+    assert snapshot.last_scan_at == at("2027-03-10 08:10:00+00:00")
     assert snapshot.last_read_ok
 
 
@@ -1094,7 +1102,7 @@ async def test_snapshot_reports_the_last_success(
         "alice",
         "o-15",
         "Meeting",
-        _at(T_BEFORE),
+        at(T_BEFORE),
     )
     assert coordinator.data.last_error is None
     assert coordinator.data.failing_count == 0
@@ -1398,7 +1406,7 @@ async def test_ignored_event_is_logged_once_across_the_passes(
     await setup_notifier(hass, freezer, T_EARLY, {"timed_mode": "ignore", "timed_ignored_log": True})
     assert len(_ignored_logs(caplog)) == 1
 
-    await run_minutes(hass, freezer, _at("2027-03-10 07:31:00+00:00"), 3)
+    await run_minutes(hass, freezer, at("2027-03-10 07:31:00+00:00"), 3)
     assert len(_ignored_logs(caplog)) == 1
 
     calendar.events.append(make_event(datetime(2027, 3, 10, 9, 30, tzinfo=TZ), summary="Second"))
@@ -1491,8 +1499,8 @@ async def test_switching_a_kind_to_ignore_drops_its_queued_steps_and_notices_at_
         "o0",
         "alice",
         EVENT,
-        created_at=_at(T_BEFORE),
-        expire_at=_at(T_BEFORE) + timedelta(hours=24),
+        created_at=at(T_BEFORE),
+        expire_at=at(T_BEFORE) + timedelta(hours=24),
         is_fallback=False,
         missed_by=("alice",),
     )
@@ -1564,7 +1572,7 @@ async def test_a_failing_ignored_logging_changes_nothing_of_the_pass(
     broken = await _run_two_steps(hass, freezer, notify, target)
 
     assert broken == baseline
-    assert broken["last_scan_at"] == _at(T_START)
+    assert broken["last_scan_at"] == at(T_START)
     assert broken["last_read_ok"]
     assert broken["update_ok"]
     assert [event["step_id"] for event in broken["sent"]] == ["o-15", "o0"]
@@ -1584,12 +1592,12 @@ async def test_a_failing_ignored_logging_is_logged_once_per_streak(
         await advance(hass, freezer, "2027-03-10 07:31:00+00:00")
         await advance(hass, freezer, "2027-03-10 07:32:00+00:00")
 
-    assert coordinator._log_ignored_failing
+    assert coordinator._log_ignored_streak._running
     assert len(_pass_errors(caplog, LOGGING_ERROR)) == 1
 
     await advance(hass, freezer, "2027-03-10 07:33:00+00:00")
 
-    assert not coordinator._log_ignored_failing
+    assert not coordinator._log_ignored_streak._running
     assert len(_pass_errors(caplog, LOGGING_ERROR)) == 1
 
     with patch(f"{COORDINATOR_LOGGER}.ignored_events", side_effect=RuntimeError("logging boom again")):
@@ -1600,7 +1608,7 @@ async def test_a_failing_ignored_logging_is_logged_once_per_streak(
     assert coordinator.last_update_success
 
 
-async def test_a_cancelled_ignored_logging_propagates_and_sets_no_flag(
+async def test_a_cancelled_ignored_logging_propagates_and_starts_no_streak(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """``CancelledError`` is not swallowed by the safety net, and it is not a logging failure."""
@@ -1610,9 +1618,9 @@ async def test_a_cancelled_ignored_logging_propagates_and_sets_no_flag(
         patch(f"{COORDINATOR_LOGGER}.ignored_events", side_effect=asyncio.CancelledError),
         pytest.raises(asyncio.CancelledError),
     ):
-        await coordinator._async_plan(_at(T_BEFORE), TZ)
+        await coordinator._async_plan(at(T_BEFORE), TZ)
 
-    assert not coordinator._log_ignored_failing
+    assert not coordinator._log_ignored_streak._running
 
 
 async def test_a_failing_ignored_logging_is_neither_a_failed_read_nor_a_failed_plan(
@@ -1622,17 +1630,17 @@ async def test_a_failing_ignored_logging_is_neither_a_failed_read_nor_a_failed_p
     notify: FakeNotify,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Only its own flag is set: the read and plan flags stay down and the planned steps are returned."""
+    """Only its own streak runs: the read and plan streaks stay down and the planned steps are returned."""
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
 
     with patch(f"{COORDINATOR_LOGGER}.ignored_events", side_effect=RuntimeError("logging boom")):
-        planned = await coordinator._async_plan(_at(T_BEFORE), TZ)
+        planned = await coordinator._async_plan(at(T_BEFORE), TZ)
 
     assert planned is not None
     steps, _ = planned
     assert [step.step_id for step in steps] == ["o-15", "o0"]
-    assert coordinator._log_ignored_failing
-    assert not coordinator._read_failing
-    assert not coordinator._plan_failing
+    assert coordinator._log_ignored_streak._running
+    assert not coordinator._read_streak._running
+    assert not coordinator._plan_streak._running
     assert not _warnings(caplog, "Cannot read the calendar")
     assert not _pass_errors(caplog, "Unexpected error while planning the steps of calendar.test")
