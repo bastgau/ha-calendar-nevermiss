@@ -1,18 +1,19 @@
 """Parsing and validation of the options of the Calendar NeverMiss integration.
 
-The reminder lists are edited as multi-line text, one rule per line: ``duration | text`` for timed events (``-15``,
-``2h``, ``4h35``, ``1d12h``...) and ``days | text`` for all-day events (``1``, ``1d``). The two expiries are edited as a
-text duration with a unit (``30min``, ``2h``, ``1d``). Pure module: it imports nothing from Home Assistant, so a form
+The reminder lists are edited as lists of objects (object selectors), one item per rule: a duration typed as text and a
+text. The duration is ``-15``, ``2h``, ``4h35``, ``1d12h``... for timed events and ``1``, ``1d`` for all-day events. The
+two expiries are edited as a text duration with a unit (``30min``, ``2h``, ``1d``). Pure module: it imports nothing from Home Assistant, so a form
 error is a ``FieldError`` (field, code, placeholders) that the config flow translates.
 
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import dataclasses
 from dataclasses import dataclass
 import re
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from .const import (
     CONF_ALL_DAY_MODE,
@@ -33,6 +34,9 @@ from .const import (
     DEFAULT_TIMED_MODE,
     EXPIRY_MINUTES_MAX,
     EXPIRY_MINUTES_MIN,
+    ITEM_DAYS,
+    ITEM_OFFSET,
+    ITEM_TEXT,
     OFFSET_MAX,
     OFFSET_MIN,
     TEXT_MAX_LEN,
@@ -42,7 +46,7 @@ from .models import AllDayRule, ReminderRule, normalize_service_name, normalize_
 from .templates import KNOWN_MARKERS, MISSED_MARKERS, TemplateError, truncate, validate_template
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable
 
 __all__ = [
     "ERROR_DUPLICATE_DAYS",
@@ -65,17 +69,17 @@ __all__ = [
     "ERROR_UNKNOWN_MARKER",
     "FieldError",
     "OptionsInvalid",
-    "format_all_day_lines",
+    "format_all_day_reminders",
     "format_days",
     "format_duration_minutes",
-    "format_reminder_lines",
+    "format_reminders",
     "normalize_service_name",
     "normalize_service_names",
-    "parse_all_day_lines",
+    "parse_all_day_reminders",
     "parse_days",
     "parse_duration_minutes",
     "parse_expiry_minutes",
-    "parse_reminder_lines",
+    "parse_reminders",
     "validate_all_day",
     "validate_general",
     "validate_texts",
@@ -309,77 +313,123 @@ def format_days(days: int) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _LineSyntax:
-    """How the lines of one reminder field are read.
+class _RuleSyntax:
+    """How the items of one reminder field are read.
 
     Attributes:
         field_name (str): The option key of the field.
+        item_key (str): The key of the duration in a submitted item (``offset`` or ``days``).
         bounds (tuple[int, int]): The smallest and largest accepted number.
         codes (tuple[str, str]): The error codes for a number out of bounds and for a duplicated number.
-        parse (Callable[[str], int | None]): Reads the left part of a line; None when it is unreadable.
+        parse (Callable[[str], int | None]): Reads the duration of an item; None when it is unreadable.
         display (Callable[[int], str]): Writes a number as the user would read it (the ``value`` placeholder).
 
     """
 
     field_name: str
+    item_key: str
     bounds: tuple[int, int]
     codes: tuple[str, str]
     parse: Callable[[str], int | None]
     display: Callable[[int], str]
 
 
-def _parse_line(line: str, syntax: _LineSyntax, seen: set[int]) -> tuple[tuple[int, str] | None, list[FieldError]]:
-    """Parse one non-blank line ``number | text`` of a reminder field.
+_TIMED_SYNTAX: Final = _RuleSyntax(
+    CONF_REMINDERS,
+    ITEM_OFFSET,
+    (OFFSET_MIN, OFFSET_MAX),
+    (ERROR_INVALID_OFFSET, ERROR_DUPLICATE_OFFSET),
+    parse_duration_minutes,
+    format_duration_minutes,
+)
+_ALL_DAY_SYNTAX: Final = _RuleSyntax(
+    CONF_ALL_DAY_REMINDERS,
+    ITEM_DAYS,
+    (DAYS_MIN, DAYS_MAX),
+    (ERROR_INVALID_DAYS, ERROR_DUPLICATE_DAYS),
+    parse_days,
+    format_days,
+)
+
+
+def _submitted_pairs(items: object, syntax: _RuleSyntax) -> list[tuple[str, str]]:
+    """Read the items of an object selector as ``(duration, text)`` pairs of strings.
 
     Args:
-        line (str): The stripped line.
-        syntax (_LineSyntax): How the lines of the field are read.
-        seen (set[int]): The numbers of the previous valid lines; the number of this line is added when it is not
+        items (object): The submitted value of the field: a list of ``{"offset" | "days": ..., "text": ...}``. Anything
+        else (absent, empty, not a list) is no item; an item that is not a mapping is skipped.
+        syntax (_RuleSyntax): How the items of the field are read.
+
+    Returns:
+        list[tuple[str, str]]: The duration and the text of each item, a missing value being an empty string, in order.
+        An item with neither a duration nor a text is left out, like a blank line.
+
+    """
+    if not isinstance(items, list):
+        return []
+    pairs: list[tuple[str, str]] = []
+    for item in cast("list[object]", items):
+        if not isinstance(item, Mapping):
+            continue
+        fields = cast("Mapping[str, Any]", item)
+        left, text = str(fields.get(syntax.item_key) or ""), str(fields.get(ITEM_TEXT) or "")
+        if left.strip() or text.strip():
+            pairs.append((left, text))
+    return pairs
+
+
+def _parse_pair(
+    left: str, text: str, syntax: _RuleSyntax, seen: set[int]
+) -> tuple[tuple[int, str] | None, list[FieldError]]:
+    """Parse one reminder: its duration and its text.
+
+    Args:
+        left (str): The duration as typed, e.g. ``-15min``.
+        text (str): The text of the reminder.
+        syntax (_RuleSyntax): How the items of the field are read.
+        seen (set[int]): The numbers of the previous valid items; the number of this item is added when it is not
         unreadable, out of bounds nor duplicated.
 
     Returns:
-        tuple[tuple[int, str] | None, list[FieldError]]: The ``(number, text)`` pair when the line is valid, else
+        tuple[tuple[int, str] | None, list[FieldError]]: The ``(number, text)`` pair when the reminder is valid, else
         None, and the errors found.
 
     """
     field_name = syntax.field_name
-    left, separator, right = line.partition("|")
-    number = syntax.parse(left) if separator else None
+    number = syntax.parse(left)
     if number is None:
-        return None, [FieldError(field_name, ERROR_INVALID_LINE, {"line": truncate(line, _LINE_PLACEHOLDER_MAX_LEN)})]
+        shown = f"{left.strip()} | {' '.join(text.split())}"
+        return None, [FieldError(field_name, ERROR_INVALID_LINE, {"line": truncate(shown, _LINE_PLACEHOLDER_MAX_LEN)})]
     if not syntax.bounds[0] <= number <= syntax.bounds[1]:
         return None, [FieldError(field_name, syntax.codes[0], {"value": syntax.display(number)})]
     if number in seen:
         return None, [FieldError(field_name, syntax.codes[1], {"value": syntax.display(number)})]
     seen.add(number)
-    rule_text = right.strip()
+    rule_text = text.strip()
     text_errors = _text_errors(field_name, rule_text, KNOWN_MARKERS)
     if text_errors:
         return None, text_errors
     return (number, rule_text), []
 
 
-def _parse_lines(text: str, syntax: _LineSyntax) -> tuple[list[tuple[int, str]], list[FieldError]]:
-    """Parse the lines ``number | text`` of a reminder field.
+def _parse_items(items: object, syntax: _RuleSyntax) -> tuple[list[tuple[int, str]], list[FieldError]]:
+    """Parse the reminders of a field, collecting every error.
 
     Args:
-        text (str): The content of the field.
-        syntax (_LineSyntax): How the lines of the field are read.
+        items (object): The submitted value of the field (see ``_submitted_pairs``).
+        syntax (_RuleSyntax): How the items of the field are read.
 
     Returns:
-        tuple[list[tuple[int, str]], list[FieldError]]: The valid ``(number, text)`` pairs in line order, and the
-        errors found.
+        tuple[list[tuple[int, str]], list[FieldError]]: The valid ``(number, text)`` pairs in submitted order, and the
+        errors found; ``no_reminders`` when there is no item at all.
 
     """
     pairs: list[tuple[int, str]] = []
     errors: list[FieldError] = []
     seen: set[int] = set()
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        pair, line_errors = _parse_line(line, syntax, seen)
-        errors.extend(line_errors)
+    for left, text in _submitted_pairs(items, syntax):
+        pair, item_errors = _parse_pair(left, text, syntax, seen)
+        errors.extend(item_errors)
         if pair is not None:
             pairs.append(pair)
     if not pairs and not errors:
@@ -387,139 +437,128 @@ def _parse_lines(text: str, syntax: _LineSyntax) -> tuple[list[tuple[int, str]],
     return pairs, errors
 
 
-def _timed_rules(text: str) -> tuple[list[ReminderRule], list[FieldError]]:
+def _timed_rules(items: object) -> tuple[list[ReminderRule], list[FieldError]]:
     """Parse the timed reminders, collecting every error.
 
     Args:
-        text (str): The content of the ``reminders`` field.
+        items (object): The submitted value of the ``reminders`` field.
 
     Returns:
         tuple[list[ReminderRule], list[FieldError]]: The valid rules, offsets ascending, and the errors found.
 
     """
-    syntax = _LineSyntax(
-        CONF_REMINDERS,
-        (OFFSET_MIN, OFFSET_MAX),
-        (ERROR_INVALID_OFFSET, ERROR_DUPLICATE_OFFSET),
-        parse_duration_minutes,
-        format_duration_minutes,
-    )
-    pairs, errors = _parse_lines(text, syntax)
+    pairs, errors = _parse_items(items, _TIMED_SYNTAX)
     return [ReminderRule(offset=number, text=rule_text) for number, rule_text in sorted(pairs)], errors
 
 
-def _all_day_rules(text: str) -> tuple[list[AllDayRule], list[FieldError]]:
+def _all_day_rules(items: object) -> tuple[list[AllDayRule], list[FieldError]]:
     """Parse the all-day reminders, collecting every error.
 
     Args:
-        text (str): The content of the ``all_day_reminders`` field.
+        items (object): The submitted value of the ``all_day_reminders`` field.
 
     Returns:
         tuple[list[AllDayRule], list[FieldError]]: The valid rules, days descending, and the errors found.
 
     """
-    syntax = _LineSyntax(
-        CONF_ALL_DAY_REMINDERS,
-        (DAYS_MIN, DAYS_MAX),
-        (ERROR_INVALID_DAYS, ERROR_DUPLICATE_DAYS),
-        parse_days,
-        format_days,
-    )
-    pairs, errors = _parse_lines(text, syntax)
+    pairs, errors = _parse_items(items, _ALL_DAY_SYNTAX)
     return [AllDayRule(days=number, text=rule_text) for number, rule_text in sorted(pairs, reverse=True)], errors
 
 
-def parse_reminder_lines(text: str) -> list[ReminderRule]:
-    """Parse the timed reminders, one ``offset | text`` per line.
+def parse_reminders(items: object) -> list[ReminderRule]:
+    """Parse the timed reminders submitted by the form, one ``{"offset": duration, "text": text}`` per item.
 
-    Blank lines are ignored; the line is split on its first ``|``; the offset is a duration read by
-    ``parse_duration_minutes``, such as ``-15``, ``-15min``, ``0``, ``+30``, ``2h``, ``4h35`` or ``1d12h``. The bounds
-    and the duplicates are checked on the value in minutes.
+    The duration is read by ``parse_duration_minutes``, such as ``-15``, ``-15min``, ``0``, ``+30``, ``2h``, ``4h35`` or
+    ``1d12h``. The bounds and the duplicates are checked on the value in minutes.
 
     Args:
-        text (str): The content of the ``reminders`` field.
+        items (object): The value of the ``reminders`` field: a list of dictionaries of strings.
 
     Returns:
         list[ReminderRule]: The rules, offsets ascending.
 
     Raises:
-        OptionsInvalid: A line or a text is invalid, an offset is out of bounds or duplicated, or there is no rule.
+        OptionsInvalid: A duration or a text is invalid, an offset is out of bounds or duplicated, or there is no item.
 
     """
-    rules, errors = _timed_rules(text)
+    rules, errors = _timed_rules(items)
     if errors:
         raise OptionsInvalid(errors)
     return rules
 
 
-def parse_all_day_lines(text: str) -> list[AllDayRule]:
-    """Parse the all-day reminders, one ``days | text`` per line.
+def parse_all_day_reminders(items: object) -> list[AllDayRule]:
+    """Parse the all-day reminders submitted by the form, one ``{"days": duration, "text": text}`` per item.
 
     The days are a bare number or ``<n>d`` (see ``parse_days``).
 
     Args:
-        text (str): The content of the ``all_day_reminders`` field.
+        items (object): The value of the ``all_day_reminders`` field: a list of dictionaries of strings.
 
     Returns:
         list[AllDayRule]: The rules, days descending.
 
     Raises:
-        OptionsInvalid: A line or a text is invalid, a day count is out of bounds or duplicated, or there is no rule.
+        OptionsInvalid: A day count or a text is invalid, a day count is out of bounds or duplicated, or there is no
+        item.
 
     """
-    rules, errors = _all_day_rules(text)
+    rules, errors = _all_day_rules(items)
     if errors:
         raise OptionsInvalid(errors)
     return rules
 
 
-def _format_lines(rules: Iterable[Mapping[str, Any]], key: str, display: Callable[[int], str], *, reverse: bool) -> str:
-    """Write stored rules as lines ``number | text``.
+def _format_items(rules: Iterable[Mapping[str, Any]], syntax: _RuleSyntax, *, reverse: bool) -> list[dict[str, str]]:
+    """Write stored rules as the items the form shows.
 
     Args:
         rules (Iterable[Mapping[str, Any]]): The stored rules; a malformed one is skipped.
-        key (str): ``offset`` or ``days``.
-        display (Callable[[int], str]): Writes the stored number as the form shows it.
+        syntax (_RuleSyntax): How the items of the field are read.
         reverse (bool): True to write the largest number first.
 
     Returns:
-        str: The lines joined by a newline, in canonical order.
+        list[dict[str, str]]: One ``{"offset" | "days": duration, "text": text}`` per rule, in canonical order.
 
     """
     pairs: list[tuple[int, str]] = []
     for rule in rules:
-        number = rule.get(key)
-        text = rule.get("text")
+        number = rule.get(syntax.item_key)
+        text = rule.get(ITEM_TEXT)
         if isinstance(number, bool) or not isinstance(number, int) or not isinstance(text, str):
             continue
         pairs.append((number, text))
-    return "\n".join(f"{display(number)} | {text}" for number, text in sorted(pairs, reverse=reverse))
+    return [
+        {syntax.item_key: syntax.display(number), ITEM_TEXT: text} for number, text in sorted(pairs, reverse=reverse)
+    ]
 
 
-def format_reminder_lines(rules: Iterable[Mapping[str, Any]]) -> str:
-    """Write the stored timed reminders as the lines of the form field.
+def format_reminders(rules: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """Write the stored timed reminders as the items of the form field.
 
     Args:
         rules (Iterable[Mapping[str, Any]]): The stored rules, e.g. ``{"offset": -15, "text": "..."}``.
 
     Returns:
-        str: One ``duration | text`` line per rule, offsets ascending, e.g. ``-15min | ...`` or ``2h | ...``.
+        list[dict[str, str]]: One item per rule, offsets ascending, e.g. ``{"offset": "-15min", "text": "..."}`` or
+        ``{"offset": "2h", "text": "..."}``.
 
     """
-    return _format_lines(rules, "offset", format_duration_minutes, reverse=False)
+    return _format_items(rules, _TIMED_SYNTAX, reverse=False)
 
 
-def format_all_day_lines(rules: Iterable[Mapping[str, Any]]) -> str:
-    """Write the stored all-day reminders as the lines of the form field.
+def format_all_day_reminders(rules: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """Write the stored all-day reminders as the items of the form field.
 
     Args:
         rules (Iterable[Mapping[str, Any]]): The stored rules, e.g. ``{"days": 1, "text": "..."}``.
 
     Returns:
-        str: One ``days | text`` line per rule, days descending, e.g. ``1d | ...`` or ``0 | ...``.
+        list[dict[str, str]]: One item per rule, days descending, e.g. ``{"days": "1d", "text": "..."}`` or
+        ``{"days": "0", "text": "..."}``.
 
     """
-    return _format_lines(rules, "days", format_days, reverse=True)
+    return _format_items(rules, _ALL_DAY_SYNTAX, reverse=True)
 
 
 def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
@@ -579,7 +618,7 @@ def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool) -> list[
     of the start step.
 
     Args:
-        user_input (Mapping[str, Any]): The submitted values; the reminders field holds the text of the form.
+        user_input (Mapping[str, Any]): The submitted values; the reminders field holds the list of items of the form.
         missed_enabled (bool): Whether "missed" notices are enabled (from the general form).
 
     Returns:
@@ -588,7 +627,7 @@ def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool) -> list[
     """
     if user_input.get(CONF_TIMED_MODE, DEFAULT_TIMED_MODE) != KindMode.NOTIFY:
         return []
-    rules, errors = _timed_rules(str(user_input.get(CONF_REMINDERS) or ""))
+    rules, errors = _timed_rules(user_input.get(CONF_REMINDERS))
     if rules and missed_enabled and all(rule.offset != 0 for rule in rules):
         errors.append(FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START))
     return errors
@@ -606,7 +645,7 @@ def validate_all_day(
     enabled, a rule at 0 days is required.
 
     Args:
-        user_input (Mapping[str, Any]): The submitted values; the reminders field holds the text of the form.
+        user_input (Mapping[str, Any]): The submitted values; the reminders field holds the list of items of the form.
         missed_enabled (bool): Whether "missed" notices are enabled (from the general form).
         timed_mode (KindMode): The mode chosen for timed events on the previous page.
 
@@ -618,7 +657,7 @@ def validate_all_day(
         if timed_mode != KindMode.NOTIFY:
             return [FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)]
         return []
-    rules, errors = _all_day_rules(str(user_input.get(CONF_ALL_DAY_REMINDERS) or ""))
+    rules, errors = _all_day_rules(user_input.get(CONF_ALL_DAY_REMINDERS))
     if rules and missed_enabled and all(rule.days != 0 for rule in rules):
         errors.append(FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0))
     return errors
