@@ -51,8 +51,15 @@ OPTIONS_STEPS = {
         "group",
         "catch_up",
     },
-    "reminders": {"timed_mode", "timed_ignored_log", "reminders"},
-    "all_day": {"all_day_mode", "all_day_ignored_log", "all_day_time", "all_day_reminders"},
+    "reminders": {"timed_mode", "timed_ignored_log", "start_reminder", "start_text", "reminders"},
+    "all_day": {
+        "all_day_mode",
+        "all_day_ignored_log",
+        "all_day_time",
+        "same_day_reminder",
+        "same_day_text",
+        "all_day_reminders",
+    },
     "texts": {"title_text", "ongoing_text", "past_text", "missed_text"},
 }
 # The two reminder lists (object selectors): the key of the field, which is also its translation key, and the fields of
@@ -60,6 +67,9 @@ OPTIONS_STEPS = {
 REMINDER_SELECTORS = {"reminders": (ITEM_OFFSET, ITEM_TEXT), "all_day_reminders": (ITEM_DAYS, ITEM_TEXT)}
 # The only error code of the options flow that does not come from validation.py.
 FLOW_ERRORS = {"unknown_service"}
+# Wordings that explained a duration of 0 as "at the start" / "the day itself" (the reminder boxes name it instead):
+# none may come back in the texts about the reminders.
+FORBIDDEN_ZERO_WORDINGS = ("0 (", "at 0", "à 0", "0 jour", "0 day", "offset 0", "décalage 0", " or 0", " ou 0")
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 # Sections whose strings are shown by Home Assistant: their placeholders are filled by the integration.
 SHOWN_SECTIONS = ("config", "options", "exceptions", "issues")
@@ -345,3 +355,55 @@ def test_the_selectors_of_the_options_flow_are_all_translated(name: str) -> None
     selectors = load_translation(name)["selector"]
 
     assert set(selectors) == {"timed_mode", "all_day_mode", "catch_up", *REMINDER_SELECTORS}
+
+
+# --- the start reminder boxes (revision 14) ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_the_start_reminder_boxes_and_their_errors_are_translated(name: str) -> None:
+    """The four form-only fields have a label and a description, and the two in-list errors a message without placeholder."""
+    translation = load_translation(name)["options"]
+    timed = translation["step"]["reminders"]
+    all_day = translation["step"]["all_day"]
+
+    for step, fields in ((timed, ("start_reminder", "start_text")), (all_day, ("same_day_reminder", "same_day_text"))):
+        for field in fields:
+            assert step["data"][field].strip(), field
+            assert step["data_description"][field].strip(), field
+    for code in ("start_in_list", "same_day_in_list"):
+        assert translation["error"][code].strip(), code
+        assert not _placeholders(translation["error"][code]), code
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_no_text_about_reminders_explains_zero_as_the_start(name: str) -> None:
+    """The box names the start reminder: no text of the reminder pages, lists and errors explains a 0 any more."""
+    translation = load_translation(name)
+    shown = {
+        "options.step.reminders": translation["options"]["step"]["reminders"],
+        "options.step.all_day": translation["options"]["step"]["all_day"],
+        "options.step.general.data_description.missed_enabled": translation["options"]["step"]["general"][
+            "data_description"
+        ]["missed_enabled"],
+        "selector.reminders": translation["selector"]["reminders"],
+        "selector.all_day_reminders": translation["selector"]["all_day_reminders"],
+        "options.error": translation["options"]["error"],
+    }
+
+    for prefix, node in shown.items():
+        for path, text in _flatten(node, prefix).items():
+            for forbidden in FORBIDDEN_ZERO_WORDINGS:
+                assert forbidden not in text.lower(), f"{name}: {path} contains {forbidden!r}"
+
+
+@pytest.mark.parametrize("key", ["start_reminder", "start_text", "same_day_reminder", "same_day_text"])
+def test_the_start_reminder_fields_have_the_same_placeholders_in_every_file(key: str) -> None:
+    """The labels and descriptions of the new fields use the same placeholders in the three files."""
+    for step in ("reminders", "all_day"):
+        english = load_translation("en")["options"]["step"][step]
+        for name in ("fr", "strings"):
+            other = load_translation(name)["options"]["step"][step]
+            for section in ("data", "data_description"):
+                if key in english[section]:
+                    assert _placeholders(other[section][key]) == _placeholders(english[section][key]), (step, key)
