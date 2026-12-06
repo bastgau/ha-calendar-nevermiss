@@ -34,6 +34,8 @@ from custom_components.calendar_nevermiss.const import (
     Outcome,
 )
 from custom_components.calendar_nevermiss.models import (
+    STEP_ALL_DAY,
+    STEP_TIMED,
     AllDayRule,
     CalendarEventData,
     DefaultTexts,
@@ -51,6 +53,8 @@ from custom_components.calendar_nevermiss.models import (
     event_key,
     normalize_service_names,
     parse_get_events_response,
+    parse_step_id,
+    step_kind,
     strip_defaults,
 )
 import pytest
@@ -1050,3 +1054,36 @@ def test_last_error_and_success_missing_field_are_dropped(section: str) -> None:
     state = NotifierState.from_dict(data, TZ)
 
     assert getattr(state, section) is None
+
+
+@pytest.mark.parametrize(
+    ("step_id", "expected"),
+    [
+        ("o-15", ("o", -15)),
+        ("o0", ("o", 0)),
+        ("d1", ("d", 1)),
+        ("o", None),
+        ("", None),
+        ("x5", None),
+        ("oabc", None),
+        ("d", None),
+    ],
+)
+def test_parse_step_id_reads_the_grammar_of_the_rules(step_id: str, expected: tuple[str, int] | None) -> None:
+    """A step identifier is a kind prefix and an integer; anything else cannot be read."""
+    assert parse_step_id(step_id) == expected
+
+
+@pytest.mark.parametrize(
+    ("step_id", "expected"),
+    [("o-15", "o"), ("o0", "o"), ("d1", "d"), ("o", "o"), ("", ""), ("x5", "x"), ("oabc", "o"), ("d", "d")],
+)
+def test_step_kind_is_the_prefix_only(step_id: str, expected: str) -> None:
+    """The kind is the first character, whatever follows; an empty identifier has an empty kind."""
+    assert step_kind(step_id) == expected
+
+
+def test_step_ids_of_the_rules_are_read_back() -> None:
+    """The identifiers built by the rules are the ones ``parse_step_id`` reads, with the kind constants."""
+    assert parse_step_id(ReminderRule(-15, "x").step_id) == (STEP_TIMED, -15)
+    assert parse_step_id(AllDayRule(2, "x").step_id) == (STEP_ALL_DAY, 2)
