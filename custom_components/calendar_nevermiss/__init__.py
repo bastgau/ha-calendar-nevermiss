@@ -11,11 +11,11 @@ import logging
 from typing import TYPE_CHECKING
 
 from homeassistant.exceptions import ConfigEntryError, UnsupportedStorageVersionError
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from .catchup import apply_config
-from .const import DOMAIN
+from .const import DOMAIN, ISSUE_DATA_ENTRY_ID, ISSUE_UNSUPPORTED_STORAGE, unsupported_storage_issue_id
 from .coordinator import NeverMissConfigEntry, NeverMissCoordinator
 from .i18n import async_load_default_texts
 from .models import NotifierConfig
@@ -30,7 +30,7 @@ _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)  # type: ignore[no-untyped-call]  # pylint: disable=invalid-name
 
-# Empty until the sensor and binary sensor platforms exist (implementation items 14 and 15); then
+# Empty until the sensor and binary sensor platforms exist (implementation items 15 and 16); then
 # ``[Platform(name) for name in PLATFORMS]``.
 _PLATFORMS: list[Platform] = []
 
@@ -38,7 +38,7 @@ _PLATFORMS: list[Platform] = []
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:  # noqa: ARG001
     """Set up the integration (nothing is configured in YAML).
 
-    The four actions are registered here by ``services.async_register_services`` (implementation item 16).
+    The four actions are registered here by ``services.async_register_services`` (implementation item 17).
 
     Args:
         hass (HomeAssistant): The Home Assistant instance.
@@ -75,12 +75,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: NeverMissConfigEntry) ->
     try:
         state = await store.async_load(dt_util.get_default_time_zone())
     except UnsupportedStorageVersionError as err:
-        # Starting from an empty queue would overwrite a file a newer version can still read.
+        # Starting from an empty queue would overwrite a file a newer version can still read. An entry in error has no
+        # entities, so the way out is a Repairs issue, created before the raise: nothing runs after it.
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            unsupported_storage_issue_id(entry.entry_id),
+            config_entry_id=entry.entry_id,
+            data={ISSUE_DATA_ENTRY_ID: entry.entry_id},
+            is_fixable=True,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_UNSUPPORTED_STORAGE,
+            translation_placeholders={"title": entry.title, "storage_key": storage_key(entry.entry_id)},
+        )
         raise ConfigEntryError(
             translation_domain=DOMAIN,
             translation_key="unsupported_storage_version",
             translation_placeholders={"storage_key": storage_key(entry.entry_id)},
         ) from err
+    ir.async_delete_issue(hass, DOMAIN, unsupported_storage_issue_id(entry.entry_id))
 
     queued = len(state.pending) + len(state.missed)
     apply_config(state, config)
@@ -130,3 +144,5 @@ async def async_remove_entry(hass: HomeAssistant, entry: NeverMissConfigEntry) -
     if coordinator is not None:
         await coordinator.async_shutdown_save()
     await async_remove_store(hass, entry.entry_id)
+    # Home Assistant also clears the issues linked to the entry; deleting it here keeps the rule explicit.
+    ir.async_delete_issue(hass, DOMAIN, unsupported_storage_issue_id(entry.entry_id))
