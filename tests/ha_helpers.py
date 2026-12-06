@@ -12,7 +12,7 @@ from typing import Any
 from custom_components.calendar_nevermiss.calendar_reader import CalendarReadError
 from custom_components.calendar_nevermiss.const import DOMAIN
 from custom_components.calendar_nevermiss.coordinator import NeverMissCoordinator
-from custom_components.calendar_nevermiss.models import CalendarEventData, NotifierState
+from custom_components.calendar_nevermiss.models import CalendarEventData, NotifierState, event_key
 from custom_components.calendar_nevermiss.store import STORAGE_MINOR_VERSION, STORAGE_VERSION, storage_key
 from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -29,6 +29,14 @@ NOTIFY_NAMES = ("alice", "bob", "carol", "backup")
 # Europe/Paris is UTC+1 on this date: the event below runs from 08:00 to 09:00 UTC.
 START_UTC = "2027-03-10 08:00:00+00:00"
 EVENT = make_event(datetime(2027, 3, 10, 9, 0, tzinfo=TZ), summary="Meeting")
+KEY = event_key(CALENDAR, EVENT)
+
+# The event starts at 08:00 UTC. The default rules are o-15 (due 07:45) and o0 (due 08:00), each retried for 30 minutes.
+T_EARLY = "2027-03-10 07:30:00+00:00"
+T_BEFORE = "2027-03-10 07:50:00+00:00"
+T_START = "2027-03-10 08:00:30+00:00"
+NOTIFY_AT = datetime.fromisoformat("2027-03-10 07:45:00+00:00")
+EXPIRE_AT = datetime.fromisoformat("2027-03-10 08:15:00+00:00")
 
 # Texts that name their kind, so that a message tells which text was chosen.
 BASE_OPTIONS: dict[str, Any] = {
@@ -151,6 +159,20 @@ async def run_minutes(hass: HomeAssistant, freezer: FrozenDateTimeFactory, first
     """Fire the minute timer ``count`` times, at ``first`` and every minute after it."""
     for minute in range(count):
         await advance(hass, freezer, (first + timedelta(minutes=minute)).isoformat())
+
+
+async def run_to_missed(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, options: dict[str, Any] | None = None
+) -> NeverMissCoordinator:
+    """Set up at 08:00:30 with a 6 minute expiry and a fallback, then run the passes until the start step expires.
+
+    The services that fail must be set by the caller beforehand: the start step is delivered or not, then expires
+    at 08:06.
+    """
+    merged = {"expiry_minutes": 6, "fallback_recipients": ["backup"], **(options or {})}
+    _, coordinator = await setup_notifier(hass, freezer, T_START, merged)
+    await run_minutes(hass, freezer, datetime.fromisoformat("2027-03-10 08:01:00+00:00"), 6)
+    return coordinator
 
 
 def prefill_store(hass_storage: dict[str, Any], state: NotifierState, entry_id: str = ENTRY_ID) -> str:

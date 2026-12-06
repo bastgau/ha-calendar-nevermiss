@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from custom_components.calendar_nevermiss.const import CatchUp, KindMode
+from custom_components.calendar_nevermiss.const import DOMAIN, CatchUp, KindMode
 from custom_components.calendar_nevermiss.models import (
     AllDayRule,
     CalendarEventData,
@@ -19,6 +19,13 @@ from custom_components.calendar_nevermiss.models import (
 TZ = ZoneInfo("Europe/Paris")
 CALENDAR = "calendar.test"
 FIXTURES = Path(__file__).parent / "fixtures"
+COMPONENT = Path(__file__).parent.parent / "custom_components" / DOMAIN
+# The translation files by name: ``strings`` is the source, ``en`` and ``fr`` the translations.
+TRANSLATION_FILES = {
+    "strings": COMPONENT / "strings.json",
+    "en": COMPONENT / "translations" / "en.json",
+    "fr": COMPONENT / "translations" / "fr.json",
+}
 
 DEFAULT_TEXTS = DefaultTexts(
     reminder_before="Soon: {event_name}",
@@ -87,3 +94,23 @@ def make_event(
 def load_fixture(name: str) -> dict[str, Any]:
     """Return the JSON of a file of ``tests/fixtures``."""
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def load_translation(name: str) -> dict[str, Any]:
+    """Return the content of one translation file (``strings``, ``en`` or ``fr``)."""
+    return json.loads(TRANSLATION_FILES[name].read_text(encoding="utf-8"))
+
+
+def load_common(name: str) -> dict[str, str]:
+    """Return the ``common`` section (the default texts) of one translation file."""
+    return load_translation(name)["common"]
+
+
+def timed_items(*pairs: tuple[str, str]) -> list[dict[str, str]]:
+    """Return the items of the timed reminders field, as the object selector submits them."""
+    return [{"offset": left, "text": text} for left, text in pairs]
+
+
+def all_day_items(*pairs: tuple[str, str]) -> list[dict[str, str]]:
+    """Return the items of the all-day reminders field, as the object selector submits them."""
+    return [{"days": left, "text": text} for left, text in pairs]
