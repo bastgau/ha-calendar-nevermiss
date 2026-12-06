@@ -7,6 +7,7 @@ from custom_components.calendar_nevermiss.const import (
     CONF_ALL_DAY_REMINDERS,
     CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
+    CONF_MISSED_ENABLED,
     CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
     CONF_ONGOING_TEXT,
@@ -37,6 +38,7 @@ from custom_components.calendar_nevermiss.validation import (
     ERROR_INVALID_TEMPLATE,
     ERROR_MISSED_REQUIRES_DAY0,
     ERROR_MISSED_REQUIRES_START,
+    ERROR_MISSED_REQUIRES_ZERO,
     ERROR_NO_RECIPIENTS,
     ERROR_NO_REMINDERS,
     ERROR_NOTHING_TO_NOTIFY,
@@ -44,6 +46,7 @@ from custom_components.calendar_nevermiss.validation import (
     ERROR_UNKNOWN_MARKER,
     FieldError,
     OptionsInvalid,
+    _has_start_entry,
     format_all_day_reminders,
     format_days,
     format_duration_minutes,
@@ -55,7 +58,9 @@ from custom_components.calendar_nevermiss.validation import (
     parse_expiry_minutes,
     parse_reminders,
     validate_all_day,
+    validate_combination,
     validate_general,
+    validate_missed_enabled,
     validate_texts,
     validate_timed,
 )
@@ -954,24 +959,26 @@ def _all_day_input(all_day: Any = ALL_DAY, mode: Any = NOTIFY) -> dict[str, Any]
 @pytest.mark.parametrize("missed_enabled", [True, False])
 def test_validate_timed_ok(missed_enabled: bool) -> None:
     """Rules with a start step are valid whether notices are enabled or not."""
-    assert not validate_timed(_timed_input(), missed_enabled)
+    assert not validate_timed(_timed_input(), missed_enabled, all_day_mode=NOTIFY)
 
 
 def test_validate_timed_missed_requires_the_start_step() -> None:
     """With notices enabled, a timed rule at offset 0 is required."""
-    errors = validate_timed(_timed_input(timed_items(("-15", "before"), ("30", "after"))), missed_enabled=True)
+    errors = validate_timed(
+        _timed_input(timed_items(("-15", "before"), ("30", "after"))), missed_enabled=True, all_day_mode=NOTIFY
+    )
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
 
 
 def test_validate_timed_missed_disabled_needs_no_start_step() -> None:
     """Without notices, no entry is required at 0."""
-    assert not validate_timed(_timed_input(timed_items(("-15", "x"))), missed_enabled=False)
+    assert not validate_timed(_timed_input(timed_items(("-15", "x"))), missed_enabled=False, all_day_mode=NOTIFY)
 
 
 def test_validate_timed_ignored_without_the_field() -> None:
     """The reminders field may be absent altogether when timed events are ignored."""
-    assert not validate_timed({CONF_TIMED_MODE: "ignore"}, missed_enabled=True)
+    assert not validate_timed({CONF_TIMED_MODE: "ignore"}, missed_enabled=True, all_day_mode=NOTIFY)
 
 
 @pytest.mark.parametrize(
@@ -981,18 +988,22 @@ def test_validate_timed_empty_field_when_notified(reminders: Any) -> None:
     """An empty or absent timed field is a single ``no_reminders`` error (no missed error on top)."""
     expected = [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
 
-    assert validate_timed(_timed_input(reminders), missed_enabled=True) == expected
-    assert validate_timed({CONF_TIMED_MODE: "notify"}, missed_enabled=True) == expected
+    assert validate_timed(_timed_input(reminders), missed_enabled=True, all_day_mode=NOTIFY) == expected
+    assert validate_timed({CONF_TIMED_MODE: "notify"}, missed_enabled=True, all_day_mode=NOTIFY) == expected
 
 
 def test_validate_timed_mode_defaults_to_notify() -> None:
     """Without a mode the default (notify) applies, so the field is checked."""
-    assert validate_timed({CONF_REMINDERS: []}, missed_enabled=True) == [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
+    assert validate_timed({CONF_REMINDERS: []}, missed_enabled=True, all_day_mode=NOTIFY) == [
+        FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)
+    ]
 
 
 def test_validate_timed_item_errors_come_with_the_missed_rule() -> None:
     """Item errors are returned alongside the missed rule of the valid items."""
-    errors = validate_timed(_timed_input(timed_items(("bad", "x"), ("-5", "x"))), missed_enabled=True)
+    errors = validate_timed(
+        _timed_input(timed_items(("bad", "x"), ("-5", "x"))), missed_enabled=True, all_day_mode=NOTIFY
+    )
 
     assert [(error.field, error.code) for error in errors] == [
         (CONF_REMINDERS, ERROR_INVALID_LINE),
@@ -1003,27 +1014,33 @@ def test_validate_timed_item_errors_come_with_the_missed_rule() -> None:
 @pytest.mark.parametrize("start", ["0", "0min", "0h", "0d", "+0", "-0", "0j", "0h0", "0 min"])
 def test_validate_timed_missed_start_in_any_notation(start: str) -> None:
     """The start step is the offset 0, however it is written."""
-    assert not validate_timed(_timed_input(timed_items(("-15min", "before"), (start, "start"))), missed_enabled=True)
+    assert not validate_timed(
+        _timed_input(timed_items(("-15min", "before"), (start, "start"))), missed_enabled=True, all_day_mode=NOTIFY
+    )
 
 
 @pytest.mark.parametrize("left", ["15min", "1h", "-1d"])
 def test_validate_timed_missed_requires_start_with_durations(left: str) -> None:
     """A duration that is not zero does not satisfy the start requirement."""
-    errors = validate_timed(_timed_input(timed_items((left, "x"))), missed_enabled=True)
+    errors = validate_timed(_timed_input(timed_items((left, "x"))), missed_enabled=True, all_day_mode=NOTIFY)
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
 
 
 def test_validate_timed_a_start_item_without_a_text_does_not_satisfy_the_rule() -> None:
     """An item at 0 whose text is empty is an error of its own and is not a start step: the missed rule applies too."""
-    errors = validate_timed(_timed_input(timed_items(("-15", "x"), ("0", ""))), missed_enabled=True)
+    errors = validate_timed(
+        _timed_input(timed_items(("-15", "x"), ("0", ""))), missed_enabled=True, all_day_mode=NOTIFY
+    )
 
     assert [error.code for error in errors] == [ERROR_EMPTY_TEXT, ERROR_MISSED_REQUIRES_START]
 
 
 def test_validate_timed_duration_errors_use_the_readable_value() -> None:
     """Out-of-bounds and duplicate offsets are shown in the notation of the form."""
-    errors = validate_timed(_timed_input(timed_items(("8d", "a"), ("0", "b"), ("0h", "c"))), missed_enabled=True)
+    errors = validate_timed(
+        _timed_input(timed_items(("8d", "a"), ("0", "b"), ("0h", "c"))), missed_enabled=True, all_day_mode=NOTIFY
+    )
 
     assert errors == [
         FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": "8d"}),
@@ -1033,7 +1050,7 @@ def test_validate_timed_duration_errors_use_the_readable_value() -> None:
 
 def test_validate_timed_text_errors_are_on_the_reminders_field() -> None:
     """A wrong text is reported on the reminders field, with the placeholders of the error."""
-    errors = validate_timed(_timed_input(timed_items(("0", "{nope}"))), missed_enabled=True)
+    errors = validate_timed(_timed_input(timed_items(("0", "{nope}"))), missed_enabled=True, all_day_mode=NOTIFY)
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_UNKNOWN_MARKER, {"marker": "nope"})]
 
@@ -1058,7 +1075,7 @@ def test_validate_ignored_kind_skips_parsing_and_the_start_rule(
 ) -> None:
     """When a kind of event is ignored (the other one notified), its field is neither parsed nor held to the start rule."""
     if kind == "timed":
-        assert not validate_timed(_timed_input(reminders[kind], mode), missed_enabled=True)
+        assert not validate_timed(_timed_input(reminders[kind], mode), missed_enabled=True, all_day_mode=NOTIFY)
     else:
         assert not validate_all_day(_all_day_input(reminders[kind], mode), missed_enabled=True, timed_mode=NOTIFY)
 
@@ -1197,3 +1214,211 @@ def test_validate_texts_reports_every_text() -> None:
     errors = validate_texts({CONF_MISSED_TEXT: "{nope}", CONF_TITLE_TEXT: "", CONF_PAST_TEXT: "ok"})
 
     assert [error.field for error in errors] == [CONF_TITLE_TEXT, CONF_MISSED_TEXT]
+
+
+# --- validate_timed: both kinds ignored --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("missed_enabled", [True, False])
+def test_validate_timed_ignored_with_all_day_ignored_is_nothing_to_notify(missed_enabled: bool) -> None:
+    """Timed events ignored while all-day events are ignored too: ``nothing_to_notify`` on the timed mode."""
+    errors = validate_timed(_timed_input(None, IGNORE), missed_enabled, all_day_mode=IGNORE)
+
+    assert errors == [FieldError(CONF_TIMED_MODE, ERROR_NOTHING_TO_NOTIFY)]
+
+
+@pytest.mark.parametrize("missed_enabled", [True, False])
+def test_validate_timed_ignored_with_all_day_notified_is_valid(missed_enabled: bool) -> None:
+    """Timed events ignored while all-day events are notified: nothing to say, whatever the field holds."""
+    assert not validate_timed(_timed_input("garbage", IGNORE), missed_enabled, all_day_mode=NOTIFY)
+
+
+@pytest.mark.parametrize("all_day_mode", [NOTIFY, IGNORE])
+def test_validate_timed_notified_does_not_depend_on_the_all_day_mode(all_day_mode: KindMode) -> None:
+    """Notified timed events keep their own checks, whatever the mode of the all-day events."""
+    assert not validate_timed(_timed_input(), missed_enabled=True, all_day_mode=all_day_mode)
+    errors = validate_timed(_timed_input(timed_items(("-15", "x"))), missed_enabled=True, all_day_mode=all_day_mode)
+    assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
+
+
+# --- the cross-page rules on stored options --------------------------------------------------------------------------
+
+STORED_TIMED = [{"offset": -15, "text": "a"}, {"offset": 0, "text": "b"}]
+STORED_ALL_DAY = [{"days": 1, "text": "a"}, {"days": 0, "text": "b"}]
+NO_START_TIMED = [{"offset": -15, "text": "a"}]
+NO_START_ALL_DAY = [{"days": 1, "text": "a"}]
+
+
+def _stored(**overrides: Any) -> dict[str, Any]:
+    """Return valid options in stored shape (both kinds notified, notices on), with some keys replaced."""
+    options: dict[str, Any] = {
+        "missed_enabled": True,
+        "timed_mode": "notify",
+        "all_day_mode": "notify",
+        "reminders": STORED_TIMED,
+        "all_day_reminders": STORED_ALL_DAY,
+    }
+    options.update(overrides)
+    return options
+
+
+@pytest.mark.parametrize(
+    ("rules", "expected"),
+    [
+        ([{"offset": 0, "text": "x"}], True),
+        ([{"offset": -15, "text": "x"}, {"offset": 0, "text": "y"}], True),
+        ([{"offset": 0}], True),
+        ([{"offset": -15, "text": "x"}], False),
+        ([], False),
+        ([{"offset": False, "text": "x"}], False),
+        ([{"offset": 0.0, "text": "x"}], False),
+        ([{"offset": "0", "text": "x"}], False),
+        ([{"offset": None}], False),
+        ([{"days": 0, "text": "x"}], False),
+        ([5, "0", None, ["offset", 0]], False),
+        ([5, {"offset": 0}], True),
+        ({"offset": 0}, False),
+        ("offset 0", False),
+        (None, False),
+    ],
+    ids=[
+        "single",
+        "among_others",
+        "no_text",
+        "no_zero",
+        "empty",
+        "bool_is_not_zero",
+        "float_is_not_zero",
+        "string_is_not_zero",
+        "none",
+        "other_key",
+        "not_mappings",
+        "mapping_after_junk",
+        "mapping_not_list",
+        "string",
+        "none_value",
+    ],
+)
+def test_has_start_entry(rules: Any, expected: bool) -> None:
+    """Only a list holding a mapping whose key is the integer 0 has a start entry; anything malformed does not."""
+    assert _has_start_entry(rules, "offset") is expected
+
+
+def test_has_start_entry_reads_the_given_key() -> None:
+    """The key is a parameter: ``days`` for the all-day rules."""
+    assert _has_start_entry([{"days": 0, "text": "x"}], "days") is True
+    assert _has_start_entry([{"days": 1, "text": "x"}], "days") is False
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        _stored(),
+        _stored(missed_enabled=False, reminders=NO_START_TIMED, all_day_reminders=NO_START_ALL_DAY),
+        _stored(timed_mode="ignore", reminders=NO_START_TIMED),
+        _stored(all_day_mode="ignore", all_day_reminders=NO_START_ALL_DAY),
+        _stored(timed_mode="ignore", reminders="garbage"),
+    ],
+    ids=["valid", "missed_off", "timed_ignored", "all_day_ignored", "ignored_garbage"],
+)
+def test_validate_missed_enabled_ok(options: dict[str, Any]) -> None:
+    """Notices off, or a start entry on every notified kind: no error (an ignored kind needs none)."""
+    assert not validate_missed_enabled(options)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        _stored(reminders=NO_START_TIMED),
+        _stored(all_day_reminders=NO_START_ALL_DAY),
+        _stored(reminders=NO_START_TIMED, all_day_reminders=NO_START_ALL_DAY),
+        _stored(reminders=[{"offset": False, "text": "x"}]),
+        _stored(reminders=[{"offset": 0.0, "text": "x"}]),
+        _stored(all_day_reminders=[{"days": False, "text": "x"}]),
+        _stored(reminders=[5]),
+        _stored(all_day_reminders="garbage"),
+        _stored(reminders=None),
+        _stored(timed_mode="ignore", reminders="garbage", all_day_reminders=NO_START_ALL_DAY),
+        {"missed_enabled": True, "reminders": NO_START_TIMED},
+    ],
+    ids=[
+        "timed_missing",
+        "all_day_missing",
+        "both_missing",
+        "bool_offset",
+        "float_offset",
+        "bool_days",
+        "not_a_mapping",
+        "not_a_list",
+        "none",
+        "other_kind_ignored",
+        "defaulted_modes",
+    ],
+)
+def test_validate_missed_enabled_requires_a_start_entry_on_each_notified_kind(options: dict[str, Any]) -> None:
+    """One error on ``missed_enabled``, without placeholder, however many entries are missing."""
+    assert validate_missed_enabled(options) == [FieldError(CONF_MISSED_ENABLED, ERROR_MISSED_REQUIRES_ZERO)]
+
+
+def test_validate_missed_enabled_notices_default_to_on() -> None:
+    """The switch missing from the options counts as on (the default), the rules missing as absent."""
+    assert validate_missed_enabled({}) == [FieldError(CONF_MISSED_ENABLED, ERROR_MISSED_REQUIRES_ZERO)]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        _stored(),
+        _stored(missed_enabled=False, reminders=NO_START_TIMED, all_day_reminders=NO_START_ALL_DAY),
+        _stored(timed_mode="ignore", reminders=NO_START_TIMED),
+        _stored(all_day_mode="ignore", all_day_reminders=NO_START_ALL_DAY),
+    ],
+    ids=["valid", "missed_off", "timed_ignored", "all_day_ignored"],
+)
+def test_validate_combination_ok(options: dict[str, Any]) -> None:
+    """A valid combination gives no error."""
+    assert not validate_combination(options)
+
+
+def test_validate_combination_defaults_are_valid_only_with_their_rules() -> None:
+    """Nothing stored: both kinds notified and notices on, so both start entries are missing."""
+    assert validate_combination({}) == [
+        FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START),
+        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0),
+    ]
+
+
+@pytest.mark.parametrize("missed_enabled", [True, False])
+def test_validate_combination_both_ignored(missed_enabled: bool) -> None:
+    """Both kinds ignored: ``nothing_to_notify`` on the all-day mode, and no missed error (nothing is notified)."""
+    options = _stored(missed_enabled=missed_enabled, timed_mode="ignore", all_day_mode="ignore", reminders=[])
+
+    assert validate_combination(options) == [FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"reminders": NO_START_TIMED}, [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]),
+        ({"all_day_reminders": NO_START_ALL_DAY}, [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0)]),
+        (
+            {"reminders": NO_START_TIMED, "all_day_reminders": NO_START_ALL_DAY},
+            [
+                FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START),
+                FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0),
+            ],
+        ),
+        ({"reminders": NO_START_TIMED, "missed_enabled": False}, []),
+    ],
+    ids=["timed", "all_day", "both", "missed_off"],
+)
+def test_validate_combination_missing_start_entries(overrides: dict[str, Any], expected: list[FieldError]) -> None:
+    """A missing start entry is reported on its own field, the timed one first, none when notices are off."""
+    assert validate_combination(_stored(**overrides)) == expected
+
+
+def test_validate_combination_an_ignored_kind_reports_only_the_other() -> None:
+    """With one kind ignored the missed rule is held for the notified kind alone (the three errors never come together)."""
+    options = _stored(reminders=NO_START_TIMED, all_day_reminders=NO_START_ALL_DAY, timed_mode="ignore")
+
+    assert validate_combination(options) == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0)]
