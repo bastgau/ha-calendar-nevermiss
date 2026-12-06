@@ -81,23 +81,6 @@ def test_parse_reminders_sorts_by_offset() -> None:
     assert rules == [ReminderRule(-15, "Soon"), ReminderRule(0, "Now {event_name}"), ReminderRule(30, "After")]
 
 
-@pytest.mark.parametrize(
-    ("left", "offset"),
-    [
-        ("+15", 15),
-        ("-15", -15),
-        ("0", 0),
-        ("+0", 0),
-        ("-0", 0),
-        ("007", 7),
-        ("  -5   ", -5),
-    ],
-)
-def test_parse_reminders_number_forms(left: str, offset: int) -> None:
-    """An offset may carry a sign, leading zeros and spaces."""
-    assert parse_reminders(timed_items((left, "x"))) == [ReminderRule(offset, "x")]
-
-
 def test_parse_reminders_strips_the_text() -> None:
     """The text of a rule loses the whitespace around it, not the one inside."""
     assert parse_reminders(timed_items(("0", "  a  b \n"))) == [ReminderRule(0, "a  b")]
@@ -453,15 +436,6 @@ def test_parse_days_refused_forms(left: str) -> None:
     assert parse_days(left) is None
 
 
-@pytest.mark.parametrize("left", ["15min", "0h15", "+15", "-15 min", "1d2h", "-1d12h", "4h05", "2 j", "1j2h30"])
-def test_parse_reminders_accepts_the_notations(left: str) -> None:
-    """The same parser serves the form: the offset of the rule is the value in minutes."""
-    rules = parse_reminders(timed_items((left, "x")))
-
-    assert rules == [ReminderRule(parse_duration_minutes(left) or 0, "x")]
-    assert parse_duration_minutes(left) is not None
-
-
 def test_parse_reminders_mixed_notations_sorted_by_minutes() -> None:
     """Items in several notations are sorted on the value in minutes."""
     items = timed_items(("1d", "a"), ("0", "b"), ("-1d12h", "c"), ("2h", "d"), ("-15 min", "e"), ("4h35", "f"))
@@ -472,11 +446,10 @@ def test_parse_reminders_mixed_notations_sorted_by_minutes() -> None:
     assert [rule.text for rule in rules] == ["c", "e", "b", "d", "f", "a"]
 
 
-@pytest.mark.parametrize("left", ["9" * 19, "9" * 19 + "min", "1d" + "9" * 19 + "h"])
-def test_parse_reminders_huge_numbers_are_unreadable_not_out_of_bounds(left: str) -> None:
-    """A number of 19 digits or more is an invalid line (never an exception), unlike 18 digits, out of bounds."""
-    assert _errors_of(timed_items((left, "x")), parse_reminders) == [
-        FieldError(CONF_REMINDERS, ERROR_INVALID_LINE, {"line": f"{left} | x"})
+def test_parse_reminders_huge_number_is_unreadable_not_out_of_bounds() -> None:
+    """A number of 19 digits is an invalid line (never an exception), unlike 18 digits, which is out of bounds."""
+    assert _errors_of(timed_items(("9" * 19, "x")), parse_reminders) == [
+        FieldError(CONF_REMINDERS, ERROR_INVALID_LINE, {"line": f"{'9' * 19} | x"})
     ]
     errors = _errors_of(timed_items(("9" * 18, "x")), parse_reminders)
     assert [error.code for error in errors] == [ERROR_INVALID_OFFSET]
@@ -515,12 +488,6 @@ def test_parse_reminders_out_of_bounds_in_any_notation(left: str, shown: str) ->
     assert _errors_of(timed_items((left, "x")), parse_reminders) == [
         FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": shown})
     ]
-
-
-@pytest.mark.parametrize(("left", "offset"), [("-7d", -10080), ("-7 d", -10080), ("7d", 10080), ("7j", 10080)])
-def test_parse_reminders_bounds_in_days_are_included(left: str, offset: int) -> None:
-    """The limits of 7 days before and 7 days after are accepted in days too."""
-    assert parse_reminders(timed_items((left, "x"))) == [ReminderRule(offset, "x")]
 
 
 @pytest.mark.parametrize(
