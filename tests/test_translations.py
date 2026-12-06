@@ -9,6 +9,9 @@ from custom_components.calendar_nevermiss import validation
 from custom_components.calendar_nevermiss.const import (
     DOMAIN,
     ISSUE_UNSUPPORTED_STORAGE,
+    ITEM_DAYS,
+    ITEM_OFFSET,
+    ITEM_TEXT,
     SERVICE_CLEAR_QUEUE,
     SERVICE_RESEND,
     SERVICE_RUN_NOW,
@@ -54,6 +57,9 @@ OPTIONS_STEPS = {
     "all_day": {"all_day_mode", "all_day_ignored_log", "all_day_time", "all_day_reminders"},
     "texts": {"title_text", "ongoing_text", "past_text", "missed_text"},
 }
+# The two reminder lists (object selectors): the key of the field, which is also its translation key, and the fields of
+# one item (the duration, then the text).
+REMINDER_SELECTORS = {"reminders": (ITEM_OFFSET, ITEM_TEXT), "all_day_reminders": (ITEM_DAYS, ITEM_TEXT)}
 # The only error code of the options flow that does not come from validation.py.
 FLOW_ERRORS = {"unknown_service"}
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
@@ -313,3 +319,72 @@ def test_the_config_flow_keeps_its_one_form(name: str) -> None:
 
     assert set(config["step"]) == {"user"}
     assert set(config["error"]) == {"no_recipients", "invalid_service", "unknown_service", "fallback_overlap"}
+
+
+# --- the reminder lists (object selectors) ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("selector", REMINDER_SELECTORS)
+def test_the_reminder_selectors_name_and_describe_each_field_of_an_item(name: str, selector: str) -> None:
+    """Each field of an item (duration and text) has a name and a description, and nothing else is translated."""
+    translated = _load(name)["selector"][selector]
+
+    assert set(translated) == {"fields"}
+    assert set(translated["fields"]) == set(REMINDER_SELECTORS[selector])
+    for field, texts in translated["fields"].items():
+        assert set(texts) == {"name", "description"}, f"{selector}.{field}"
+        assert texts["name"].strip(), f"{selector}.{field}"
+        assert texts["description"].strip(), f"{selector}.{field}"
+
+
+@pytest.mark.parametrize("selector", REMINDER_SELECTORS)
+@pytest.mark.parametrize("name", ["strings", "fr"])
+def test_the_reminder_selector_strings_are_the_keys_of_english(name: str, selector: str) -> None:
+    """The selector texts exist under the same paths in every file (``strings.json`` holds the English ones)."""
+    english = _flatten(_load("en")["selector"][selector])
+    other = _flatten(_load(name)["selector"][selector])
+
+    assert set(other) == set(english)
+    assert set(english) == {
+        f"fields.{field}.{leaf}" for field in REMINDER_SELECTORS[selector] for leaf in ("name", "description")
+    }
+
+
+@pytest.mark.parametrize("selector", REMINDER_SELECTORS)
+def test_the_reminder_selector_strings_of_strings_json_are_the_english_ones(selector: str) -> None:
+    """``strings.json`` and ``en.json`` agree on the two reminder selectors."""
+    assert _load("strings")["selector"][selector] == _load("en")["selector"][selector]
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize("selector", REMINDER_SELECTORS)
+def test_the_reminder_selector_strings_have_no_placeholder(name: str, selector: str) -> None:
+    """A selector string is not filled by the integration: it holds no ``{placeholder}``."""
+    flat = _flatten(_load(name)["selector"][selector])
+
+    assert {path: _placeholders(text) for path, text in flat.items() if _placeholders(text)} == {}
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+def test_the_selectors_of_the_options_flow_are_all_translated(name: str) -> None:
+    """The translated selectors are the two modes, the catch-up list and the two reminder lists, nothing else."""
+    selectors = _load(name)["selector"]
+
+    assert set(selectors) == {"timed_mode", "all_day_mode", "catch_up", *REMINDER_SELECTORS}
+
+
+@pytest.mark.parametrize("name", ["strings", "en", "fr"])
+@pytest.mark.parametrize(("step", "selector"), [("reminders", "reminders"), ("all_day", "all_day_reminders")])
+def test_the_reminder_fields_of_the_forms_are_labelled_as_lists(name: str, step: str, selector: str) -> None:
+    """The label of a reminder field in its form and the key of its selector are the same name."""
+    steps = _load(name)["options"]["step"]
+
+    assert selector in steps[step]["data"]
+    assert selector in steps[step]["data_description"]
+    assert selector in _load(name)["selector"]
+
+
+def test_the_item_keys_are_the_stored_keys() -> None:
+    """The keys of an item are the keys of the stored rules."""
+    assert (ITEM_OFFSET, ITEM_DAYS, ITEM_TEXT) == ("offset", "days", "text")
