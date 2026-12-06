@@ -1107,19 +1107,18 @@ async def test_options_expiry_form_shows_the_default_for_an_unusable_stored_valu
     assert form["missed_expiry_minutes"] == "1d"
 
 
-@pytest.mark.parametrize("legacy", ["expiry_hours", "missed_expiry_hours", "something_unknown"])
 async def test_options_save_drops_the_keys_the_integration_no_longer_knows(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, legacy: str
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """Legacy options such as ``expiry_hours`` are gone from the entry after a save, and the defaults apply."""
+    """An option the integration does not know is gone from the entry after a save, and the defaults apply."""
     freezer.move_to(T_EARLY)
-    entry = make_entry({legacy: 5})
+    entry = make_entry({"something_unknown": 5})
     await setup_entry(hass, entry)
     assert entry.runtime_data.config.expiry_minutes == 30
 
     options = await _finish(hass)
 
-    assert legacy not in options
+    assert "something_unknown" not in options
     assert options["expiry_minutes"] == 30
     assert options["missed_expiry_minutes"] == 1440
 

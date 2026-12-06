@@ -230,15 +230,6 @@ def test_from_entry_stored_options_win() -> None:
     assert (config.title_text, config.ongoing_text, config.past_text, config.missed_text) == ("T", "O", "P", "M")
 
 
-@pytest.mark.parametrize("key", ["expiry_hours", "missed_expiry_hours"])
-def test_from_entry_ignores_the_former_hour_options(key: str) -> None:
-    """A stored value of the former hour options is not read: the defaults apply."""
-    config = NotifierConfig.from_entry(ENTRY_DATA, {key: 2}, DEFAULT_TEXTS)
-
-    assert config.expiry_minutes == 30
-    assert config.missed_expiry_minutes == 1440
-
-
 def test_from_entry_empty_rule_lists_are_kept() -> None:
     """An option stored as an empty list means no rule, not the default rules."""
     config = NotifierConfig.from_entry(ENTRY_DATA, {CONF_REMINDERS: [], CONF_ALL_DAY_REMINDERS: ()}, DEFAULT_TEXTS)

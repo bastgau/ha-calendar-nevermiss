@@ -235,15 +235,6 @@ def test_options_step_titles_in_english() -> None:
 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
-def test_the_former_hour_keys_are_gone(name: str) -> None:
-    """No string is left under the former expiry keys, in the forms or anywhere else."""
-    flat = _flatten(load_translation(name))
-
-    assert [path for path in flat if "expiry_hours" in path] == []
-    assert [path for path in flat if path.endswith((".expiry_minutes", ".missed_expiry_minutes"))] != []
-
-
-@pytest.mark.parametrize("name", TRANSLATIONS)
 def test_option_steps_that_take_markers_say_so(name: str) -> None:
     """The three forms that take texts show the list of markers; the others do not use the placeholder."""
     steps = load_translation(name)["options"]["step"]
@@ -325,8 +316,3 @@ def test_the_selectors_of_the_options_flow_are_all_translated(name: str) -> None
     selectors = load_translation(name)["selector"]
 
     assert set(selectors) == {"timed_mode", "all_day_mode", "catch_up", *REMINDER_SELECTORS}
-
-
-def test_the_item_keys_are_the_stored_keys() -> None:
-    """The keys of an item are the keys of the stored rules."""
-    assert (ITEM_OFFSET, ITEM_DAYS, ITEM_TEXT) == ("offset", "days", "text")

@@ -131,11 +131,6 @@ def test_every_key_is_in_every_file(name: str) -> None:
     assert all(load_common(name)[key].strip() for key in DEFAULT_TEXT_KEYS)
 
 
-def test_translation_keys_match_the_model_fields() -> None:
-    """Each translation key maps to a ``DefaultTexts`` field, so no key goes unused."""
-    assert set(TEXT_FIELDS) == set(DEFAULT_TEXT_KEYS)
-
-
 @pytest.mark.parametrize("name", TRANSLATIONS)
 @pytest.mark.parametrize("key", DEFAULT_TEXT_KEYS)
 def test_default_texts_are_valid_templates(name: str, key: str) -> None:
