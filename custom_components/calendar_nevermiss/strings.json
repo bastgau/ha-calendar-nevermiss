@@ -114,9 +114,90 @@
     "test_notification_title": "Calendar NeverMiss",
     "test_notification_message": "Test notification for {calendar_name}."
   },
+  "entity": {
+    "sensor": {
+      "pending": {
+        "name": "Pending reminders"
+      },
+      "last_error": {
+        "name": "Last error"
+      },
+      "last_success": {
+        "name": "Last reminder sent"
+      }
+    },
+    "binary_sensor": {
+      "send_problem": {
+        "name": "Send problem"
+      }
+    }
+  },
   "exceptions": {
+    "entry_not_found": {
+      "message": "No Calendar NeverMiss notifier has the id {entry_id}."
+    },
+    "entry_not_loaded": {
+      "message": "The notifier \"{title}\" is not loaded."
+    },
+    "nothing_to_resend": {
+      "message": "Nothing to resend: no record of this reminder was found."
+    },
     "unsupported_storage_version": {
       "message": "The stored data of this notifier ({storage_key}) was written by a newer version of the integration and cannot be read. Install that version again, or purge the data from Settings > Repairs."
+    }
+  },
+  "services": {
+    "run_now": {
+      "name": "Run now",
+      "description": "Reads the calendar and sends what is due now, without waiting for the next minute.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notifier",
+          "description": "The notifier to run. Every loaded notifier runs when left empty."
+        }
+      }
+    },
+    "resend": {
+      "name": "Resend a reminder",
+      "description": "Forgets that a reminder was handled so that it is sent again, if it is still due.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notifier",
+          "description": "The notifier that sent the reminder."
+        },
+        "event_key": {
+          "name": "Event key",
+          "description": "The key of the event, as shown in the attributes of the pending reminders sensor or in the bus events."
+        },
+        "step_id": {
+          "name": "Reminder",
+          "description": "The identifier of the reminder, for example o-15 (15 minutes before) or d0 (all-day event, same day)."
+        },
+        "recipient": {
+          "name": "Recipient",
+          "description": "The notify service, without the notify. prefix. Every recipient when left empty."
+        }
+      }
+    },
+    "clear_queue": {
+      "name": "Clear the queue",
+      "description": "Removes every pending reminder and every missed notice. The reminders removed are not queued again.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notifier",
+          "description": "The notifier whose queue is cleared."
+        }
+      }
+    },
+    "test_notification": {
+      "name": "Send a test notification",
+      "description": "Sends a test message to every recipient and fallback recipient, outside the queue, and returns the result for each one.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notifier",
+          "description": "The notifier to test."
+        }
+      }
     }
   },
   "issues": {

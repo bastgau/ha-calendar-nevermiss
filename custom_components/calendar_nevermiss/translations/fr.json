@@ -114,9 +114,90 @@
     "test_notification_title": "Calendar NeverMiss",
     "test_notification_message": "Notification de test pour {calendar_name}."
   },
+  "entity": {
+    "sensor": {
+      "pending": {
+        "name": "Rappels en attente"
+      },
+      "last_error": {
+        "name": "Dernière erreur"
+      },
+      "last_success": {
+        "name": "Dernier rappel envoyé"
+      }
+    },
+    "binary_sensor": {
+      "send_problem": {
+        "name": "Problème d'envoi"
+      }
+    }
+  },
   "exceptions": {
+    "entry_not_found": {
+      "message": "Aucun notificateur Calendar NeverMiss n'a l'identifiant {entry_id}."
+    },
+    "entry_not_loaded": {
+      "message": "Le notificateur « {title} » n'est pas chargé."
+    },
+    "nothing_to_resend": {
+      "message": "Rien à renvoyer : aucune trace de ce rappel n'a été trouvée."
+    },
     "unsupported_storage_version": {
       "message": "Les données enregistrées de ce notificateur ({storage_key}) ont été écrites par une version plus récente de l'intégration et ne peuvent pas être lues. Réinstallez cette version, ou purgez les données depuis Paramètres > Réparations."
+    }
+  },
+  "services": {
+    "run_now": {
+      "name": "Exécuter maintenant",
+      "description": "Lit l'agenda et envoie ce qui est dû maintenant, sans attendre la minute suivante.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notificateur",
+          "description": "Le notificateur à exécuter. Tous les notificateurs chargés s'exécutent si ce champ est vide."
+        }
+      }
+    },
+    "resend": {
+      "name": "Renvoyer un rappel",
+      "description": "Oublie qu'un rappel a été traité pour qu'il soit renvoyé, s'il est encore dû.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notificateur",
+          "description": "Le notificateur qui a envoyé le rappel."
+        },
+        "event_key": {
+          "name": "Clé de l'événement",
+          "description": "La clé de l'événement, visible dans les attributs du capteur des rappels en attente ou dans les événements du bus."
+        },
+        "step_id": {
+          "name": "Rappel",
+          "description": "L'identifiant du rappel, par exemple o-15 (15 minutes avant) ou d0 (événement sur la journée, le jour même)."
+        },
+        "recipient": {
+          "name": "Destinataire",
+          "description": "Le service notify, sans le préfixe notify. Tous les destinataires si ce champ est vide."
+        }
+      }
+    },
+    "clear_queue": {
+      "name": "Vider la file d'attente",
+      "description": "Supprime tous les rappels en attente et tous les avis manqués. Les rappels supprimés ne sont pas remis en file d'attente.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notificateur",
+          "description": "Le notificateur dont la file d'attente est vidée."
+        }
+      }
+    },
+    "test_notification": {
+      "name": "Envoyer une notification de test",
+      "description": "Envoie un message de test à chaque destinataire et destinataire de secours, hors de la file d'attente, et renvoie le résultat pour chacun.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notificateur",
+          "description": "Le notificateur à tester."
+        }
+      }
     }
   },
   "issues": {
