@@ -7,7 +7,7 @@ receive; time is frozen, and a pass is started either by the timers (``async_fir
 # pylint: disable=protected-access,too-many-arguments,too-many-positional-arguments
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -23,7 +23,7 @@ from custom_components.calendar_nevermiss.const import (
     Outcome,
 )
 from custom_components.calendar_nevermiss.coordinator import NeverMissCoordinator
-from custom_components.calendar_nevermiss.models import NotifierState, PendingItem, event_key
+from custom_components.calendar_nevermiss.models import MissedNotice, NotifierState, PendingItem, event_key
 from custom_components.calendar_nevermiss.sender import async_send
 from custom_components.calendar_nevermiss.store import storage_key
 from freezegun.api import FrozenDateTimeFactory
@@ -58,7 +58,7 @@ KEY = event_key(CALENDAR, EVENT)
 T_EARLY = "2027-03-10 07:30:00+00:00"
 T_BEFORE = "2027-03-10 07:50:00+00:00"
 T_START = "2027-03-10 08:00:30+00:00"
-# With ``expiry_hours`` 0.1 (6 minutes) the start step, due at 08:00, expires here.
+# With ``expiry_minutes`` 6 the start step, due at 08:00, expires here.
 T_START_EXPIRED = "2027-03-10 08:06:00+00:00"
 
 # The two options that turn the all-day and missed machinery off, for the tests of one step.
@@ -96,7 +96,7 @@ async def _run_to_missed(
     The services that fail must be set by the caller beforehand: the start step is delivered or not, then expires
     at 08:06.
     """
-    merged = {"expiry_hours": 0.1, "fallback_recipients": ["backup"], **(options or {})}
+    merged = {"expiry_minutes": 6, "fallback_recipients": ["backup"], **(options or {})}
     _, coordinator = await setup_notifier(hass, freezer, T_START, merged)
     await run_minutes(hass, freezer, _at("2027-03-10 08:01:00+00:00"), 6)
     return coordinator
@@ -372,7 +372,7 @@ async def test_expired_step_that_is_not_the_start_creates_no_notice(
     notify.failing["alice"] = "offline"
     expired = record_events(hass, EVENT_EXPIRED)
 
-    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {"expiry_hours": 0.1})
+    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {"expiry_minutes": 6})
     await run_minutes(hass, freezer, _at("2027-03-10 07:51:00+00:00"), 6)
 
     assert [(_data(event)["step_id"], _data(event)["notice_created"]) for event in expired] == [("o-15", False)]
@@ -389,7 +389,7 @@ async def test_missed_notice_expires_with_its_own_lifetime(
     """A notice that cannot be delivered is retried for its own lifetime, then dropped with a warning and an event."""
     notify.failing["alice"] = "offline"
     expired = record_events(hass, EVENT_EXPIRED)
-    coordinator = await _run_to_missed(hass, freezer, {"missed_expiry_hours": 0.1})
+    coordinator = await _run_to_missed(hass, freezer, {"missed_expiry_minutes": 6})
     assert list(coordinator.state.missed) == [(KEY, "o0", "alice")]
 
     await run_minutes(hass, freezer, _at("2027-03-10 08:07:00+00:00"), 6)
@@ -601,7 +601,7 @@ async def test_text_follows_the_status_of_the_event(
     """An early step uses its own text before the event, the ongoing text once started, the past text once ended."""
     calendar.events = [make_event(datetime(2027, 3, 10, 9, 0, tzinfo=TZ), end, summary="Meeting")]
 
-    await setup_notifier(hass, freezer, now, {**ONLY_EARLY_STEP, "expiry_hours": 1})
+    await setup_notifier(hass, freezer, now, {**ONLY_EARLY_STEP, "expiry_minutes": 60})
 
     assert [message.message for message in notify.to("alice")] == [expected]
 
@@ -1319,3 +1319,207 @@ async def test_start_after_the_timers_were_cancelled_does_nothing(
 
     assert coordinator._unsub_tick is None
     assert calendar.calls == calls
+
+
+# --- ignored events ---------------------------------------------------------------------------------------------------
+
+ALL_DAY_EVENT = make_event(date(2027, 3, 10), summary="Public holiday", all_day=True)
+
+
+def _ignored_logs(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """Return the info lines the coordinator wrote about ignored events."""
+    return [
+        record
+        for record in caplog.records
+        if record.name == COORDINATOR_LOGGER and record.levelno == logging.INFO and "Ignored" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("options", "title", "kind", "start"),
+    [
+        (
+            {"timed_mode": "ignore", "timed_ignored_log": True},
+            "Meeting",
+            "timed",
+            "2027-03-10T09:00:00+01:00",
+        ),
+        (
+            {"all_day_mode": "ignore", "all_day_ignored_log": True},
+            "Public holiday",
+            "all-day",
+            "2027-03-10",
+        ),
+    ],
+    ids=["timed", "all_day"],
+)
+async def test_ignored_event_is_logged_with_its_title_start_and_kind(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+    options: dict[str, Any],
+    title: str,
+    kind: str,
+    start: str,
+) -> None:
+    """An event of an ignored kind with its log flag on is logged at info: title, start (local) and kind, no recipient."""
+    caplog.set_level(logging.INFO, logger=COORDINATOR_LOGGER)
+    calendar.events = [EVENT, ALL_DAY_EVENT]
+
+    await setup_notifier(hass, freezer, T_EARLY, {**options, "recipients": ["alice", "bob"]})
+
+    (record,) = _ignored_logs(caplog)
+    assert record.getMessage() == f'Ignored {kind} event "{title}" starting {start}'
+    assert "alice" not in caplog.text
+    assert "bob" not in caplog.text
+
+
+async def test_both_kinds_ignored_are_each_logged_once(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With both kinds ignored and logged, each event gets its own line, and nothing is sent."""
+    caplog.set_level(logging.INFO, logger=COORDINATOR_LOGGER)
+    calendar.events = [EVENT, ALL_DAY_EVENT]
+    options = {
+        "timed_mode": "ignore",
+        "timed_ignored_log": True,
+        "all_day_mode": "ignore",
+        "all_day_ignored_log": True,
+    }
+
+    await setup_notifier(hass, freezer, T_EARLY, options)
+    await advance(hass, freezer, T_START)
+
+    assert sorted(record.getMessage() for record in _ignored_logs(caplog)) == [
+        'Ignored all-day event "Public holiday" starting 2027-03-10',
+        'Ignored timed event "Meeting" starting 2027-03-10T09:00:00+01:00',
+    ]
+    assert not notify.messages
+
+
+async def test_ignored_event_is_logged_once_across_the_passes(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The same event, read again every minute, is logged on the first pass only; a new event is logged when it shows up."""
+    caplog.set_level(logging.INFO, logger=COORDINATOR_LOGGER)
+    await setup_notifier(hass, freezer, T_EARLY, {"timed_mode": "ignore", "timed_ignored_log": True})
+    assert len(_ignored_logs(caplog)) == 1
+
+    await run_minutes(hass, freezer, _at("2027-03-10 07:31:00+00:00"), 3)
+    assert len(_ignored_logs(caplog)) == 1
+
+    calendar.events.append(make_event(datetime(2027, 3, 10, 9, 30, tzinfo=TZ), summary="Second"))
+    await advance(hass, freezer, "2027-03-10 07:34:00+00:00")
+    await advance(hass, freezer, "2027-03-10 07:35:00+00:00")
+
+    assert [record.getMessage().split('"')[1] for record in _ignored_logs(caplog)] == ["Meeting", "Second"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"timed_mode": "ignore"},
+        {"timed_mode": "ignore", "timed_ignored_log": False},
+        {"all_day_mode": "ignore", "all_day_ignored_log": True},
+        {"timed_ignored_log": True},
+        {},
+    ],
+    ids=["flag_default", "flag_off", "other_kind_flag", "flag_without_ignore", "notified"],
+)
+async def test_nothing_is_logged_when_the_flag_is_off_or_the_kind_is_notified(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+    options: dict[str, Any],
+) -> None:
+    """No line when the log flag of the ignored kind is off, or when the kind is notified (flag or not)."""
+    caplog.set_level(logging.INFO, logger=COORDINATOR_LOGGER)
+    calendar.events = [EVENT]
+
+    await setup_notifier(hass, freezer, T_EARLY, options)
+    await advance(hass, freezer, "2027-03-10 07:31:00+00:00")
+
+    assert not _ignored_logs(caplog)
+
+
+async def test_ignored_timed_events_send_nothing_and_all_day_events_still_do(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Ignoring timed events silences them whatever the log flag says; the other kind is unaffected."""
+    calendar.events = [EVENT, ALL_DAY_EVENT]
+
+    await setup_notifier(hass, freezer, "2027-03-10 07:00:30+00:00", {"timed_mode": "ignore", "all_day_mode": "notify"})
+    await advance(hass, freezer, "2027-03-10 07:45:00+00:00")
+    await advance(hass, freezer, "2027-03-10 08:00:30+00:00")
+
+    assert [message.message for message in notify.messages] == ["today Public holiday"]
+
+
+async def test_ignored_event_is_logged_again_after_an_unload_and_reload(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The memory of what was logged lives with the coordinator: a reload logs the event again."""
+    caplog.set_level(logging.INFO, logger=COORDINATOR_LOGGER)
+    entry, coordinator = await setup_notifier(
+        hass, freezer, T_EARLY, {"timed_mode": "ignore", "timed_ignored_log": True}
+    )
+    assert len(_ignored_logs(caplog)) == 1
+    assert coordinator._ignored_logged
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not coordinator._ignored_logged
+    assert len(_ignored_logs(caplog)) == 1
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert len(_ignored_logs(caplog)) == 2
+
+
+async def test_switching_a_kind_to_ignore_drops_its_queued_steps_and_notices_at_the_reload(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+) -> None:
+    """The entry restarts with timed events ignored: the stored pending step and missed notice of the timed event go."""
+    freezer.move_to(T_BEFORE)
+    notify.failing["alice"] = "offline"
+    entry, first = await setup_notifier(hass, freezer, T_BEFORE)
+    first.state.missed[(KEY, "o0", "alice")] = MissedNotice(
+        KEY,
+        "o0",
+        "alice",
+        EVENT,
+        created_at=_at(T_BEFORE),
+        expire_at=_at(T_BEFORE) + timedelta(hours=24),
+        is_fallback=False,
+        missed_by=("alice",),
+    )
+    assert first.state.pending
+
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "timed_mode": "ignore"})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    second = entry.runtime_data
+    assert second is not first
+    assert not second.state.pending
+    assert not second.state.missed
