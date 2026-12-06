@@ -1,4 +1,108 @@
 {
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a notifier",
+        "description": "Choose the calendar to watch and the notify services that receive its reminders. The reminders, texts and delays take sensible defaults; change them afterwards from the options of the notifier.",
+        "data": {
+          "calendar_entity": "Calendar",
+          "recipients": "Recipients",
+          "fallback_recipients": "Fallback recipients"
+        },
+        "data_description": {
+          "calendar_entity": "The calendar entity whose events are notified. One notifier per calendar.",
+          "recipients": "Notify services that receive the reminders, by name without the notify. prefix (for example mobile_app_pixel). Type a name to add one that is not listed.",
+          "fallback_recipients": "Optional. Notify services that are told at once when a recipient could not be notified of the start of an event. A service cannot be both a recipient and a fallback."
+        }
+      }
+    },
+    "error": {
+      "no_recipients": "Choose at least one recipient.",
+      "invalid_service": "\"{service}\" is not a valid notify service name (letters, digits and _ only).",
+      "unknown_service": "The service notify.{service} does not exist.",
+      "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient."
+    },
+    "abort": {
+      "already_configured": "This calendar already has a notifier."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "General",
+        "description": "Recipients, how long a reminder is retried, and how several due reminders are sent.",
+        "data": {
+          "recipients": "Recipients",
+          "fallback_recipients": "Fallback recipients",
+          "expiry_hours": "Expiry (hours)",
+          "missed_enabled": "Missed notices",
+          "missed_expiry_hours": "Missed notice lifetime (hours)",
+          "group": "Group the messages",
+          "catch_up": "Catch-up"
+        },
+        "data_description": {
+          "recipients": "Notify services that receive the reminders, by name without the notify. prefix. Type a name to add one that is not listed.",
+          "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event.",
+          "expiry_hours": "How long a reminder is retried every minute after it was due, in hours (0.5 = 30 minutes).",
+          "missed_enabled": "Send a notice when the start of an event could not be notified. It needs a reminder at offset 0. Turning it off drops the notices that are queued and not yet sent.",
+          "missed_expiry_hours": "How long a missed notice is retried, in hours (24 = one day).",
+          "group": "Send one message per recipient that groups the due reminders of several events, instead of one message per event.",
+          "catch_up": "What to send when several reminders of one event are due at once, for example after an outage."
+        }
+      },
+      "reminders": {
+        "title": "Reminders",
+        "description": "One rule per line: a number, a bar, then the text. For timed events the number is in minutes, negative before the start, 0 at the start, positive after. For all-day events it is the number of days before the event, sent at the chosen time. When missed notices are on, an entry at 0 is required. Markers: {markers}.",
+        "data": {
+          "reminders": "Reminders of timed events",
+          "all_day_mode": "All-day events",
+          "all_day_time": "Time of the all-day reminders",
+          "all_day_reminders": "Reminders of all-day events"
+        },
+        "data_description": {
+          "reminders": "Example: -15 | The event starts soon",
+          "all_day_mode": "Notify all-day events, or ignore them.",
+          "all_day_time": "Time of day at which the all-day reminders are sent.",
+          "all_day_reminders": "Example: 1 | The event is tomorrow"
+        }
+      },
+      "texts": {
+        "title": "Texts",
+        "description": "The title and the global texts. Markers: {markers}. The missed text may also use {missed_by}, the name of the service that could not be notified.",
+        "data": {
+          "title_text": "Title",
+          "ongoing_text": "Text of an event that already started",
+          "past_text": "Text of an event that already ended",
+          "missed_text": "Text of the missed notice"
+        },
+        "data_description": {
+          "title_text": "Title of every message.",
+          "ongoing_text": "Used instead of a reminder when the event has already started.",
+          "past_text": "Used instead of a reminder when the event has already ended.",
+          "missed_text": "Sent when the start of an event could not be notified."
+        }
+      }
+    },
+    "error": {
+      "no_recipients": "Choose at least one recipient.",
+      "invalid_service": "\"{service}\" is not a valid notify service name (letters, digits and _ only).",
+      "unknown_service": "The service notify.{service} does not exist.",
+      "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient.",
+      "invalid_expiry": "Enter a value between {min} and {max} hours.",
+      "invalid_line": "This line is not of the form \"number | text\": {line}",
+      "invalid_offset": "The offset {value} is out of bounds (-40320 to 10080 minutes).",
+      "invalid_days": "The number of days {value} is out of bounds (0 to 60).",
+      "duplicate_offset": "The offset {value} is used twice.",
+      "duplicate_days": "The number of days {value} is used twice.",
+      "no_reminders": "Enter at least one reminder.",
+      "empty_text": "The text must not be empty.",
+      "text_too_long": "The text is too long (at most {max} characters).",
+      "unknown_marker": "The marker {marker} does not exist.",
+      "invalid_template": "The text has an unbalanced or invalid brace.",
+      "missed_requires_start_reminder": "Missed notices are on: add a reminder at offset 0.",
+      "missed_requires_day0_reminder": "Missed notices are on: add a reminder at 0 days."
+    }
+  },
   "common": {
     "default_reminder_before": "Event \"{event_name}\" starts in {event_date}.",
     "default_reminder_start": "Event \"{event_name}\" is starting.",
@@ -12,7 +116,38 @@
   },
   "exceptions": {
     "unsupported_storage_version": {
-      "message": "The stored data of this notifier was written by a newer version of the integration and cannot be read. Update the integration, or delete the file {storage_key} from the .storage folder to start from an empty queue."
+      "message": "The stored data of this notifier ({storage_key}) was written by a newer version of the integration and cannot be read. Install that version again, or purge the data from Settings > Repairs."
+    }
+  },
+  "issues": {
+    "unsupported_storage_version": {
+      "title": "{title}: stored data from a newer version",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Purge the stored data",
+            "description": "The notifier \"{title}\" cannot start: its stored data ({storage_key}) was written by a newer version of Calendar NeverMiss. Install that version again to keep the data, or submit to delete it. The pending reminders, the missed notices and the history of sent reminders are lost, and reminders that are still due may be sent again."
+          }
+        },
+        "abort": {
+          "entry_not_found": "This notifier no longer exists.",
+          "not_in_error": "This notifier has started since; its data was kept."
+        }
+      }
+    }
+  },
+  "selector": {
+    "catch_up": {
+      "options": {
+        "latest_only": "Latest reminder only",
+        "all": "Every due reminder"
+      }
+    },
+    "all_day_mode": {
+      "options": {
+        "ignore": "Ignore",
+        "notify": "Notify"
+      }
     }
   }
 }
