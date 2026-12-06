@@ -23,7 +23,6 @@ from .const import (
     CONF_ALL_DAY_REMINDERS,
     CONF_ALL_DAY_TIME,
     CONF_CALENDAR_ENTITY,
-    CONF_CATCH_UP,
     CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
     CONF_GROUP,
@@ -41,7 +40,6 @@ from .const import (
     DEFAULT_ALL_DAY_IGNORED_LOG,
     DEFAULT_ALL_DAY_MODE,
     DEFAULT_ALL_DAY_TIME,
-    DEFAULT_CATCH_UP,
     DEFAULT_EXPIRY_MINUTES,
     DEFAULT_GROUP,
     DEFAULT_MISSED_ENABLED,
@@ -53,7 +51,6 @@ from .const import (
     DEFAULT_TITLE_TEXT,
     EVENT_FIELD_MAX_LEN,
     MISSING_TEXT_FALLBACK,
-    NOTIFY_DOMAIN,
     TK_ALL_DAY_BEFORE,
     TK_ALL_DAY_START,
     TK_MISSED,
@@ -63,7 +60,6 @@ from .const import (
     TK_REMINDER_START,
     TK_TEST_MESSAGE,
     TK_TEST_TITLE,
-    CatchUp,
     KindMode,
     Outcome,
 )
@@ -73,7 +69,6 @@ _LOGGER = logging.getLogger(__name__)
 type ItemKey = tuple[str, str, str]
 
 _ISO_DATE_LEN = 10
-_NOTIFY_PREFIX = f"{NOTIFY_DOMAIN}."
 
 
 STEP_TIMED = "o"
@@ -286,51 +281,35 @@ def _parse_rules(raw: Any, default: list[dict[str, Any]], key: str, text_default
     return rules
 
 
-def normalize_service_name(value: str) -> str:
-    """Normalise a notify service name typed by the user.
+def service_names(raw: Any) -> list[str]:
+    """Return a list of notify service names as chosen in the forms or stored.
 
-    Args:
-        value (str): The name, e.g. `` Notify.Mobile_App_Pixel ``.
-
-    Returns:
-        str: The name stripped, in lower case, without a leading ``notify.``.
-
-    """
-    name = value.strip().lower()
-    return name.removeprefix(_NOTIFY_PREFIX)
-
-
-def normalize_service_names(raw: Any) -> list[str]:
-    """Normalise a list of notify service names typed by the user.
-
-    Each name is normalised with ``normalize_service_name``; blank names are dropped and duplicates removed, keeping
-    the first occurrence, so ``["a", "notify.A"]`` is one recipient.
+    The names are kept as they are (they come from a selection list of existing services); items that are not a
+    non-empty string are dropped, and so are duplicates, keeping the first occurrence and the order.
 
     Args:
         raw (Any): The value of the field or of the stored option.
 
     Returns:
-        list[str]: The cleaned names; empty when the value is absent or not a list.
+        list[str]: The names; empty when the value is absent or not a list.
 
     """
     if not isinstance(raw, list | tuple):
         return []
-    names = (normalize_service_name(str(name)) for name in cast("list[Any]", raw))
-    return list(dict.fromkeys(name for name in names if name))
+    return list(dict.fromkeys(name for name in cast("list[Any]", raw) if isinstance(name, str) and name))
 
 
 def _as_names(raw: Any) -> tuple[str, ...]:
-    """Return a stored list of service names as a tuple of cleaned names.
+    """Return a stored list of service names as a tuple.
 
     Args:
         raw (Any): The stored option.
 
     Returns:
-        tuple[str, ...]: The names normalised (see ``normalize_service_names``), empty when the option is absent or
-        malformed.
+        tuple[str, ...]: The names (see ``service_names``), empty when the option is absent or malformed.
 
     """
-    return tuple(normalize_service_names(raw))
+    return tuple(service_names(raw))
 
 
 def _as_minutes(raw: Any, default: int) -> int:
@@ -435,7 +414,6 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
         missed_expiry_minutes (int): Lifetime of a "missed" notice, in minutes.
         missed_enabled (bool): Whether "missed" notices are created.
         group (bool): Whether the steps of a recipient are grouped in one message.
-        catch_up (CatchUp): What to send when several steps are due at once.
         title_text (str): Template of the notification title.
         ongoing_text (str): Template of a reminder that arrives after the start.
         past_text (str): Template of a reminder that arrives after the end.
@@ -457,7 +435,6 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
     missed_expiry_minutes: int
     missed_enabled: bool
     group: bool
-    catch_up: CatchUp
     title_text: str
     ongoing_text: str
     past_text: str
@@ -518,7 +495,6 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
         all_day = _parse_rules(
             options.get(CONF_ALL_DAY_REMINDERS), _default_all_day_rules(defaults), "days", defaults.all_day_before
         )
-        catch_up = _as_enum(options.get(CONF_CATCH_UP), CatchUp, DEFAULT_CATCH_UP)
 
         return cls(
             calendar_entity_id=calendar,
@@ -541,7 +517,6 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
             missed_expiry_minutes=_as_minutes(options.get(CONF_MISSED_EXPIRY_MINUTES), DEFAULT_MISSED_EXPIRY_MINUTES),
             missed_enabled=_as_flag(options.get(CONF_MISSED_ENABLED), DEFAULT_MISSED_ENABLED),
             group=_as_flag(options.get(CONF_GROUP), DEFAULT_GROUP),
-            catch_up=catch_up,
             title_text=_as_text(options.get(CONF_TITLE_TEXT), DEFAULT_TITLE_TEXT),
             ongoing_text=_as_text(options.get(CONF_ONGOING_TEXT), defaults.ongoing),
             past_text=_as_text(options.get(CONF_PAST_TEXT), defaults.past),
@@ -591,7 +566,6 @@ def default_options(defaults: DefaultTexts) -> dict[str, Any]:
         CONF_MISSED_EXPIRY_MINUTES: DEFAULT_MISSED_EXPIRY_MINUTES,
         CONF_MISSED_ENABLED: DEFAULT_MISSED_ENABLED,
         CONF_GROUP: DEFAULT_GROUP,
-        CONF_CATCH_UP: DEFAULT_CATCH_UP.value,
         CONF_TITLE_TEXT: DEFAULT_TITLE_TEXT,
         CONF_ONGOING_TEXT: defaults.ongoing,
         CONF_PAST_TEXT: defaults.past,
