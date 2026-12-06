@@ -38,7 +38,6 @@ from custom_components.calendar_nevermiss.validation import (
     ERROR_INVALID_EXPIRY,
     ERROR_INVALID_LINE,
     ERROR_INVALID_OFFSET,
-    ERROR_INVALID_SERVICE,
     ERROR_INVALID_TEMPLATE,
     ERROR_MISSED_REQUIRES_DAY0,
     ERROR_MISSED_REQUIRES_START,
@@ -57,7 +56,6 @@ from custom_components.calendar_nevermiss.validation import (
     format_days,
     format_duration_minutes,
     format_reminders,
-    normalize_service_name,
     parse_all_day_page,
     parse_days,
     parse_duration_minutes,
@@ -720,27 +718,6 @@ def test_all_day_reminders_round_trip_on_the_whole_range() -> None:
         assert [{"days": rule.days, "text": rule.text} for rule in rules] == stored, days
 
 
-# --- service names ---------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("mobile_app_pixel", "mobile_app_pixel"),
-        ("  Mobile_App_Pixel  ", "mobile_app_pixel"),
-        ("notify.mobile_app_pixel", "mobile_app_pixel"),
-        (" Notify.Mobile_App_Pixel ", "mobile_app_pixel"),
-        ("NOTIFY.alice", "alice"),
-        ("my_notify.alice", "my_notify.alice"),
-        ("", ""),
-        ("notify.", ""),
-    ],
-)
-def test_normalize_service_name(value: str, expected: str) -> None:
-    """A service name is stripped, lower-cased and loses a leading ``notify.``."""
-    assert normalize_service_name(value) == expected
-
-
 # --- validate_general ------------------------------------------------------------------------------------------------
 
 
@@ -754,16 +731,13 @@ def test_normalize_service_name(value: str, expected: str) -> None:
             CONF_MISSED_EXPIRY_MINUTES: "1d",
         },
         {CONF_RECIPIENTS: ["Mobile_App_2", "notify.a1"], CONF_FALLBACK_RECIPIENTS: ["_x_"]},
-        {CONF_RECIPIENTS: ["alice", " ", "notify."], CONF_FALLBACK_RECIPIENTS: ["", "carol"]},
+        {CONF_RECIPIENTS: ["alice", "a-b.c d"], CONF_FALLBACK_RECIPIENTS: ["carol"]},
+        {CONF_RECIPIENTS: ["alice"], CONF_FALLBACK_RECIPIENTS: ["Alice", "notify.alice"]},
     ],
-    ids=["recipients_and_expiries", "valid_slugs_any_case", "blank_names_are_dropped"],
+    ids=["recipients_and_expiries", "names_in_any_case", "names_are_not_checked", "overlap_is_on_exact_names"],
 )
 def test_validate_general_ok(user_input: dict[str, Any]) -> None:
-    """Valid recipients and expiries give no error.
-
-    Letters, digits and underscores are valid slugs, in any case, with or without ``notify.``. Blank names are dropped
-    before the check, so they are not reported as invalid services.
-    """
+    """Recipients and expiries give no error: the names come from a list of offered services and are not checked."""
     assert not validate_general(user_input)
 
 
@@ -775,38 +749,24 @@ def test_validate_general_ok(user_input: dict[str, Any]) -> None:
         {CONF_RECIPIENTS: "alice"},
         {CONF_RECIPIENTS: None},
         {CONF_RECIPIENTS: [""]},
-        {CONF_RECIPIENTS: ["   "]},
-        {CONF_RECIPIENTS: ["notify."]},
-        {CONF_RECIPIENTS: ["  ", "notify."]},
-        {CONF_RECIPIENTS: [" ", "notify."], CONF_FALLBACK_RECIPIENTS: ["carol"]},
+        {CONF_RECIPIENTS: ["", 3]},
         {CONF_FALLBACK_RECIPIENTS: ["carol"]},
     ],
-    ids=[
-        "absent",
-        "empty_list",
-        "not_a_list",
-        "none",
-        "empty_name",
-        "blank_name",
-        "prefix_only",
-        "blank_names",
-        "blank_names_with_a_fallback",
-        "fallback_only",
-    ],
+    ids=["absent", "empty_list", "not_a_list", "none", "empty_name", "no_string", "fallback_only"],
 )
 def test_validate_general_no_recipients(user_input: dict[str, Any]) -> None:
-    """Without a list of recipients, or with names that clean up to nothing, there is one ``no_recipients`` error.
+    """Without a usable list of recipients there is one ``no_recipients`` error, before any overlap is looked at.
 
-    A valid fallback does not change it (no overlap is possible), and the expiry fields are optional.
+    A valid fallback does not change it, and the expiry fields are optional.
     """
     assert validate_general(user_input) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
 
 
 def test_validate_general_fallback_overlap() -> None:
-    """A fallback recipient that is also a recipient is an error, once per service, after normalisation."""
+    """A fallback recipient that is also a recipient is an error, once per service, on the exact names."""
     user_input = {
         CONF_RECIPIENTS: ["alice", "bob"],
-        CONF_FALLBACK_RECIPIENTS: ["Notify.Alice", "alice", "carol", "bob"],
+        CONF_FALLBACK_RECIPIENTS: ["alice", "Alice", "carol", "bob", "alice"],
     }
 
     assert validate_general(user_input) == [
@@ -815,36 +775,11 @@ def test_validate_general_fallback_overlap() -> None:
     ]
 
 
-@pytest.mark.parametrize("key", [CONF_RECIPIENTS, CONF_FALLBACK_RECIPIENTS])
-@pytest.mark.parametrize(
-    ("name", "shown"),
-    [("bad name", "bad name"), ("a.b", "a.b"), ("é", "é"), ("Notify.Bad-Name", "bad-name"), ("a/b", "a/b")],
-)
-def test_validate_general_invalid_service(key: str, name: str, shown: str) -> None:
-    """A name that is not a service slug is reported on its own field, in its normalised form."""
-    user_input = {CONF_RECIPIENTS: ["alice"], key: ["alice" if key == CONF_RECIPIENTS else "carol", name]}
+def test_validate_general_no_recipients_hides_the_overlap() -> None:
+    """With no recipient there is nothing to overlap with: only ``no_recipients`` is reported."""
+    user_input = {CONF_RECIPIENTS: [], CONF_FALLBACK_RECIPIENTS: ["alice", "alice"]}
 
-    assert validate_general(user_input) == [FieldError(key, ERROR_INVALID_SERVICE, {"service": shown})]
-
-
-def test_validate_general_reports_each_invalid_service() -> None:
-    """Every invalid name has its own error, recipients first."""
-    user_input = {CONF_RECIPIENTS: ["ok", "a b", "c.d"], CONF_FALLBACK_RECIPIENTS: ["é"]}
-
-    assert validate_general(user_input) == [
-        FieldError(CONF_RECIPIENTS, ERROR_INVALID_SERVICE, {"service": "a b"}),
-        FieldError(CONF_RECIPIENTS, ERROR_INVALID_SERVICE, {"service": "c.d"}),
-        FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_INVALID_SERVICE, {"service": "é"}),
-    ]
-
-
-def test_validate_general_overlap_is_computed_on_cleaned_lists() -> None:
-    """``Notify.A`` as a recipient and ``a`` as a fallback overlap, reported once even when repeated."""
-    user_input = {CONF_RECIPIENTS: ["Notify.A", "notify.a"], CONF_FALLBACK_RECIPIENTS: ["a", "A", "notify.a"]}
-
-    assert validate_general(user_input) == [
-        FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_FALLBACK_OVERLAP, {"service": "a"}),
-    ]
+    assert validate_general(user_input) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
 
 
 EXPIRY_BOUNDS = {"min": "6min", "max": "7d"}
