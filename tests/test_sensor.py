@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import patch
 
 from custom_components.calendar_nevermiss.const import ATTR_ITEMS_MAX, DOMAIN, STATE_MAX_LEN
-from custom_components.calendar_nevermiss.models import ErrorInfo, NotifierState, PendingItem, SuccessInfo
+from custom_components.calendar_nevermiss.models import ErrorInfo, NotifierState, SuccessInfo
 from custom_components.calendar_nevermiss.sensor import NeverMissSensor
 from freezegun.api import FrozenDateTimeFactory
 
@@ -22,9 +22,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from .ha_helpers import (
     ENTRY_ID,
     EVENT,
-    EXPIRE_AT,
     KEY,
-    NOTIFY_AT,
     T_BEFORE,
     T_EARLY,
     FakeCalendar,
@@ -34,7 +32,7 @@ from .ha_helpers import (
     setup_entry,
     setup_notifier,
 )
-from .helpers import TZ, make_event
+from .helpers import TZ, at, make_event, pending as queued_step, state_with
 
 PENDING = "sensor.family_pending_reminders"
 LAST_ERROR = "sensor.family_last_error"
@@ -43,8 +41,8 @@ SEND_PROBLEM = "binary_sensor.family_send_problem"
 ALL_ENTITIES = (PENDING, LAST_ERROR, LAST_SUCCESS, SEND_PROBLEM)
 
 # The event starts at 08:00 UTC; o-15 is due at 07:45 and o0 at 08:00.
-SENT_AT = datetime.fromisoformat("2027-03-09 18:00:00+00:00")
-FAILED_AT = datetime.fromisoformat("2027-03-09 19:00:00+00:00")
+SENT_AT = at("2027-03-09 18:00:00+00:00")
+FAILED_AT = at("2027-03-09 19:00:00+00:00")
 
 ONLY_EARLY_STEP: dict[str, Any] = {
     "reminders": [{"offset": -15, "text": "before {event_name}"}],
@@ -68,20 +66,16 @@ def _states(hass: HomeAssistant) -> list[str]:
 
 def _stored_state(*, attempts: int = 0, error: str | None = None, with_success: bool = False) -> NotifierState:
     """Return a state with the ``o-15`` step of the event queued, as the store would hold it."""
-    state = NotifierState.empty()
-    item = PendingItem(
-        KEY,
-        "o-15",
-        "alice",
-        NOTIFY_AT,
-        EXPIRE_AT,
-        EVENT,
-        NOTIFY_AT,
-        attempts=attempts,
-        last_error=error,
-        last_attempt_at=FAILED_AT if attempts else None,
+    state = state_with(
+        queued_step(
+            "o-15",
+            -15,
+            event=EVENT,
+            attempts=attempts,
+            last_error=error,
+            last_attempt_at=FAILED_AT if attempts else None,
+        )
     )
-    state.pending[item.key] = item
     if error is not None:
         state.last_error = ErrorInfo(FAILED_AT, "alice", "o-15", KEY, "Meeting", error)
     if with_success:
