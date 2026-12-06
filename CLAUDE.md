@@ -107,3 +107,8 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 - Switching a kind to `ignore` also drops the queued, unsent missed notices of that kind (not only its pending steps), as switching `missed_enabled` off does.
 - Ignored events are logged at the moment they would have been handled (they enter the normal read window); the read window is not widened for ignored kinds.
 - Names in the code (owner-agnostic): the shared enum is `KindMode`; stored keys `timed_mode`, `all_day_mode`, `timed_ignored_log`, `all_day_ignored_log`, `expiry_minutes`, `missed_expiry_minutes`; form field names equal the stored keys.
+
+## Owner decisions on the reminders UI (third round after PR #1)
+
+- The multi-line text fields of the reminders are replaced by a list UI: an ObjectSelector (`multiple: true`, with `fields`, `label_field` and `description_field`) on each reminder page (timed and all-day), one object per reminder with a free-text duration field (same syntax as before: `-15min`, `2h`, `1d`, `4h35`, `1j`, validated at save with the existing parser) and the text field. Stored data stays the integer minutes / days and texts. The ObjectSelector exists in the installed HA code (helpers/selector.py); its rendering in the real frontend is not verified: if it renders badly in the owner's Home Assistant, fall back to a menu of pages (add / edit / delete).
+- Validation, bounds, duplicates, `invalid_*` errors and the missed-start rule are unchanged; errors are attached to the reminders field.
