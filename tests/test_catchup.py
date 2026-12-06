@@ -20,8 +20,8 @@ from custom_components.calendar_nevermiss.catchup import (
 from custom_components.calendar_nevermiss.const import (
     LEDGER_RETENTION,
     STATE_MAX_LEN,
-    AllDayMode,
     CatchUp,
+    KindMode,
     Outcome,
 )
 from custom_components.calendar_nevermiss.models import (
@@ -278,7 +278,7 @@ def test_reconcile_refreshes_the_copy_of_a_queued_event() -> None:
     edited = make_event(EVENT.start, EVENT.end, "Dentist", description="Moved to room 3")
     assert event_key(CALENDAR, edited) == KEY
 
-    transitions = run(state, at(5), make_config(expiry_hours=2), events=(edited,))
+    transitions = run(state, at(5), make_config(expiry_minutes=120), events=(edited,))
 
     assert state.pending[(KEY, "o0", "alice")] is item
     assert item.event is edited
@@ -402,10 +402,10 @@ def test_reconcile_unseen_start_step_creates_a_notice() -> None:
 
 
 def test_reconcile_missed_expiry_follows_the_configuration() -> None:
-    """The notice lives ``missed_expiry_hours`` from its creation."""
+    """The notice lives ``missed_expiry_minutes`` from its creation."""
     state = state_with(last_scan_at=at(-60))
 
-    run(state, at(40), make_config(missed_expiry_hours=2))
+    run(state, at(40), make_config(missed_expiry_minutes=120))
 
     assert state.missed[(KEY, "o0", "alice")].expire_at == at(40) + timedelta(hours=2)
 
@@ -1281,15 +1281,85 @@ def test_apply_config_missed_enabled_keeps_the_notices() -> None:
 
 @pytest.mark.parametrize(
     ("mode", "kept"),
-    [(AllDayMode.NOTIFY, {"o0", "d1", "d0"}), (AllDayMode.IGNORE, {"o0"})],
+    [(KindMode.NOTIFY, {"o0", "d1", "d0"}), (KindMode.IGNORE, {"o0"})],
 )
-def test_apply_config_all_day_mode(mode: AllDayMode, kept: set[str]) -> None:
+def test_apply_config_all_day_mode(mode: KindMode, kept: set[str]) -> None:
     """All-day steps are kept only when all-day events are notified."""
     state = state_with(pending("o0", 0), pending("d1", 0), pending("d0", 0), pending("d2", 0))
 
     apply_config(state, make_config(all_day_mode=mode, all_day_reminders=(AllDayRule(1, "a"), AllDayRule(0, "b"))))
 
     assert {key[1] for key in state.pending} == kept
+
+
+@pytest.mark.parametrize(
+    ("mode", "kept"),
+    [(KindMode.NOTIFY, {"o-15", "o0", "d0"}), (KindMode.IGNORE, {"d0"})],
+)
+def test_apply_config_timed_mode(mode: KindMode, kept: set[str]) -> None:
+    """Timed steps are kept only when timed events are notified."""
+    state = state_with(pending("o-15", -15), pending("o0", 0), pending("o99", 0), pending("d0", 0))
+    config = make_config(timed_mode=mode, all_day_reminders=(AllDayRule(0, "b"),))
+
+    apply_config(state, config)
+
+    assert {key[1] for key in state.pending} == kept
+
+
+def test_apply_config_both_kinds_ignored_drops_every_pending_step() -> None:
+    """With both kinds ignored no step is allowed any more."""
+    state = state_with(pending("o0", 0), pending("d0", 0, event=OTHER), pending("o-15", -15))
+
+    apply_config(state, make_config(timed_mode=KindMode.IGNORE, all_day_mode=KindMode.IGNORE))
+
+    assert not state.pending
+    assert not state.ledger
+
+
+def test_apply_config_ignored_kind_leaves_no_ledger_entry_and_keeps_the_other_kind() -> None:
+    """Dropping the steps of an ignored kind records nothing, and the steps of the other kind stay queued."""
+    all_day = make_event(date(2027, 3, 10), all_day=True, summary="Holiday")
+    state = state_with(pending("o0", 0), pending("d0", 0, event=all_day), pending("d0", 0, "bob", event=all_day))
+    config = make_config(recipients=("alice", "bob"), timed_mode=KindMode.IGNORE)
+
+    apply_config(state, config)
+
+    assert set(state.pending) == {
+        (event_key(CALENDAR, all_day), "d0", "alice"),
+        (event_key(CALENDAR, all_day), "d0", "bob"),
+    }
+    assert not state.ledger
+
+
+ALL_DAY_EVENT = make_event(date(2027, 3, 10), all_day=True, summary="Holiday")
+
+
+@pytest.mark.parametrize(
+    ("changes", "kept"),
+    [
+        ({}, {"timed", "all_day"}),
+        ({"timed_mode": KindMode.IGNORE}, {"all_day"}),
+        ({"all_day_mode": KindMode.IGNORE}, {"timed"}),
+        ({"timed_mode": KindMode.IGNORE, "all_day_mode": KindMode.IGNORE}, set()),
+    ],
+)
+def test_apply_config_drops_the_queued_notices_of_an_ignored_kind(changes: dict[str, Any], kept: set[str]) -> None:
+    """The queued "missed" notices of an ignored kind are dropped with its steps, own and fallback ones alike."""
+    notices = {
+        "timed": [notice("alice"), notice("carol", is_fallback=True)],
+        "all_day": [
+            notice("alice", step_id="d0", event=ALL_DAY_EVENT),
+            notice("carol", step_id="d0", event=ALL_DAY_EVENT, is_fallback=True),
+        ],
+    }
+    state = state_with(*(item for kind in notices.values() for item in kind))
+    config = make_config(fallback_recipients=("carol",), **changes)
+
+    apply_config(state, config)
+
+    expected = {item.key for kind in kept for item in notices[kind]}
+    assert set(state.missed) == expected
+    assert not state.ledger
 
 
 # --- clear_queue, forget, purge_ledger -------------------------------------------------------------------------------
