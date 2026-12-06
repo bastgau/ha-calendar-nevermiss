@@ -650,12 +650,13 @@ class CalendarEventData:  # pylint: disable=too-many-instance-attributes
             ``recurrence_id`` are present only when set.
 
         """
+        start_text, end_text = self.bounds_text()
         result: dict[str, Any] = {
             "summary": self.summary,
             "description": self.description,
             "location": self.location,
-            "start": self.start.date().isoformat() if self.all_day else self.start.astimezone(UTC).isoformat(),
-            "end": self.end.date().isoformat() if self.all_day else self.end.astimezone(UTC).isoformat(),
+            "start": start_text,
+            "end": end_text,
             "all_day": self.all_day,
         }
         if self.uid is not None:
@@ -663,6 +664,17 @@ class CalendarEventData:  # pylint: disable=too-many-instance-attributes
         if self.recurrence_id is not None:
             result["recurrence_id"] = self.recurrence_id
         return result
+
+    def bounds_text(self) -> tuple[str, str]:
+        """Return the text of the start and of the end, as stored and as hashed in the event key.
+
+        Returns:
+            tuple[str, str]: The dates (``YYYY-MM-DD``) for an all-day event, else the instants in UTC (ISO 8601).
+
+        """
+        if self.all_day:
+            return self.start.date().isoformat(), self.end.date().isoformat()
+        return self.start.astimezone(UTC).isoformat(), self.end.astimezone(UTC).isoformat()
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], tz: tzinfo) -> CalendarEventData:
@@ -685,8 +697,8 @@ class CalendarEventData:  # pylint: disable=too-many-instance-attributes
             raise ModelError(msg)
         try:
             if all_day:
-                start = datetime.combine(date.fromisoformat(data["start"]), time(0), tzinfo=tz)
-                end = datetime.combine(date.fromisoformat(data["end"]), time(0), tzinfo=tz)
+                start = local_midnight(date.fromisoformat(data["start"]), tz)
+                end = local_midnight(date.fromisoformat(data["end"]), tz)
             else:
                 start = _aware(datetime.fromisoformat(data["start"]), UTC).astimezone(tz)
                 end = _aware(datetime.fromisoformat(data["end"]), UTC).astimezone(tz)
@@ -705,6 +717,20 @@ class CalendarEventData:  # pylint: disable=too-many-instance-attributes
         except (KeyError, TypeError, ValueError, AttributeError) as err:
             msg = f"Invalid event record: {err!r}"
             raise ModelError(msg) from err
+
+
+def local_midnight(day: date, tz: tzinfo) -> datetime:
+    """Return midnight of a day in a time zone.
+
+    Args:
+        day (date): The day.
+        tz (tzinfo): The time zone.
+
+    Returns:
+        datetime: Aware midnight.
+
+    """
+    return datetime.combine(day, time(0), tzinfo=tz)
 
 
 def _aware(value: datetime, tz: tzinfo) -> datetime:
@@ -754,8 +780,8 @@ def event_from_response_item(item: Mapping[str, Any], tz: tzinfo) -> CalendarEve
             end_date = date.fromisoformat(end_raw)
             if end_date <= start_date:
                 end_date = start_date + timedelta(days=1)
-            start = datetime.combine(start_date, time(0), tzinfo=tz)
-            end = datetime.combine(end_date, time(0), tzinfo=tz)
+            start = local_midnight(start_date, tz)
+            end = local_midnight(end_date, tz)
         else:
             start = _aware(datetime.fromisoformat(start_raw), tz)
             end = _aware(datetime.fromisoformat(end_raw), tz)
@@ -827,12 +853,7 @@ def event_key(calendar_entity_id: str, event: CalendarEventData) -> str:
         str: 16 hexadecimal characters.
 
     """
-    if event.all_day:
-        start_text = event.start.date().isoformat()
-        end_text = event.end.date().isoformat()
-    else:
-        start_text = event.start.astimezone(UTC).isoformat()
-        end_text = event.end.astimezone(UTC).isoformat()
+    start_text, end_text = event.bounds_text()
     if event.uid:
         material = f"{calendar_entity_id}|uid|{event.uid}|{event.recurrence_id or ''}|{start_text}|{end_text}"
     else:
