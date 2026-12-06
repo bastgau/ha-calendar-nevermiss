@@ -17,7 +17,7 @@ from custom_components.calendar_nevermiss.store import STORAGE_MINOR_VERSION, ST
 from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
-from homeassistant.core import Event, HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
 
 from .helpers import CALENDAR, TZ, make_event
@@ -188,7 +188,18 @@ def prefill_store(hass_storage: dict[str, Any], state: NotifierState, entry_id: 
 
 
 def record_events(hass: HomeAssistant, event_type: str) -> list[Event]:
-    """Listen to a bus event; the returned list fills up as it is fired."""
+    """Listen to a bus event; the returned list fills up, in the order the events are fired, once the loop has run them.
+
+    The listener is a ``@callback``, run in the event loop in firing order. A bare ``events.append`` is not one: Home
+    Assistant would run it in the executor, in worker threads that finish in any order (and possibly after the test
+    reads the list). Wait with ``hass.async_block_till_done()`` before reading the list.
+    """
     events: list[Event] = []
-    hass.bus.async_listen(event_type, events.append)
+
+    @callback
+    def record(event: Event) -> None:
+        """Keep the event."""
+        events.append(event)
+
+    hass.bus.async_listen(event_type, record)
     return events
