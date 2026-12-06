@@ -2,7 +2,8 @@
 
 # pylint: disable=protected-access,too-many-arguments,too-many-positional-arguments
 
-from typing import Any
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 from custom_components.calendar_nevermiss.config_flow import NeverMissOptionsFlow
 from custom_components.calendar_nevermiss.const import DEFAULT_ALL_DAY_TIME, DOMAIN
@@ -640,6 +641,50 @@ def _serialised(result: Any) -> dict[str, dict[str, Any]]:
     return {field["name"]: field for field in fields}
 
 
+class Page(NamedTuple):
+    """What differs between the timed page and the all-day page of the options flow."""
+
+    step: str  # step id of the form
+    key: str  # name of the page in ``_finish``
+    field: str  # the reminders field
+    mode: str  # the mode field
+    base: dict[str, Any]  # a valid submission of the page
+    typed: dict[str, Any]  # other values of the page, typed by the user
+    items: Callable[..., list[dict[str, str]]]  # builds the items of the field
+    kept: list[dict[str, Any]]  # stored rules, to see them kept
+    valid: str  # a valid duration, to store when the page is ignored or to hide among bad items
+    stored: list[dict[str, Any]]  # what ``valid`` is stored as
+
+
+PAGES = [
+    Page(
+        step="reminders",
+        key="timed",
+        field="reminders",
+        mode="timed_mode",
+        base=TIMED,
+        typed={"timed_mode": "notify", "timed_ignored_log": True},
+        items=timed_items,
+        kept=[{"offset": -30, "text": "soon"}, {"offset": 0, "text": "now"}],
+        valid="-1h",
+        stored=[{"offset": -60, "text": "in an hour"}],
+    ),
+    Page(
+        step="all_day",
+        key="all_day",
+        field="all_day_reminders",
+        mode="all_day_mode",
+        base=ALL_DAY,
+        typed={"all_day_time": "10:30:00"},
+        items=all_day_items,
+        kept=[{"days": 2, "text": "in two days"}, {"days": 0, "text": "today"}],
+        valid="3",
+        stored=[{"days": 3, "text": "in three days"}],
+    ),
+]
+PAGE_IDS = ["timed", "all_day"]
+
+
 @pytest.mark.parametrize(("step", "field", "duration"), LIST_STEPS, ids=LIST_STEP_IDS)
 async def test_options_reminders_field_is_a_list_of_objects_with_two_required_fields(
     hass: HomeAssistant,
@@ -669,7 +714,40 @@ async def test_options_reminders_field_is_a_list_of_objects_with_two_required_fi
     assert selector["translation_key"] == field
 
 
-@pytest.mark.parametrize(("step", "field", "duration"), LIST_STEPS, ids=LIST_STEP_IDS)
+@pytest.mark.parametrize(
+    ("step", "field", "duration", "stored", "expected"),
+    [
+        (
+            "reminders",
+            "reminders",
+            "offset",
+            [{"offset": 90, "text": "b"}, {"offset": -1440, "text": "a"}],
+            [{"offset": "-1d", "text": "a"}, {"offset": "1h30", "text": "b"}],
+        ),
+        (
+            "all_day",
+            "all_day_reminders",
+            "days",
+            [{"days": 0, "text": "d"}, {"days": 3, "text": "c"}],
+            [{"days": "3d", "text": "c"}, {"days": "0", "text": "d"}],
+        ),
+        (
+            "reminders",
+            "reminders",
+            "offset",
+            [{"offset": 245, "text": "a"}, {"offset": -2160, "text": "b"}, {"offset": 0, "text": "c"}],
+            timed_items(("-1d12h", "b"), ("0", "c"), ("4h05", "a")),
+        ),
+        (
+            "all_day",
+            "all_day_reminders",
+            "days",
+            [{"days": 0, "text": "d"}, {"days": 2, "text": "e"}],
+            all_day_items(("2d", "e"), ("0", "d")),
+        ),
+    ],
+    ids=["timed", "all_day", "timed_canonical_notation", "all_day_canonical_notation"],
+)
 async def test_options_reminders_form_is_prefilled_with_the_stored_items(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
@@ -678,22 +756,16 @@ async def test_options_reminders_form_is_prefilled_with_the_stored_items(
     step: str,
     field: str,
     duration: str,
+    stored: list[dict[str, Any]],
+    expected: list[dict[str, str]],
 ) -> None:
-    """The suggested value is a list of items holding the compact duration and the text, in canonical order."""
+    """The suggested value holds the stored numbers in the compact notation (``4h05``, ``-1d12h``), in canonical order."""
     freezer.move_to(T_EARLY)
-    stored = {
-        "reminders": [{"offset": 90, "text": "b"}, {"offset": -1440, "text": "a"}],
-        "all_day_reminders": [{"days": 0, "text": "d"}, {"days": 3, "text": "c"}],
-    }
-    await setup_entry(hass, make_entry(stored))
+    await setup_entry(hass, make_entry({field: stored}))
 
     form = await _to_list_step(hass, step)
 
-    expected = {
-        "reminders": [{"offset": "-1d", "text": "a"}, {"offset": "1h30", "text": "b"}],
-        "all_day_reminders": [{"days": "3d", "text": "c"}, {"days": "0", "text": "d"}],
-    }
-    assert _suggested(form)[field] == expected[field]
+    assert _suggested(form)[field] == expected
     assert all(set(item) == {duration, "text"} for item in _suggested(form)[field])
 
 
@@ -765,157 +837,99 @@ async def test_options_reminders_field_refuses_a_value_that_is_not_a_list_of_ite
     assert result["step_id"] == ("all_day" if step == "reminders" else "texts")
 
 
-@pytest.mark.parametrize(
-    "reminders", [[], [{"offset": "", "text": ""}, {"offset": " ", "text": " "}]], ids=["empty", "blank"]
-)
-async def test_options_timed_step_without_reminder_is_refused_when_notified(
+@pytest.mark.parametrize("page", PAGES, ids=PAGE_IDS)
+@pytest.mark.parametrize("shape", ["empty", "blank", "absent"])
+async def test_options_page_without_reminder_is_refused_when_notified(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     calendar: FakeCalendar,
     notify: FakeNotify,
-    reminders: list[dict[str, str]],
+    page: Page,
+    shape: str,
 ) -> None:
-    """An empty list, or one holding only blank items, is ``no_reminders`` for notified timed events."""
+    """An empty list, blank items or the field left out is ``no_reminders``; the form keeps what was typed."""
     freezer.move_to(T_EARLY)
     await setup_entry(hass, make_entry())
+    form = await _to_list_step(hass, page.step)
+    reminders = {"empty": [], "blank": page.items(("", ""), (" ", " "))}
+    submitted = {**page.base, **page.typed}
+    if shape == "absent":
+        del submitted[page.field]
+    else:
+        submitted[page.field] = reminders[shape]
 
-    result = await _step(hass, await _to_timed(hass), {**TIMED, "reminders": reminders})
+    result = await _step(hass, form, submitted)
 
-    assert result["step_id"] == "reminders"
-    assert result["errors"] == {"reminders": "no_reminders"}
-    assert _suggested(result)["reminders"] == reminders
-
-
-async def test_options_timed_step_with_the_field_absent_is_refused_when_notified(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """The field is optional in the schema, but a notified kind needs one reminder at least."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry())
-    absent = {key: value for key, value in TIMED.items() if key != "reminders"}
-
-    result = await _step(hass, await _to_timed(hass), absent)
-
-    assert result["step_id"] == "reminders"
-    assert result["errors"] == {"reminders": "no_reminders"}
+    assert result["step_id"] == page.step
+    assert result["errors"] == {page.field: "no_reminders"}
+    assert page.typed.items() <= _suggested(result).items()
+    if shape != "absent":
+        assert _suggested(result)[page.field] == reminders[shape]
 
 
-@pytest.mark.parametrize("reminders", [[], [{"days": "", "text": ""}]], ids=["empty", "blank"])
-async def test_options_all_day_step_without_reminder_is_refused_when_notified(
-    hass: HomeAssistant,
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-    reminders: list[dict[str, str]],
-) -> None:
-    """An empty list, or one holding only blank items, is ``no_reminders`` for notified all-day events."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry())
-
-    result = await _step(hass, await _to_all_day(hass), {**ALL_DAY, "all_day_reminders": reminders})
-
-    assert result["step_id"] == "all_day"
-    assert result["errors"] == {"all_day_reminders": "no_reminders"}
-
-
-async def test_options_all_day_step_with_the_field_absent_is_refused_when_notified(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """The all-day field is optional in the schema, but notified all-day events need one reminder at least."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry())
-    absent = {key: value for key, value in ALL_DAY.items() if key != "all_day_reminders"}
-
-    result = await _step(hass, await _to_all_day(hass), absent)
-
-    assert result["step_id"] == "all_day"
-    assert result["errors"] == {"all_day_reminders": "no_reminders"}
-
-
+@pytest.mark.parametrize("page", PAGES, ids=PAGE_IDS)
 @pytest.mark.parametrize(
     "reminders",
-    [[], all_day_items(("garbage", "x")), all_day_items(("1", "ok"), ("garbage", "x")), all_day_items(("0", ""))],
-    ids=["empty_list", "unparsable", "one_bad_item", "empty_text"],
+    [
+        lambda page: [],
+        lambda page: page.items(("garbage", "x")),
+        # The list is stored whole or not at all: the good item is not merged into the stored rules.
+        lambda page: page.items((page.valid, "ok"), ("garbage", "x")),
+        lambda page: page.items(("0", "")),
+        lambda page: page.items(("", ""), ("  ", "\n")),
+    ],
+    ids=["empty_list", "unparsable", "one_bad_item", "empty_text", "blank_items"],
 )
-async def test_options_ignored_all_day_events_keep_the_stored_rules_when_the_field_has_no_valid_list(
+async def test_options_ignored_events_keep_the_stored_rules_when_the_field_has_no_valid_list(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     calendar: FakeCalendar,
     notify: FakeNotify,
-    reminders: list[dict[str, str]],
+    page: Page,
+    reminders: Callable[[Page], list[dict[str, str]]],
 ) -> None:
-    """An empty list or a list with a bad item, with all-day events ignored, leaves the stored rules untouched."""
+    """An empty list or a list with a bad item, with that kind ignored, leaves the stored rules untouched."""
     freezer.move_to(T_EARLY)
-    kept = [{"days": 2, "text": "in two days"}, {"days": 0, "text": "today"}]
-    await setup_entry(hass, make_entry({"all_day_reminders": kept}))
+    await setup_entry(hass, make_entry({page.field: page.kept}))
 
-    options = await _finish(hass, all_day={"all_day_mode": "ignore", "all_day_reminders": reminders})
+    options = await _finish(hass, **{page.key: {page.mode: "ignore", page.field: reminders(page)}})
 
-    assert options["all_day_mode"] == "ignore"
-    assert options["all_day_reminders"] == kept
+    assert options[page.mode] == "ignore"
+    assert options[page.field] == page.kept
 
 
-async def test_options_ignored_all_day_events_keep_the_stored_rules_when_the_field_is_absent(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+@pytest.mark.parametrize("page", PAGES, ids=PAGE_IDS)
+async def test_options_ignored_events_keep_the_stored_rules_when_the_field_is_absent(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, page: Page
 ) -> None:
-    """The all-day field left out of the submission, with all-day events ignored, keeps the stored rules."""
+    """The reminders field is optional: left out of the submission with that kind ignored, the stored rules stay."""
     freezer.move_to(T_EARLY)
-    kept = [{"days": 2, "text": "in two days"}, {"days": 0, "text": "today"}]
-    await setup_entry(hass, make_entry({"all_day_reminders": kept}))
-    absent = {key: value for key, value in ALL_DAY.items() if key != "all_day_reminders"}
+    await setup_entry(hass, make_entry({page.field: page.kept}))
+    absent = {key: value for key, value in page.base.items() if key != page.field}
+    steps = {"timed": TIMED, "all_day": ALL_DAY, page.key: {**absent, page.mode: "ignore"}}
 
-    result = await _step(hass, await _options(hass), GENERAL)
-    result = await _step(hass, result, TIMED)
-    result = await _step(hass, result, {**absent, "all_day_mode": "ignore"})
-    result = await _step(hass, result, TEXTS)
+    result = await _options(hass)
+    for values in (GENERAL, steps["timed"], steps["all_day"], TEXTS):
+        result = await _step(hass, result, values)
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["data"]["all_day_reminders"] == kept
+    assert result["data"][page.mode] == "ignore"
+    assert result["data"][page.field] == page.kept
 
 
-async def test_options_ignored_timed_events_keep_the_stored_rules_when_one_item_is_bad(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+@pytest.mark.parametrize("page", PAGES, ids=PAGE_IDS)
+async def test_options_ignored_events_store_a_valid_field(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, page: Page
 ) -> None:
-    """The list is stored whole or not at all: one bad item keeps the stored rules, the good items are not merged."""
-    freezer.move_to(T_EARLY)
-    kept = [{"offset": -30, "text": "soon"}, {"offset": 0, "text": "now"}]
-    await setup_entry(hass, make_entry({"reminders": kept}))
-
-    options = await _finish(
-        hass, timed={"timed_mode": "ignore", "reminders": timed_items(("-1h", "ok"), ("garbage", "x"))}
-    )
-
-    assert options["reminders"] == kept
-
-
-async def test_options_timed_step_keeps_the_typed_mode_and_flag_on_error(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """After an error the form shows the mode and the log flag that were submitted."""
+    """With that kind ignored a valid field is still stored, ready for when the events are notified again."""
     freezer.move_to(T_EARLY)
     await setup_entry(hass, make_entry())
-    form = await _to_timed(hass)
+    text = page.stored[0]["text"]
 
-    result = await _step(hass, form, {"timed_mode": "notify", "timed_ignored_log": True, "reminders": []})
+    options = await _finish(hass, **{page.key: {page.mode: "ignore", page.field: page.items((page.valid, text))}})
 
-    assert result["errors"] == {"reminders": "no_reminders"}
-    assert _suggested(result)["timed_mode"] == "notify"
-    assert _suggested(result)["timed_ignored_log"] is True
-
-
-async def test_options_all_day_step_keeps_the_typed_time_on_error(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """After an error the all-day form shows the time that was submitted."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry())
-    form = await _to_all_day(hass)
-
-    result = await _step(hass, form, {**ALL_DAY, "all_day_time": "10:30:00", "all_day_reminders": []})
-
-    assert result["errors"] == {"all_day_reminders": "no_reminders"}
-    assert _suggested(result)["all_day_time"] == "10:30:00"
+    assert options[page.field] == page.stored
 
 
 async def test_options_both_kinds_ignored_is_refused_on_the_all_day_page(
@@ -984,60 +998,6 @@ async def test_options_missed_start_rule_only_applies_to_a_notified_kind(
 
     assert refused["errors"] == {"reminders": "missed_requires_start_reminder"}
     assert accepted["step_id"] == "all_day"
-
-
-@pytest.mark.parametrize(
-    "reminders",
-    [[], timed_items(("garbage", "x")), timed_items(("", ""), ("  ", "\n")), timed_items(("0", ""))],
-    ids=["empty_list", "unparsable", "blank_items", "empty_text"],
-)
-async def test_options_ignored_timed_events_keep_the_stored_rules_when_the_field_has_no_valid_rule(
-    hass: HomeAssistant,
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-    reminders: list[dict[str, str]],
-) -> None:
-    """An empty or unparsable list with timed events ignored leaves the stored rules as they are."""
-    freezer.move_to(T_EARLY)
-    kept = [{"offset": -30, "text": "soon"}, {"offset": 0, "text": "now"}]
-    await setup_entry(hass, make_entry({"reminders": kept}))
-
-    options = await _finish(hass, timed={"timed_mode": "ignore", "reminders": reminders})
-
-    assert options["reminders"] == kept
-
-
-async def test_options_ignored_timed_events_keep_the_stored_rules_when_the_field_is_absent(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """The reminders field is optional: left out of the submission with timed events ignored, the stored rules stay."""
-    freezer.move_to(T_EARLY)
-    kept = [{"offset": -30, "text": "soon"}, {"offset": 0, "text": "now"}]
-    await setup_entry(hass, make_entry({"reminders": kept}))
-    timed = {key: value for key, value in TIMED.items() if key != "reminders"}
-
-    result = await _step(hass, await _options(hass), GENERAL)
-    result = await _step(hass, result, {**timed, "timed_mode": "ignore"})
-    result = await _step(hass, result, ALL_DAY)
-    result = await _step(hass, result, TEXTS)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["data"]["timed_mode"] == "ignore"
-    assert result["data"]["reminders"] == kept
-
-
-async def test_options_ignored_timed_events_store_a_valid_field(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """With timed events ignored a valid field is still stored, ready for when they are notified again."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry())
-
-    options = await _finish(hass, timed={"timed_mode": "ignore", "reminders": timed_items(("-1h", "in an hour"))})
-
-    assert options["reminders"] == [{"offset": -60, "text": "in an hour"}]
 
 
 @pytest.mark.parametrize(
@@ -1268,96 +1228,61 @@ async def test_options_defaults_are_not_stored_and_edits_are(
     assert entry.runtime_data.config.reminders[0].text == texts["default_reminder_before"]
 
 
-async def test_options_edited_reminder_list_is_stored_whole(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+@pytest.mark.parametrize(
+    ("timed", "all_day", "expected_timed", "expected_all_day"),
+    [
+        # Durations are stored as minutes and days (integers), whatever the notation typed.
+        (
+            timed_items(("-1d12h", "in a day and a half"), (" 0 ", "now"), ("2 h 5", "later")),
+            all_day_items(("2j", "in two days"), ("0d", "today")),
+            [
+                {"offset": -2160, "text": "in a day and a half"},
+                {"offset": 0, "text": "now"},
+                {"offset": 125, "text": "later"},
+            ],
+            [{"days": 2, "text": "in two days"}, {"days": 0, "text": "today"}],
+        ),
+        # Seven days before and after for timed events, seven days before for all-day events, are accepted.
+        (
+            timed_items(("-7d", "far"), ("0", "now"), ("7d", "late")),
+            all_day_items(("7d", "far"), ("0", "today")),
+            [{"offset": -10080, "text": "far"}, {"offset": 0, "text": "now"}, {"offset": 10080, "text": "late"}],
+            [{"days": 7, "text": "far"}, {"days": 0, "text": "today"}],
+        ),
+        # One edited rule makes the whole list a stored one, in canonical form; the other page keeps its defaults.
+        (
+            timed_items(("+30", "later"), ("0", "now"), ("-60", "much sooner")),
+            ALL_DAY["all_day_reminders"],
+            [{"offset": -60, "text": "much sooner"}, {"offset": 0, "text": "now"}, {"offset": 30, "text": "later"}],
+            [{"days": 1, "text": "tomorrow {event_name}"}, {"days": 0, "text": "today {event_name}"}],
+        ),
+    ],
+    ids=["durations", "bounds", "edited"],
+)
+async def test_options_reminders_are_stored_whole_as_integers_in_canonical_form(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    timed: list[dict[str, str]],
+    all_day: list[dict[str, str]],
+    expected_timed: list[dict[str, Any]],
+    expected_all_day: list[dict[str, Any]],
 ) -> None:
-    """One edited rule makes the whole list a stored one, in canonical form."""
+    """Whatever the notation typed, the lists are stored whole as minutes and days (integers), in canonical order."""
     freezer.move_to(T_EARLY)
     await setup_entry(hass, make_entry())
 
-    options = await _finish(
-        hass, timed={"reminders": timed_items(("+30", "later"), ("0", "now"), ("-60", "much sooner"))}
-    )
+    options = await _finish(hass, timed={"reminders": timed}, all_day={"all_day_reminders": all_day})
 
-    assert options["reminders"] == [
-        {"offset": -60, "text": "much sooner"},
-        {"offset": 0, "text": "now"},
-        {"offset": 30, "text": "later"},
-    ]
-    assert options["all_day_reminders"] == [
-        {"days": 1, "text": "tomorrow {event_name}"},
-        {"days": 0, "text": "today {event_name}"},
-    ]
-
-
-async def test_options_reminders_accept_durations_and_store_numbers(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """Durations are stored as minutes and days (integers), whatever the notation typed."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry())
-
-    options = await _finish(
-        hass,
-        timed={"reminders": timed_items(("-1d12h", "in a day and a half"), (" 0 ", "now"), ("2 h 5", "later"))},
-        all_day={"all_day_reminders": all_day_items(("2j", "in two days"), ("0d", "today"))},
-    )
-
-    assert options["reminders"] == [
-        {"offset": -2160, "text": "in a day and a half"},
-        {"offset": 0, "text": "now"},
-        {"offset": 125, "text": "later"},
-    ]
-    assert options["all_day_reminders"] == [{"days": 2, "text": "in two days"}, {"days": 0, "text": "today"}]
+    assert options["reminders"] == expected_timed
+    assert options["all_day_reminders"] == expected_all_day
     for rule in (*options["reminders"], *options["all_day_reminders"]):
         assert set(rule) <= {"offset", "days", "text"}
         assert all(isinstance(value, str) for key, value in rule.items() if key == "text")
         assert all(
             isinstance(value, int) and not isinstance(value, bool) for key, value in rule.items() if key != "text"
         )
-
-
-async def test_options_reminders_form_shows_the_canonical_durations(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """The reminders form writes the stored numbers back in the compact notation."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(
-        hass,
-        make_entry(
-            {
-                "reminders": [{"offset": 245, "text": "a"}, {"offset": -2160, "text": "b"}, {"offset": 0, "text": "c"}],
-                "all_day_reminders": [{"days": 0, "text": "d"}, {"days": 2, "text": "e"}],
-            }
-        ),
-    )
-
-    timed = await _to_timed(hass)
-    all_day = await _step(hass, timed, TIMED)
-
-    assert _suggested(timed)["reminders"] == timed_items(("-1d12h", "b"), ("0", "c"), ("4h05", "a"))
-    assert _suggested(all_day)["all_day_reminders"] == all_day_items(("2d", "e"), ("0", "d"))
-
-
-async def test_options_reminders_at_the_bounds_are_saved(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """Seven days before and after for timed events, seven days before for all-day events, are accepted."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry())
-
-    options = await _finish(
-        hass,
-        timed={"reminders": timed_items(("-7d", "far"), ("0", "now"), ("7d", "late"))},
-        all_day={"all_day_reminders": all_day_items(("7d", "far"), ("0", "today"))},
-    )
-
-    assert options["reminders"] == [
-        {"offset": -10080, "text": "far"},
-        {"offset": 0, "text": "now"},
-        {"offset": 10080, "text": "late"},
-    ]
-    assert options["all_day_reminders"] == [{"days": 7, "text": "far"}, {"days": 0, "text": "today"}]
 
 
 async def test_options_rules_stored_out_of_bounds_work_but_cannot_be_saved_again(
@@ -1387,20 +1312,6 @@ async def test_options_rules_stored_out_of_bounds_work_but_cannot_be_saved_again
         {"all_day_reminders": "invalid_days"},
     )
     assert entry.options["reminders"][0] == {"offset": -20160, "text": "far"}
-
-
-async def test_options_ignored_all_day_events_store_a_valid_field(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """With all-day events ignored a valid all-day field is still stored, ready for when they are notified again."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry())
-
-    options = await _finish(
-        hass, all_day={"all_day_mode": "ignore", "all_day_reminders": all_day_items(("3", "in three days"))}
-    )
-
-    assert options["all_day_reminders"] == [{"days": 3, "text": "in three days"}]
 
 
 @pytest.mark.parametrize(
