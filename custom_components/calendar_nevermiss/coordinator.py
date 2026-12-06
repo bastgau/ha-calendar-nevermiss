@@ -489,7 +489,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
                 if message is None:
                     continue
                 result = await async_send(self.hass, delivery.recipient, *message)
-                transitions.extend(apply_result(self._state, delivery, result, self._config, now))
+                transitions.extend(apply_result(self._state, delivery, result, now))
                 if result.ok:
                     await self._store.async_save(self._state)
             except Exception as err:  # pylint: disable=broad-exception-caught
