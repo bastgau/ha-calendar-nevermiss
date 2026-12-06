@@ -36,7 +36,6 @@ CONF_EXPIRY_MINUTES: Final = "expiry_minutes"
 CONF_MISSED_EXPIRY_MINUTES: Final = "missed_expiry_minutes"
 CONF_MISSED_ENABLED: Final = "missed_enabled"
 CONF_GROUP: Final = "group"
-CONF_CATCH_UP: Final = "catch_up"
 CONF_TITLE_TEXT: Final = "title_text"
 CONF_ONGOING_TEXT: Final = "ongoing_text"
 CONF_PAST_TEXT: Final = "past_text"
@@ -66,19 +65,6 @@ class KindMode(StrEnum):
 
     IGNORE = "ignore"
     NOTIFY = "notify"
-
-
-class CatchUp(StrEnum):
-    """What to send when several steps of one event are due at once.
-
-    Attributes:
-        LATEST_ONLY (str): Only the latest due step is sent, the earlier ones are held.
-        ALL (str): Every due step is sent, in order.
-
-    """
-
-    LATEST_ONLY = "latest_only"
-    ALL = "all"
 
 
 class EventStatus(StrEnum):
@@ -124,7 +110,6 @@ DEFAULT_TIMED_MODE: Final = KindMode.NOTIFY
 DEFAULT_ALL_DAY_MODE: Final = KindMode.NOTIFY
 DEFAULT_TIMED_IGNORED_LOG: Final = False
 DEFAULT_ALL_DAY_IGNORED_LOG: Final = False
-DEFAULT_CATCH_UP: Final = CatchUp.LATEST_ONLY
 DEFAULT_GROUP: Final = False
 DEFAULT_MISSED_ENABLED: Final = True
 # The texts of the default rules come from DefaultTexts (language of Home Assistant).
@@ -190,7 +175,7 @@ SERVICE_RUN_NOW: Final = "run_now"
 SERVICE_RESEND: Final = "resend"
 SERVICE_CLEAR_QUEUE: Final = "clear_queue"
 SERVICE_TEST_NOTIFICATION: Final = "test_notification"
-# Entity-targeted, needs an entity_id: not a recipient typed by name.
+# Entity-targeted, needs an entity_id: never offered as a recipient.
 EXCLUDED_NOTIFY_SERVICES: Final = frozenset({"send_message"})
 
 # Repairs: the issue opened when the stored data was written by a newer version. Pure, so that __init__.py and
