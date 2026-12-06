@@ -1277,6 +1277,70 @@ def _ledger_from_dict(data: Mapping[str, Any]) -> LedgerEntry:
         raise ModelError(msg) from err
 
 
+def _send_info_to_dict(info: ErrorInfo | SuccessInfo) -> dict[str, Any]:
+    """Return the stored fields shared by the last error and the last success.
+
+    Args:
+        info (ErrorInfo | SuccessInfo): The record.
+
+    Returns:
+        dict[str, Any]: JSON-compatible dictionary.
+
+    """
+    return {
+        "at": _dt_to_str(info.at),
+        "recipient": info.recipient,
+        "step_id": info.step_id,
+        "event_key": info.event_key,
+        "event_name": info.event_name,
+    }
+
+
+def _error_info_to_dict(info: ErrorInfo) -> dict[str, Any]:
+    """Return the stored form of the last error.
+
+    Args:
+        info (ErrorInfo): The error.
+
+    Returns:
+        dict[str, Any]: JSON-compatible dictionary.
+
+    """
+    return {**_send_info_to_dict(info), "message": info.message}
+
+
+def _success_info_to_dict(info: SuccessInfo) -> dict[str, Any]:
+    """Return the stored form of the last success.
+
+    Args:
+        info (SuccessInfo): The success.
+
+    Returns:
+        dict[str, Any]: JSON-compatible dictionary.
+
+    """
+    return _send_info_to_dict(info)
+
+
+def _send_info_fields(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Read the stored fields shared by the last error and the last success.
+
+    Args:
+        data (Mapping[str, Any]): The stored dictionary.
+
+    Returns:
+        dict[str, Any]: Keyword arguments common to ``ErrorInfo`` and ``SuccessInfo``.
+
+    """
+    return {
+        "at": _dt_from_str(data["at"]),
+        "recipient": str(data["recipient"]),
+        "step_id": str(data["step_id"]),
+        "event_key": str(data["event_key"]),
+        "event_name": str(data["event_name"]),
+    }
+
+
 def _error_info_from_dict(data: Mapping[str, Any]) -> ErrorInfo:
     """Rebuild the last error.
 
@@ -1291,14 +1355,7 @@ def _error_info_from_dict(data: Mapping[str, Any]) -> ErrorInfo:
 
     """
     try:
-        return ErrorInfo(
-            at=_dt_from_str(data["at"]),
-            recipient=str(data["recipient"]),
-            step_id=str(data["step_id"]),
-            event_key=str(data["event_key"]),
-            event_name=str(data["event_name"]),
-            message=str(data["message"]),
-        )
+        return ErrorInfo(**_send_info_fields(data), message=str(data["message"]))
     except (KeyError, TypeError) as err:
         msg = f"Invalid last_error record: {err!r}"
         raise ModelError(msg) from err
@@ -1318,13 +1375,7 @@ def _success_info_from_dict(data: Mapping[str, Any]) -> SuccessInfo:
 
     """
     try:
-        return SuccessInfo(
-            at=_dt_from_str(data["at"]),
-            recipient=str(data["recipient"]),
-            step_id=str(data["step_id"]),
-            event_key=str(data["event_key"]),
-            event_name=str(data["event_name"]),
-        )
+        return SuccessInfo(**_send_info_fields(data))
     except (KeyError, TypeError) as err:
         msg = f"Invalid last_success record: {err!r}"
         raise ModelError(msg) from err
@@ -1430,25 +1481,8 @@ class NotifierState:
             "pending": [_pending_to_dict(self.pending[key]) for key in sorted(self.pending)],
             "missed": [_missed_to_dict(self.missed[key]) for key in sorted(self.missed)],
             "ledger": [_ledger_to_dict(self.ledger[key]) for key in sorted(self.ledger)],
-            "last_error": None
-            if self.last_error is None
-            else {
-                "at": _dt_to_str(self.last_error.at),
-                "recipient": self.last_error.recipient,
-                "step_id": self.last_error.step_id,
-                "event_key": self.last_error.event_key,
-                "event_name": self.last_error.event_name,
-                "message": self.last_error.message,
-            },
-            "last_success": None
-            if self.last_success is None
-            else {
-                "at": _dt_to_str(self.last_success.at),
-                "recipient": self.last_success.recipient,
-                "step_id": self.last_success.step_id,
-                "event_key": self.last_success.event_key,
-                "event_name": self.last_success.event_name,
-            },
+            "last_error": None if self.last_error is None else _error_info_to_dict(self.last_error),
+            "last_success": None if self.last_success is None else _success_info_to_dict(self.last_success),
         }
 
     @classmethod
