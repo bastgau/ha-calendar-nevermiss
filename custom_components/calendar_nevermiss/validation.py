@@ -1,8 +1,9 @@
 """Parsing and validation of the options of the Calendar NeverMiss integration.
 
 The reminder lists are edited as multi-line text, one rule per line: ``duration | text`` for timed events (``-15``,
-``2h``, ``4h35``, ``1d12h``...) and ``days | text`` for all-day events (``1``, ``1d``). Pure module: it imports nothing from Home Assistant, so a form error is a
-``FieldError`` (field, code, placeholders) that the config flow translates.
+``2h``, ``4h35``, ``1d12h``...) and ``days | text`` for all-day events (``1``, ``1d``). The two expiries are edited as a
+text duration with a unit (``30min``, ``2h``, ``1d``). Pure module: it imports nothing from Home Assistant, so a form
+error is a ``FieldError`` (field, code, placeholders) that the config flow translates.
 
 """
 
@@ -16,24 +17,26 @@ from typing import TYPE_CHECKING, Any, Final
 from .const import (
     CONF_ALL_DAY_MODE,
     CONF_ALL_DAY_REMINDERS,
-    CONF_EXPIRY_HOURS,
+    CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
-    CONF_MISSED_EXPIRY_HOURS,
+    CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
     CONF_ONGOING_TEXT,
     CONF_PAST_TEXT,
     CONF_RECIPIENTS,
     CONF_REMINDERS,
+    CONF_TIMED_MODE,
     CONF_TITLE_TEXT,
     DAYS_MAX,
     DAYS_MIN,
     DEFAULT_ALL_DAY_MODE,
-    EXPIRY_HOURS_MAX,
-    EXPIRY_HOURS_MIN,
+    DEFAULT_TIMED_MODE,
+    EXPIRY_MINUTES_MAX,
+    EXPIRY_MINUTES_MIN,
     OFFSET_MAX,
     OFFSET_MIN,
     TEXT_MAX_LEN,
-    AllDayMode,
+    KindMode,
 )
 from .models import AllDayRule, ReminderRule, normalize_service_name, normalize_service_names
 from .templates import KNOWN_MARKERS, MISSED_MARKERS, TemplateError, truncate, validate_template
@@ -47,6 +50,7 @@ __all__ = [
     "ERROR_EMPTY_TEXT",
     "ERROR_FALLBACK_OVERLAP",
     "ERROR_INVALID_DAYS",
+    "ERROR_INVALID_DURATION",
     "ERROR_INVALID_EXPIRY",
     "ERROR_INVALID_LINE",
     "ERROR_INVALID_OFFSET",
@@ -54,6 +58,7 @@ __all__ = [
     "ERROR_INVALID_TEMPLATE",
     "ERROR_MISSED_REQUIRES_DAY0",
     "ERROR_MISSED_REQUIRES_START",
+    "ERROR_NOTHING_TO_NOTIFY",
     "ERROR_NO_RECIPIENTS",
     "ERROR_NO_REMINDERS",
     "ERROR_TEXT_TOO_LONG",
@@ -69,10 +74,12 @@ __all__ = [
     "parse_all_day_lines",
     "parse_days",
     "parse_duration_minutes",
+    "parse_expiry_minutes",
     "parse_reminder_lines",
+    "validate_all_day",
     "validate_general",
-    "validate_rules",
     "validate_texts",
+    "validate_timed",
 ]
 
 _MINUTES_PER_HOUR: Final = 60
@@ -108,6 +115,8 @@ ERROR_INVALID_TEMPLATE: Final = "invalid_template"
 ERROR_MISSED_REQUIRES_START: Final = "missed_requires_start_reminder"
 ERROR_MISSED_REQUIRES_DAY0: Final = "missed_requires_day0_reminder"
 ERROR_INVALID_EXPIRY: Final = "invalid_expiry"
+ERROR_INVALID_DURATION: Final = "invalid_duration"
+ERROR_NOTHING_TO_NOTIFY: Final = "nothing_to_notify"
 ERROR_NO_RECIPIENTS: Final = "no_recipients"
 ERROR_FALLBACK_OVERLAP: Final = "fallback_overlap"
 ERROR_INVALID_SERVICE: Final = "invalid_service"
@@ -214,6 +223,27 @@ def parse_duration_minutes(text: str) -> int | None:
         days, hours, minutes = (int(groups.get(key) or 0) for key in ("d", "h", "m"))
         return sign * (days * _MINUTES_PER_DAY + hours * _MINUTES_PER_HOUR + minutes)
     return None
+
+
+def parse_expiry_minutes(text: object) -> int | None:
+    """Read an expiry (a lifetime) as a number of minutes.
+
+    Same syntax as the offset of a timed reminder (``15min``, ``2h``, ``1h30``, ``1d``, ``1j``) with two differences: a
+    unit is required, so a bare number such as ``15`` is refused, and a sign is refused. The bounds are not checked here.
+
+    Args:
+        text (object): The value of the field; anything but a string is unreadable.
+
+    Returns:
+        int | None: The number of minutes, or None when the value is not a duration with a unit.
+
+    """
+    if not isinstance(text, str):
+        return None
+    compact = "".join(text.split())
+    if not compact or compact.isdigit() or compact[0] in "+-":
+        return None
+    return parse_duration_minutes(compact)
 
 
 def parse_days(text: str) -> int | None:
@@ -492,19 +522,6 @@ def format_all_day_lines(rules: Iterable[Mapping[str, Any]]) -> str:
     return _format_lines(rules, "days", format_days, reverse=True)
 
 
-def _hours_text(value: float) -> str:
-    """Write a number of hours for an error message.
-
-    Args:
-        value (float): The number of hours.
-
-    Returns:
-        str: The number without a trailing zero, e.g. ``0.1`` or ``168``.
-
-    """
-    return f"{value:g}"
-
-
 def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
     """Validate the recipients and the expiry fields.
 
@@ -534,49 +551,76 @@ def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
         for name in fallback
         if name in recipients
     )
-    for key in (CONF_EXPIRY_HOURS, CONF_MISSED_EXPIRY_HOURS):
+    for key in (CONF_EXPIRY_MINUTES, CONF_MISSED_EXPIRY_MINUTES):
         if key not in user_input:
             continue
-        value = user_input[key]
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, int | float)
-            or not EXPIRY_HOURS_MIN <= value <= EXPIRY_HOURS_MAX
-        ):
+        minutes = parse_expiry_minutes(user_input[key])
+        if minutes is None:
+            errors.append(FieldError(key, ERROR_INVALID_DURATION))
+        elif not EXPIRY_MINUTES_MIN <= minutes <= EXPIRY_MINUTES_MAX:
             errors.append(
                 FieldError(
                     key,
                     ERROR_INVALID_EXPIRY,
-                    {"min": _hours_text(EXPIRY_HOURS_MIN), "max": _hours_text(EXPIRY_HOURS_MAX)},
+                    {
+                        "min": format_duration_minutes(EXPIRY_MINUTES_MIN),
+                        "max": format_duration_minutes(EXPIRY_MINUTES_MAX),
+                    },
                 )
             )
     return errors
 
 
-def validate_rules(user_input: Mapping[str, Any], missed_enabled: bool) -> list[FieldError]:
-    """Validate the reminder fields.
+def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool) -> list[FieldError]:
+    """Validate the timed events page: the mode and the reminders.
 
-    When "missed" notices are enabled, a timed rule at offset 0 is required, and an all-day rule at 0 days when all-day
-    events are notified: a notice only ever comes from the expiry of the start step. When all-day events are ignored,
-    the all-day field is not checked.
+    When timed events are ignored the reminders field is not checked (it is stored only if it parses). When they are
+    notified and "missed" notices are enabled, a rule at offset 0 is required: a notice only ever comes from the expiry
+    of the start step.
 
     Args:
-        user_input (Mapping[str, Any]): The submitted values; the reminder fields hold the text of the form.
+        user_input (Mapping[str, Any]): The submitted values; the reminders field holds the text of the form.
         missed_enabled (bool): Whether "missed" notices are enabled (from the general form).
 
     Returns:
         list[FieldError]: The errors found; empty when the values are valid.
 
     """
+    if user_input.get(CONF_TIMED_MODE, DEFAULT_TIMED_MODE) != KindMode.NOTIFY:
+        return []
     rules, errors = _timed_rules(str(user_input.get(CONF_REMINDERS) or ""))
     if rules and missed_enabled and all(rule.offset != 0 for rule in rules):
         errors.append(FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START))
+    return errors
 
-    if user_input.get(CONF_ALL_DAY_MODE, DEFAULT_ALL_DAY_MODE) == AllDayMode.NOTIFY:
-        all_day_rules, all_day_errors = _all_day_rules(str(user_input.get(CONF_ALL_DAY_REMINDERS) or ""))
-        errors.extend(all_day_errors)
-        if all_day_rules and missed_enabled and all(rule.days != 0 for rule in all_day_rules):
-            errors.append(FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0))
+
+def validate_all_day(
+    user_input: Mapping[str, Any],
+    missed_enabled: bool,
+    timed_mode: KindMode,
+) -> list[FieldError]:
+    """Validate the all-day events page: the mode and the reminders.
+
+    Both kinds ignored is refused (``nothing_to_notify``, on the mode field). When all-day events are ignored the
+    reminders field is not checked (it is stored only if it parses). When they are notified and "missed" notices are
+    enabled, a rule at 0 days is required.
+
+    Args:
+        user_input (Mapping[str, Any]): The submitted values; the reminders field holds the text of the form.
+        missed_enabled (bool): Whether "missed" notices are enabled (from the general form).
+        timed_mode (KindMode): The mode chosen for timed events on the previous page.
+
+    Returns:
+        list[FieldError]: The errors found; empty when the values are valid.
+
+    """
+    if user_input.get(CONF_ALL_DAY_MODE, DEFAULT_ALL_DAY_MODE) != KindMode.NOTIFY:
+        if timed_mode != KindMode.NOTIFY:
+            return [FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)]
+        return []
+    rules, errors = _all_day_rules(str(user_input.get(CONF_ALL_DAY_REMINDERS) or ""))
+    if rules and missed_enabled and all(rule.days != 0 for rule in rules):
+        errors.append(FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0))
     return errors
 
 
