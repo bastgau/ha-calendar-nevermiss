@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import TYPE_CHECKING, Final
 
-from .const import OUTAGE_LOOKBACK_CAP, AllDayMode, EventStatus
+from .const import OUTAGE_LOOKBACK_CAP, EventStatus, KindMode
 from .models import AllDayRule, ReminderRule, Step, event_key
 
 if TYPE_CHECKING:
@@ -88,14 +88,15 @@ def read_window(config: NotifierConfig, now: datetime, last_scan_at: datetime | 
     now = now.astimezone(UTC)
     if last_scan_at is not None:
         last_scan_at = last_scan_at.astimezone(UTC)
-    offsets = [rule.offset for rule in config.reminders]
+    # The reminders of an ignored kind do not widen the window.
+    offsets = [rule.offset for rule in config.reminders] if config.timed_mode == KindMode.NOTIFY else []
     max_before = max(0, -min(offsets)) if offsets else 0
     max_after = max(0, *offsets) if offsets else 0
 
     end = now + timedelta(minutes=max_before) + _ONE_MINUTE
     start = now - config.expiry - timedelta(minutes=max_after)
 
-    if config.all_day_mode == AllDayMode.NOTIFY and config.all_day_reminders:
+    if config.all_day_mode == KindMode.NOTIFY and config.all_day_reminders:
         today = now.astimezone(tz).date()
         max_days = max(rule.days for rule in config.all_day_reminders)
         end = max(end, _local_midnight(today + timedelta(days=max_days + 1), tz).astimezone(UTC))
@@ -145,9 +146,9 @@ def is_start_step(step_id: str) -> bool:
 def build_steps(events: Iterable[CalendarEventData], config: NotifierConfig, tz: tzinfo) -> list[Step]:
     """Plan the steps of events.
 
-    A timed event gets one step per timed rule. An all-day event gets one step per all-day rule, only when all-day
-    events are notified; a multi-day event uses its first day only, so ``d0`` happens once. The step expires
-    ``config.expiry`` after it is due.
+    A timed event gets one step per timed rule, only when timed events are notified. An all-day event gets one step per
+    all-day rule, only when all-day events are notified; a multi-day event uses its first day only, so ``d0`` happens
+    once. An event of an ignored kind gets no step. The step expires ``config.expiry`` after it is due.
 
     Args:
         events (Iterable[CalendarEventData]): The events read from the calendar.
@@ -164,13 +165,13 @@ def build_steps(events: Iterable[CalendarEventData], config: NotifierConfig, tz:
         key = event_key(config.calendar_entity_id, event)
         planned: list[tuple[str, datetime]] = []
         if event.all_day:
-            if config.all_day_mode == AllDayMode.NOTIFY:
+            if config.all_day_mode == KindMode.NOTIFY:
                 start_date = event.start.astimezone(tz).date()
                 planned = [
                     (rule.step_id, all_day_notify_at(start_date, rule.days, config.all_day_time, tz))
                     for rule in config.all_day_reminders
                 ]
-        else:
+        elif config.timed_mode == KindMode.NOTIFY:
             start = event.start.astimezone(UTC)
             planned = [(rule.step_id, start + timedelta(minutes=rule.offset)) for rule in config.reminders]
 
@@ -190,6 +191,39 @@ def build_steps(events: Iterable[CalendarEventData], config: NotifierConfig, tz:
                 )
             )
     return steps
+
+
+def ignored_events(
+    events: Iterable[CalendarEventData], config: NotifierConfig, seen: set[str]
+) -> list[CalendarEventData]:
+    """Pick the events to log because their kind is ignored, once per event key.
+
+    An event is picked when its kind (timed or all-day) is ignored, the "log ignored events" option of that kind is on
+    and its key is not in ``seen``; the key of each event picked is then added to ``seen``, so the next call skips it.
+
+    Args:
+        events (Iterable[CalendarEventData]): The events read from the calendar.
+        config (NotifierConfig): The configuration.
+        seen (set[str]): The keys of the events already logged; changed in place.
+
+    Returns:
+        list[CalendarEventData]: The events to log, in the order of ``events``; empty when there is nothing to log.
+
+    """
+    picked: list[CalendarEventData] = []
+    for event in events:
+        if event.all_day:
+            wanted = config.all_day_mode == KindMode.IGNORE and config.all_day_ignored_log
+        else:
+            wanted = config.timed_mode == KindMode.IGNORE and config.timed_ignored_log
+        if not wanted:
+            continue
+        key = event_key(config.calendar_entity_id, event)
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append(event)
+    return picked
 
 
 def event_status(event: CalendarEventData, now: datetime) -> EventStatus:
