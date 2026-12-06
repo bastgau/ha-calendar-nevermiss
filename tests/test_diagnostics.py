@@ -14,10 +14,9 @@ import pytest
 from homeassistant.components.diagnostics import REDACTED
 from homeassistant.core import HomeAssistant
 
-from .ha_helpers import FakeCalendar, FakeNotify, setup_notifier
+from .ha_helpers import T_BEFORE, FakeCalendar, FakeNotify, setup_notifier
 from .helpers import CALENDAR
 
-T_BEFORE = "2027-03-10 07:50:00+00:00"
 OPTIONS: dict[str, Any] = {"recipients": ["alice", "bob"], "fallback_recipients": ["backup"]}
 
 
