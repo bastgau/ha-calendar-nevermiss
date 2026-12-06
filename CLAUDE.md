@@ -67,3 +67,8 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 
 - A stored data file written by a newer version: the entry refuses to start (`ConfigEntryError`, translated message) and offers a button to purge the stored data. Deduced mechanism, to be confirmed by the design: a Repairs issue with a fix flow (an entry in error has no entities).
 - One small delayed write of the store per pass is accepted for now; optimise later if needed.
+
+## Owner decisions on the purge repair
+
+- R1: after a purge the history of sent reminders and `last_scan_at` are lost; accepted, the confirm text warns about it.
+- R2: the purge deletes the stored file (no `.bak` copy).
