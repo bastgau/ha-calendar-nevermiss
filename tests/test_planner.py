@@ -628,28 +628,33 @@ def test_read_window_outage_across_a_time_change(now: datetime, last_scan: datet
     assert window.start.utcoffset() == timedelta(0)
 
 
-def test_read_window_all_day_bounds_on_a_spring_forward_day() -> None:
-    """The all-day bounds are the local midnights, as exact UTC instants, on a 23-hour day."""
-    now = _paris(2027, 3, 28, 12, 0)
-
+@pytest.mark.parametrize(
+    ("now", "start", "end"),
+    [
+        # 23-hour day: midnight of the 27th is CET (+1), midnight of the 30th is CEST (+2).
+        pytest.param(
+            _paris(2027, 3, 28, 12, 0),
+            datetime(2027, 3, 26, 22, 30, tzinfo=UTC),
+            datetime(2027, 3, 29, 22, 0, tzinfo=UTC),
+            id="spring_forward",
+        ),
+        # 25-hour day: midnight of the 24th is CEST (+2), midnight of the 27th is CET (+1).
+        pytest.param(
+            _paris(2026, 10, 25, 12, 0),
+            datetime(2026, 10, 23, 21, 30, tzinfo=UTC),
+            datetime(2026, 10, 26, 23, 0, tzinfo=UTC),
+            id="fall_back",
+        ),
+    ],
+)
+def test_read_window_all_day_bounds_on_a_time_change_day(now: datetime, start: datetime, end: datetime) -> None:
+    """The all-day bounds are the local midnights, as exact UTC instants, on a 23 or 25-hour day."""
     window = read_window(make_config(), now, None, TZ)
 
-    # Midnight of the 27th is CET (+1), midnight of the 30th is CEST (+2).
-    assert window.start == datetime(2027, 3, 26, 22, 30, tzinfo=UTC)
-    assert window.end == datetime(2027, 3, 29, 22, 0, tzinfo=UTC)
+    assert window.start == start
+    assert window.end == end
     assert window.start.utcoffset() == timedelta(0)
     assert window.end.utcoffset() == timedelta(0)
-
-
-def test_read_window_all_day_bounds_on_an_autumn_fall_back_day() -> None:
-    """The all-day bounds are the local midnights, as exact UTC instants, on a 25-hour day."""
-    now = _paris(2026, 10, 25, 12, 0)
-
-    window = read_window(make_config(), now, None, TZ)
-
-    # Midnight of the 24th is CEST (+2), midnight of the 27th is CET (+1).
-    assert window.start == datetime(2026, 10, 23, 21, 30, tzinfo=UTC)
-    assert window.end == datetime(2026, 10, 26, 23, 0, tzinfo=UTC)
 
 
 # --- ReadWindow.covers -----------------------------------------------------------------------------------------------

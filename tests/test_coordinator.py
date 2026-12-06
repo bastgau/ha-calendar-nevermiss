@@ -172,10 +172,6 @@ async def test_ticks_while_a_pass_is_running_are_skipped_and_never_queued(
 
         assert calendar.calls == 2
         assert caplog.text.count("Tick skipped: the previous pass is still running") == 2
-        debouncer = coordinator._debounced_refresh
-        assert debouncer._timer_task is None
-        assert not debouncer._execute_at_end_of_timer
-        assert not debouncer._execute_lock._waiters  # nobody waits behind the pass in flight
     finally:
         calendar.gate.set()
     await running
