@@ -678,7 +678,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
 
         """
         async with self._lock:
-            count = clear_queue(self._state, self._config, dt_util.utcnow())
+            count = clear_queue(self._state, dt_util.utcnow())
             await self._store.async_save(self._state)
         self.async_set_updated_data(self.snapshot())
         return count

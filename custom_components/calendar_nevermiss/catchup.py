@@ -768,14 +768,13 @@ def purge_ledger(state: NotifierState, now: datetime) -> None:
             del state.ledger[key]
 
 
-def clear_queue(state: NotifierState, config: NotifierConfig, now: datetime) -> int:  # noqa: ARG001
+def clear_queue(state: NotifierState, now: datetime) -> int:
     """Empty the queue: cancel every pending step and drop every "missed" notice.
 
     A cleared step is entered in the ledger as ``DISMISSED``, so it is not queued again.
 
     Args:
         state (NotifierState): The state, changed in place.
-        config (NotifierConfig): The configuration (not used today; kept for symmetry with the other functions).
         now (datetime): The current time.
 
     Returns:
