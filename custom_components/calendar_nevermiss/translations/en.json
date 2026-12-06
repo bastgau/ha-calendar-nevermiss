@@ -9,5 +9,10 @@
     "default_missed": "Event \"{event_name}\" could not be notified to {missed_by}.",
     "test_notification_title": "Calendar NeverMiss",
     "test_notification_message": "Test notification for {calendar_name}."
+  },
+  "exceptions": {
+    "unsupported_storage_version": {
+      "message": "The stored data of this notifier was written by a newer version of the integration and cannot be read. Update the integration, or delete the file {storage_key} from the .storage folder to start from an empty queue."
+    }
   }
 }

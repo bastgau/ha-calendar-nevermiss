@@ -9,5 +9,10 @@
     "default_missed": "L'événement « {event_name} » n'a pas pu être notifié à {missed_by}.",
     "test_notification_title": "Calendar NeverMiss",
     "test_notification_message": "Notification de test pour {calendar_name}."
+  },
+  "exceptions": {
+    "unsupported_storage_version": {
+      "message": "Les données enregistrées de ce notificateur ont été écrites par une version plus récente de l'intégration et ne peuvent pas être lues. Mettez à jour l'intégration, ou supprimez le fichier {storage_key} du dossier .storage pour repartir d'une file vide."
+    }
   }
 }
