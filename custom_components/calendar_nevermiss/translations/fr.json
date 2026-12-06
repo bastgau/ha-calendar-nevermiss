@@ -55,7 +55,7 @@
           "recipients": "Services notify qui reçoivent les rappels, par leur nom sans le préfixe notify. Saisissez un nom pour en ajouter un qui n'est pas listé.",
           "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement.",
           "expiry_minutes": "Durée pendant laquelle un rappel est réessayé chaque minute après son échéance. Écrivez une durée avec une unité, de 6min à 7j, par exemple 15min, 2h ou 1j. Un nombre seul est refusé.",
-          "missed_enabled": "Envoyer un avis quand le début d'un événement n'a pas pu être notifié. Chaque type d'événement notifié doit alors avoir un rappel à 0 : ajoutez-le dans sa page de rappels avant d'activer cette option. Désactiver cette option supprime les avis en file d'attente et pas encore envoyés.",
+          "missed_enabled": "Envoyer un avis quand le début d'un événement n'a pas pu être notifié. Chaque type d'événement notifié doit alors avoir son « Rappel au début » (événements horaires) ou son « Rappel le jour même » (événements de journée entière) : cochez-le dans sa page de rappels avant d'activer cette option. Désactiver cette option supprime les avis en file d'attente et pas encore envoyés.",
           "missed_expiry_minutes": "Durée pendant laquelle un avis manqué est réessayé, écrite comme l'expiration, par exemple 12h ou 1j (un jour).",
           "group": "Envoyer un message par destinataire qui regroupe les rappels dus de plusieurs événements, au lieu d'un message par événement.",
           "catch_up": "Que faire quand plusieurs rappels d'un même événement sont dus en même temps, par exemple après une panne."
@@ -63,32 +63,40 @@
       },
       "reminders": {
         "title": "Rappels - Événements horaires",
-        "description": "Choisissez si les événements horaires sont notifiés, puis listez les rappels : un élément par rappel, avec une durée et un texte (ajoutez-en un avec le bouton d'ajout). La durée est comptée depuis le début : un signe moins avant le début, 0 au début, sans signe après. Elle accepte par exemple -15min, 2h, 1j, 4h35 ou 1d : j ou d pour les jours, h pour les heures, min pour les minutes, combinables (1j12h, -1j2h30min) ; un nombre seul est en minutes et les espaces sont sans importance. Quand les avis manqués sont activés, un rappel à 0 est obligatoire. Marqueurs : {markers}.",
+        "description": "Choisissez si les événements horaires sont notifiés, puis réglez les rappels : le rappel au début avec sa case et son texte, et les autres rappels dans la liste, un élément par rappel avec une durée et un texte (ajoutez-en un avec le bouton d'ajout). La durée est comptée depuis le début de l'événement : avec un signe moins avant, sans signe après. Elle accepte par exemple -15min, 2h, 1j, 4h35 ou 1d : j ou d pour les jours, h pour les heures, min pour les minutes, combinables (1j12h, -1j2h30min) ; un nombre seul est en minutes et les espaces sont sans importance. Quand les avis manqués sont activés, le rappel au début est obligatoire. Marqueurs : {markers}.",
         "data": {
           "timed_mode": "Événements horaires",
           "timed_ignored_log": "Journaliser les événements ignorés",
+          "start_reminder": "Rappel au début",
+          "start_text": "Texte du rappel au début",
           "reminders": "Rappels des événements horaires"
         },
         "data_description": {
           "timed_mode": "Notifier les événements horaires, ou les ignorer. Quand ils sont ignorés, les rappels ci-dessous ne sont pas obligatoires.",
           "timed_ignored_log": "Quand les événements horaires sont ignorés, écrire une ligne dans le journal de Home Assistant, une fois par événement, quand l'un d'eux est détecté (titre et début seulement).",
-          "reminders": "Un élément par rappel. Durée, par exemple -15min, 0, -2h, 4h35, 1j ou 1d, puis le texte, par exemple : L'événement commence bientôt."
+          "start_reminder": "Envoyer un rappel au moment où l'événement commence. Obligatoire quand les avis manqués sont activés : un avis manqué est envoyé quand ce rappel n'a pas pu être remis.",
+          "start_text": "Le message envoyé au début de l'événement. Utilisé seulement quand la case ci-dessus est cochée. Les marqueurs listés dans la description de la page sont remplacés.",
+          "reminders": "Les autres rappels, un élément par rappel : une durée, par exemple -15min, -2h, 30min, 4h35 ou 1j, puis le texte, par exemple : L'événement commence bientôt. Le rappel au début se règle avec la case ci-dessus."
         }
       },
       "all_day": {
         "title": "Rappels - Événements de journée entière",
-        "description": "Choisissez si les événements de journée entière sont notifiés et l'heure à laquelle leurs rappels sont envoyés, puis listez les rappels : un élément par rappel, avec un nombre de jours avant l'événement et un texte (ajoutez-en un avec le bouton d'ajout). Les jours sont un nombre, ou un nombre suivi de j (ou d), comme 1, 1j ou 0 pour le jour même ; les heures et les minutes ne sont pas acceptées. Quand les avis manqués sont activés, un rappel à 0 est obligatoire. Marqueurs : {markers}.",
+        "description": "Choisissez si les événements de journée entière sont notifiés et l'heure à laquelle leurs rappels sont envoyés, puis réglez les rappels : le rappel le jour même avec sa case et son texte, et les rappels des jours précédents dans la liste, un élément par rappel avec un nombre de jours avant l'événement et un texte (ajoutez-en un avec le bouton d'ajout). Les jours sont un nombre de 1 à 7, ou un nombre suivi de j (ou d), comme 1, 1j ou 2d ; les heures et les minutes ne sont pas acceptées. Quand les avis manqués sont activés, le rappel le jour même est obligatoire. Marqueurs : {markers}.",
         "data": {
           "all_day_mode": "Événements de journée entière",
           "all_day_ignored_log": "Journaliser les événements ignorés",
           "all_day_time": "Heure des rappels de journée entière",
+          "same_day_reminder": "Rappel le jour même",
+          "same_day_text": "Texte du rappel le jour même",
           "all_day_reminders": "Rappels des événements de journée entière"
         },
         "data_description": {
           "all_day_mode": "Notifier les événements de journée entière, ou les ignorer. Quand ils sont ignorés, les rappels ci-dessous ne sont pas obligatoires.",
           "all_day_ignored_log": "Quand les événements de journée entière sont ignorés, écrire une ligne dans le journal de Home Assistant, une fois par événement, quand l'un d'eux est détecté (titre et début seulement).",
           "all_day_time": "Heure à laquelle les rappels des événements de journée entière sont envoyés.",
-          "all_day_reminders": "Un élément par rappel. Jours avant l'événement, par exemple 1j, 2 ou 0 (le jour même), puis le texte, par exemple : L'événement a lieu demain."
+          "same_day_reminder": "Envoyer un rappel le premier jour de l'événement, à l'heure ci-dessus. Obligatoire quand les avis manqués sont activés : un avis manqué est envoyé quand ce rappel n'a pas pu être remis.",
+          "same_day_text": "Le message envoyé le jour de l'événement. Utilisé seulement quand la case ci-dessus est cochée. Les marqueurs listés dans la description de la page sont remplacés.",
+          "all_day_reminders": "Les rappels des jours précédents, un élément par rappel : le nombre de jours avant l'événement, par exemple 1j ou 2, puis le texte, par exemple : L'événement a lieu demain. Le rappel le jour même se règle avec la case ci-dessus."
         }
       },
       "texts": {
@@ -116,19 +124,21 @@
       "invalid_duration": "Cette durée est illisible. Écrivez un nombre suivi d'une unité, sans signe, par exemple 15min, 2h, 1h30 ou 1j. Un nombre seul n'est pas accepté.",
       "invalid_expiry": "La durée doit être comprise entre {min} et {max}. Exemples : 15min, 2h, 1j.",
       "nothing_to_notify": "Les événements horaires et les événements de journée entière seraient tous deux ignorés : rien ne serait notifié. Notifiez-en au moins un, en modifiant d'abord l'autre page si besoin.",
-      "invalid_line": "Ce rappel est illisible : {line}. La durée doit être un nombre avec une unité, par exemple -15min, 2h, 4h35, 1j ou 1d (un nombre seul est en minutes), ou pour les événements de journée entière un nombre de jours comme 1j ou 0.",
+      "invalid_line": "Ce rappel est illisible : {line}. La durée doit être un nombre avec une unité, par exemple -15min, 2h, 4h35, 1j ou 1d (un nombre seul est en minutes), ou pour les événements de journée entière un nombre de jours comme 1j ou 2.",
       "invalid_offset": "Le décalage {value} est hors limites : il doit être compris entre -7j (-10080 minutes) et 7j (10080 minutes). Exemples : -15min, -2h, 1j.",
-      "invalid_days": "Le nombre de jours {value} est hors limites : il doit être compris entre 0 et 7. Écrivez par exemple 2 ou 2j.",
+      "invalid_days": "Le nombre de jours {value} est hors limites : dans la liste il doit être compris entre 1 et 7 (le jour même a sa propre case). Écrivez par exemple 2 ou 2j.",
       "duplicate_offset": "Le décalage {value} est utilisé deux fois.",
       "duplicate_days": "Le nombre de jours {value} est utilisé deux fois.",
-      "no_reminders": "Saisissez au moins un rappel.",
+      "no_reminders": "Ajoutez au moins un rappel : cochez la case au-dessus de la liste, ou ajoutez un élément à la liste.",
       "empty_text": "Le texte ne doit pas être vide.",
       "text_too_long": "Le texte est trop long ({max} caractères au maximum).",
       "unknown_marker": "Le marqueur {marker} n'existe pas.",
       "invalid_template": "Le texte contient une accolade invalide ou non appariée.",
-      "missed_requires_start_reminder": "Les avis manqués sont activés : ajoutez un rappel au décalage 0, ou désactivez d'abord les avis manqués dans la page Général.",
-      "missed_requires_day0_reminder": "Les avis manqués sont activés : ajoutez un rappel à 0 jour, ou désactivez d'abord les avis manqués dans la page Général.",
-      "missed_requires_zero_reminders": "Les avis manqués exigent un rappel au début de chaque type d'événement notifié : décalage 0 pour les événements horaires, 0 jour pour les événements de journée entière. Ajoutez-le d'abord dans la page de rappels, ou laissez les avis manqués désactivés."
+      "missed_requires_start_reminder": "Les avis manqués sont activés : cochez « Rappel au début », ou désactivez d'abord les avis manqués dans la page Général.",
+      "missed_requires_day0_reminder": "Les avis manqués sont activés : cochez « Rappel le jour même », ou désactivez d'abord les avis manqués dans la page Général.",
+      "missed_requires_zero_reminders": "Les avis manqués exigent le rappel au début de chaque type d'événement notifié : « Rappel au début » pour les événements horaires, « Rappel le jour même » pour les événements de journée entière. Cochez-le d'abord dans sa page de rappels, ou laissez les avis manqués désactivés.",
+      "start_in_list": "Le rappel au début ne se règle pas dans la liste : supprimez cet élément et cochez « Rappel au début » au-dessus de la liste.",
+      "same_day_in_list": "Le rappel le jour même ne se règle pas dans la liste : supprimez cet élément et cochez « Rappel le jour même » au-dessus de la liste."
     }
   },
   "common": {
@@ -259,7 +269,7 @@
       "fields": {
         "days": {
           "name": "Jours avant",
-          "description": "Nombre de jours avant l'événement : 1, 1j, 2 ou 0 pour le jour même. Les heures et les minutes ne sont pas acceptées."
+          "description": "Nombre de jours avant l'événement, de 1 à 7 : 1, 1j, 2 ou 2d. Les heures et les minutes ne sont pas acceptées. Le rappel le jour même a sa propre case."
         },
         "text": {
           "name": "Texte",
@@ -277,7 +287,7 @@
       "fields": {
         "offset": {
           "name": "Durée",
-          "description": "Comptée depuis le début de l'événement : -15min (avant), 0 (au début), 2h ou 4h35 (après), 1j ou 1d. Unités : j ou d, h, min."
+          "description": "Comptée depuis le début de l'événement : -15min ou -2h (avant), 30min, 2h ou 4h35 (après), 1j ou 1d. Unités : j ou d, h, min. Le rappel au début a sa propre case."
         },
         "text": {
           "name": "Texte",

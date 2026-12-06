@@ -55,7 +55,7 @@
           "recipients": "Notify services that receive the reminders, by name without the notify. prefix. Type a name to add one that is not listed.",
           "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event.",
           "expiry_minutes": "How long a reminder is retried every minute after it was due. Write a duration with a unit, from 6min to 7d, for example 15min, 2h or 1d. A bare number is refused.",
-          "missed_enabled": "Send a notice when the start of an event could not be notified. Each kind of event that is notified then needs a reminder at 0: add it on its reminders page before turning this on. Turning it off drops the notices that are queued and not yet sent.",
+          "missed_enabled": "Send a notice when the start of an event could not be notified. Each kind of event that is notified then needs its \"Reminder at the start\" (timed events) or \"Reminder on the day\" (all-day events): tick it on its reminders page before turning this on. Turning it off drops the notices that are queued and not yet sent.",
           "missed_expiry_minutes": "How long a missed notice is retried, written like the expiry, for example 12h or 1d (one day).",
           "group": "Send one message per recipient that groups the due reminders of several events, instead of one message per event.",
           "catch_up": "What to send when several reminders of one event are due at once, for example after an outage."
@@ -63,32 +63,40 @@
       },
       "reminders": {
         "title": "Reminders - Timed events",
-        "description": "Choose whether timed events are notified, then list the reminders: one item per reminder, with a duration and a text (add one with the add button). The duration is counted from the start: a minus sign before the start, 0 at the start, no sign after. It accepts -15min, 2h, 1d, 4h35 or 1j for example: d or j for days, h for hours, min for minutes, combinable (1d12h, -1d2h30min); a bare number is in minutes and spaces do not matter. When missed notices are on, a reminder at 0 is required. Markers: {markers}.",
+        "description": "Choose whether timed events are notified, then set the reminders: the reminder at the start with its box and its text, and the other reminders in the list, one item per reminder with a duration and a text (add one with the add button). The duration is counted from the start of the event: with a minus sign before it, without a sign after it. It accepts -15min, 2h, 1d, 4h35 or 1j for example: d or j for days, h for hours, min for minutes, combinable (1d12h, -1d2h30min); a bare number is in minutes and spaces do not matter. When missed notices are on, the reminder at the start is required. Markers: {markers}.",
         "data": {
           "timed_mode": "Timed events",
           "timed_ignored_log": "Log ignored events",
+          "start_reminder": "Reminder at the start",
+          "start_text": "Text of the reminder at the start",
           "reminders": "Reminders of timed events"
         },
         "data_description": {
           "timed_mode": "Notify timed events, or ignore them. When they are ignored, the reminders below are not required.",
           "timed_ignored_log": "When timed events are ignored, write a line in the Home Assistant log, once per event, when one is detected (title and start only).",
-          "reminders": "One item per reminder. Duration, for example -15min, 0, -2h, 4h35, 1d or 1j, then the text, for example: The event starts soon."
+          "start_reminder": "Send a reminder when the event starts. Required when missed notices are on: a missed notice is sent when this reminder could not be delivered.",
+          "start_text": "The message sent at the start of the event. Used only when the box above is ticked. The markers listed in the description of the page are replaced.",
+          "reminders": "The other reminders, one item per reminder: a duration, for example -15min, -2h, 30min, 4h35 or 1j, then the text, for example: The event starts soon. The reminder at the start is set with the box above."
         }
       },
       "all_day": {
         "title": "Reminders - All-day events",
-        "description": "Choose whether all-day events are notified and the time of day at which their reminders are sent, then list the reminders: one item per reminder, with a number of days before the event and a text (add one with the add button). The days are a number or a number followed by d (or j), such as 1, 1d or 0 for the day itself; hours and minutes are not accepted. When missed notices are on, a reminder at 0 is required. Markers: {markers}.",
+        "description": "Choose whether all-day events are notified and the time of day at which their reminders are sent, then set the reminders: the reminder on the day with its box and its text, and the reminders of the days before in the list, one item per reminder with a number of days before the event and a text (add one with the add button). The days are a number from 1 to 7, or a number followed by d (or j), such as 1, 1d or 2j; hours and minutes are not accepted. When missed notices are on, the reminder on the day is required. Markers: {markers}.",
         "data": {
           "all_day_mode": "All-day events",
           "all_day_ignored_log": "Log ignored events",
           "all_day_time": "Time of the all-day reminders",
+          "same_day_reminder": "Reminder on the day",
+          "same_day_text": "Text of the reminder on the day",
           "all_day_reminders": "Reminders of all-day events"
         },
         "data_description": {
           "all_day_mode": "Notify all-day events, or ignore them. When they are ignored, the reminders below are not required.",
           "all_day_ignored_log": "When all-day events are ignored, write a line in the Home Assistant log, once per event, when one is detected (title and start only).",
           "all_day_time": "Time of day at which the all-day reminders are sent.",
-          "all_day_reminders": "One item per reminder. Days before the event, for example 1d, 2 or 0 (the day itself), then the text, for example: The event is tomorrow."
+          "same_day_reminder": "Send a reminder on the first day of the event, at the time above. Required when missed notices are on: a missed notice is sent when this reminder could not be delivered.",
+          "same_day_text": "The message sent on the day of the event. Used only when the box above is ticked. The markers listed in the description of the page are replaced.",
+          "all_day_reminders": "The reminders of the days before, one item per reminder: the number of days before the event, for example 1d or 2, then the text, for example: The event is tomorrow. The reminder on the day is set with the box above."
         }
       },
       "texts": {
@@ -116,19 +124,21 @@
       "invalid_duration": "This duration cannot be read. Write a number followed by a unit, without a sign, for example 15min, 2h, 1h30 or 1d. A bare number is not accepted.",
       "invalid_expiry": "The duration must be between {min} and {max}. Examples: 15min, 2h, 1d.",
       "nothing_to_notify": "Timed events and all-day events would both be ignored, so nothing would be notified. Notify at least one of them: change the other page first if needed.",
-      "invalid_line": "This reminder cannot be read: {line}. The duration must be a number with a unit, for example -15min, 2h, 4h35, 1d or 1j (a bare number is in minutes), or for all-day events a number of days such as 1d or 0.",
+      "invalid_line": "This reminder cannot be read: {line}. The duration must be a number with a unit, for example -15min, 2h, 4h35, 1d or 1j (a bare number is in minutes), or for all-day events a number of days such as 1d or 2.",
       "invalid_offset": "The offset {value} is out of bounds: it must be between -7d (-10080 minutes) and 7d (10080 minutes). Examples: -15min, -2h, 1d.",
-      "invalid_days": "The number of days {value} is out of bounds: it must be between 0 and 7. Write for example 2 or 2d.",
+      "invalid_days": "The number of days {value} is out of bounds: in the list it must be between 1 and 7 (the day itself has its own box). Write for example 2 or 2d.",
       "duplicate_offset": "The offset {value} is used twice.",
       "duplicate_days": "The number of days {value} is used twice.",
-      "no_reminders": "Enter at least one reminder.",
+      "no_reminders": "Add at least one reminder: tick the box above the list, or add an item to the list.",
       "empty_text": "The text must not be empty.",
       "text_too_long": "The text is too long (at most {max} characters).",
       "unknown_marker": "The marker {marker} does not exist.",
       "invalid_template": "The text has an unbalanced or invalid brace.",
-      "missed_requires_start_reminder": "Missed notices are on: add a reminder at offset 0, or first turn missed notices off on the General page.",
-      "missed_requires_day0_reminder": "Missed notices are on: add a reminder at 0 days, or first turn missed notices off on the General page.",
-      "missed_requires_zero_reminders": "Missed notices need a reminder at the start of each kind of event that is notified: offset 0 for timed events, 0 days for all-day events. Add it on the reminders page first, or leave missed notices off."
+      "missed_requires_start_reminder": "Missed notices are on: tick \"Reminder at the start\", or first turn missed notices off on the General page.",
+      "missed_requires_day0_reminder": "Missed notices are on: tick \"Reminder on the day\", or first turn missed notices off on the General page.",
+      "missed_requires_zero_reminders": "Missed notices need the reminder at the start of each kind of event that is notified: \"Reminder at the start\" for timed events, \"Reminder on the day\" for all-day events. Tick it on its reminders page first, or leave missed notices off.",
+      "start_in_list": "The reminder at the start is not set in the list: remove this item and tick \"Reminder at the start\" above the list.",
+      "same_day_in_list": "The reminder on the day is not set in the list: remove this item and tick \"Reminder on the day\" above the list."
     }
   },
   "common": {
@@ -259,7 +269,7 @@
       "fields": {
         "days": {
           "name": "Days before",
-          "description": "Number of days before the event: 1, 1d, 2 or 0 for the day itself. Hours and minutes are not accepted."
+          "description": "Number of days before the event, from 1 to 7: 1, 1d, 2 or 2j. Hours and minutes are not accepted. The reminder on the day has its own box."
         },
         "text": {
           "name": "Text",
@@ -277,7 +287,7 @@
       "fields": {
         "offset": {
           "name": "Duration",
-          "description": "Counted from the start of the event: -15min (before), 0 (at the start), 2h or 4h35 (after), 1d or 1j. Units: d or j, h, min."
+          "description": "Counted from the start of the event: -15min or -2h (before), 30min, 2h or 4h35 (after), 1d or 1j. Units: d or j, h, min. The reminder at the start has its own box."
         },
         "text": {
           "name": "Text",

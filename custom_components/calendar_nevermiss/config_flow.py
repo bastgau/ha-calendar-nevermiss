@@ -56,6 +56,10 @@ from .const import (
     DEFAULT_EXPIRY_MINUTES,
     DEFAULT_MISSED_EXPIRY_MINUTES,
     DOMAIN,
+    FORM_SAME_DAY_REMINDER,
+    FORM_SAME_DAY_TEXT,
+    FORM_START_REMINDER,
+    FORM_START_TEXT,
     ITEM_DAYS,
     ITEM_OFFSET,
     ITEM_TEXT,
@@ -72,9 +76,10 @@ from .validation import (
     format_all_day_reminders,
     format_duration_minutes,
     format_reminders,
-    parse_all_day_reminders,
+    parse_all_day_page,
     parse_expiry_minutes,
-    parse_reminders,
+    parse_timed_page,
+    start_rule_text,
     validate_all_day,
     validate_combination,
     validate_general,
@@ -102,8 +107,8 @@ _STEP_SAVE: Final = "save"  # a menu option only, never a form of its own
 _MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_SAVE)
 # The fields of the two pages that save may reopen with an error of the cross-page rules.
 _PAGE_FIELDS: Final = {
-    _STEP_REMINDERS: frozenset({CONF_TIMED_MODE, CONF_REMINDERS}),
-    _STEP_ALL_DAY: frozenset({CONF_ALL_DAY_MODE, CONF_ALL_DAY_REMINDERS}),
+    _STEP_REMINDERS: frozenset({CONF_TIMED_MODE, FORM_START_REMINDER}),
+    _STEP_ALL_DAY: frozenset({CONF_ALL_DAY_MODE, FORM_SAME_DAY_REMINDER}),
 }
 _TEXT_KEYS: Final = (CONF_TITLE_TEXT, CONF_ONGOING_TEXT, CONF_PAST_TEXT, CONF_MISSED_TEXT)
 _RECIPIENT_KEYS: Final = (CONF_RECIPIENTS, CONF_FALLBACK_RECIPIENTS)
@@ -492,17 +497,27 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 options[key] = minutes
         return options
 
-    def _reminders_suggested(self) -> dict[str, Any]:
+    def _reminders_suggested(self, defaults: DefaultTexts) -> dict[str, Any]:
         """Return the pre-fill of the timed events page, from the effective options.
 
+        The start reminder box is ticked, with the stored text, when a rule at offset 0 is stored; otherwise it is
+        unticked and its text is the default of the language.
+
+        Args:
+            defaults (DefaultTexts): The default texts of the language of Home Assistant.
+
         Returns:
-            dict[str, Any]: The mode, the log flag and the reminders as the items of the form.
+            dict[str, Any]: The mode, the log flag, the start reminder box and its text, and the other reminders as the
+            items of the form.
 
         """
         effective = self._effective()
+        text = start_rule_text(effective[CONF_REMINDERS], ITEM_OFFSET)
         return {
             CONF_TIMED_MODE: effective[CONF_TIMED_MODE],
             CONF_TIMED_IGNORED_LOG: effective[CONF_TIMED_IGNORED_LOG],
+            FORM_START_REMINDER: text is not None,
+            FORM_START_TEXT: text if text is not None else defaults.reminder_start,
             CONF_REMINDERS: format_reminders(effective[CONF_REMINDERS]),
         }
 
@@ -516,10 +531,10 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             ConfigFlowResult: The form (with errors if any), or the menu once the values are valid.
 
         """
-        await self._async_defaults()
+        defaults = await self._async_defaults()
         errors: dict[str, str] = {}
         placeholders: dict[str, str] = {}
-        suggested = self._reminders_suggested()
+        suggested = self._reminders_suggested(defaults)
         if user_input is not None:
             all_day_mode = KindMode(self._effective()[CONF_ALL_DAY_MODE])
             found = validate_timed(user_input, self._missed_enabled(), all_day_mode)
@@ -527,6 +542,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 self._pending.update(self._timed_options(user_input))
                 return await self.async_step_init()
             suggested.update(user_input)
+            # An unticked box may be submitted as absent rather than False: the pre-fill must not tick it back.
+            suggested[FORM_START_REMINDER] = bool(user_input.get(FORM_START_REMINDER, False))
             errors, placeholders = _form_errors(found)
         return self._reminders_form(suggested, errors, placeholders)
 
@@ -548,6 +565,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             {
                 probatio.Required(CONF_TIMED_MODE): _mode_selector(CONF_TIMED_MODE),
                 probatio.Optional(CONF_TIMED_IGNORED_LOG): BooleanSelector(),
+                probatio.Optional(FORM_START_REMINDER): BooleanSelector(),
+                probatio.Optional(FORM_START_TEXT): TextSelector(TextSelectorConfig(multiline=True)),
                 probatio.Optional(CONF_REMINDERS): _reminders_selector(CONF_REMINDERS, ITEM_OFFSET),
             }
         )
@@ -562,8 +581,9 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
     def _timed_options(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
         """Turn the validated timed events form into stored options.
 
-        When timed events are ignored their field is not validated: it is stored only if it parses, otherwise the
-        effective rules are kept.
+        The start reminder box and its text are folded into the rules (the rule at offset 0), never stored under their
+        own names. When timed events are ignored the page is not validated: its reminders are stored only if they parse
+        as a whole, otherwise the effective rules are kept.
 
         Args:
             user_input (Mapping[str, Any]): The submitted values, already validated by ``validate_timed``.
@@ -573,29 +593,36 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
 
         """
         rules = self._effective()[CONF_REMINDERS]
-        with contextlib.suppress(OptionsInvalid):  # only when timed events are ignored: the field was not validated
-            rules = [
-                {ITEM_OFFSET: rule.offset, ITEM_TEXT: rule.text}
-                for rule in parse_reminders(user_input.get(CONF_REMINDERS))
-            ]
+        with contextlib.suppress(OptionsInvalid):  # only when timed events are ignored: the page was not validated
+            rules = [{ITEM_OFFSET: rule.offset, ITEM_TEXT: rule.text} for rule in parse_timed_page(user_input)]
         return {
             CONF_TIMED_MODE: user_input[CONF_TIMED_MODE],
             CONF_TIMED_IGNORED_LOG: bool(user_input.get(CONF_TIMED_IGNORED_LOG, False)),
             CONF_REMINDERS: rules,
         }
 
-    def _all_day_suggested(self) -> dict[str, Any]:
+    def _all_day_suggested(self, defaults: DefaultTexts) -> dict[str, Any]:
         """Return the pre-fill of the all-day events page, from the effective options.
 
+        The same-day reminder box is ticked, with the stored text, when a rule at 0 days is stored; otherwise it is
+        unticked and its text is the default of the language.
+
+        Args:
+            defaults (DefaultTexts): The default texts of the language of Home Assistant.
+
         Returns:
-            dict[str, Any]: The mode, the log flag, the time and the reminders as the items of the form.
+            dict[str, Any]: The mode, the log flag, the time, the same-day reminder box and its text, and the reminders
+            of the days before as the items of the form.
 
         """
         effective = self._effective()
+        text = start_rule_text(effective[CONF_ALL_DAY_REMINDERS], ITEM_DAYS)
         return {
             CONF_ALL_DAY_MODE: effective[CONF_ALL_DAY_MODE],
             CONF_ALL_DAY_IGNORED_LOG: effective[CONF_ALL_DAY_IGNORED_LOG],
             CONF_ALL_DAY_TIME: effective[CONF_ALL_DAY_TIME],
+            FORM_SAME_DAY_REMINDER: text is not None,
+            FORM_SAME_DAY_TEXT: text if text is not None else defaults.all_day_start,
             CONF_ALL_DAY_REMINDERS: format_all_day_reminders(effective[CONF_ALL_DAY_REMINDERS]),
         }
 
@@ -609,10 +636,10 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             ConfigFlowResult: The form (with errors if any), or the menu once the values are valid.
 
         """
-        await self._async_defaults()
+        defaults = await self._async_defaults()
         errors: dict[str, str] = {}
         placeholders: dict[str, str] = {}
-        suggested = self._all_day_suggested()
+        suggested = self._all_day_suggested(defaults)
         if user_input is not None:
             timed_mode = KindMode(self._effective()[CONF_TIMED_MODE])
             found = validate_all_day(user_input, self._missed_enabled(), timed_mode)
@@ -620,6 +647,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 self._pending.update(self._all_day_options(user_input))
                 return await self.async_step_init()
             suggested.update(user_input)
+            # An unticked box may be submitted as absent rather than False: the pre-fill must not tick it back.
+            suggested[FORM_SAME_DAY_REMINDER] = bool(user_input.get(FORM_SAME_DAY_REMINDER, False))
             errors, placeholders = _form_errors(found)
         return self._all_day_form(suggested, errors, placeholders)
 
@@ -642,6 +671,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 probatio.Required(CONF_ALL_DAY_MODE): _mode_selector(CONF_ALL_DAY_MODE),
                 probatio.Optional(CONF_ALL_DAY_IGNORED_LOG): BooleanSelector(),
                 probatio.Required(CONF_ALL_DAY_TIME): TimeSelector(),
+                probatio.Optional(FORM_SAME_DAY_REMINDER): BooleanSelector(),
+                probatio.Optional(FORM_SAME_DAY_TEXT): TextSelector(TextSelectorConfig(multiline=True)),
                 probatio.Optional(CONF_ALL_DAY_REMINDERS): _reminders_selector(CONF_ALL_DAY_REMINDERS, ITEM_DAYS),
             }
         )
@@ -656,8 +687,9 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
     def _all_day_options(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
         """Turn the validated all-day events form into stored options.
 
-        When all-day events are ignored their field is not validated: it is stored only if it parses, otherwise the
-        effective rules are kept.
+        The same-day reminder box and its text are folded into the rules (the rule at 0 days), never stored under their
+        own names. When all-day events are ignored the page is not validated: its reminders are stored only if they
+        parse as a whole, otherwise the effective rules are kept.
 
         Args:
             user_input (Mapping[str, Any]): The submitted values, already validated by ``validate_all_day``.
@@ -667,11 +699,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
 
         """
         rules = self._effective()[CONF_ALL_DAY_REMINDERS]
-        with contextlib.suppress(OptionsInvalid):  # only when all-day events are ignored: the field was not validated
-            rules = [
-                {ITEM_DAYS: rule.days, ITEM_TEXT: rule.text}
-                for rule in parse_all_day_reminders(user_input.get(CONF_ALL_DAY_REMINDERS))
-            ]
+        with contextlib.suppress(OptionsInvalid):  # only when all-day events are ignored: the page was not validated
+            rules = [{ITEM_DAYS: rule.days, ITEM_TEXT: rule.text} for rule in parse_all_day_page(user_input)]
         all_day_time = dt_util.parse_time(str(user_input[CONF_ALL_DAY_TIME]))
         return {
             CONF_ALL_DAY_MODE: user_input[CONF_ALL_DAY_MODE],
@@ -759,8 +788,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         found = validate_combination(merged)
         if not found:
             return self.async_create_entry(data=strip_defaults(merged, defaults))
-        page = _STEP_REMINDERS if found[0].field == CONF_REMINDERS else _STEP_ALL_DAY
+        page = next(page for page, fields in _PAGE_FIELDS.items() if found[0].field in fields)
         errors, placeholders = _form_errors([error for error in found if error.field in _PAGE_FIELDS[page]])
         if page == _STEP_REMINDERS:
-            return self._reminders_form(self._reminders_suggested(), errors, placeholders)
-        return self._all_day_form(self._all_day_suggested(), errors, placeholders)
+            return self._reminders_form(self._reminders_suggested(defaults), errors, placeholders)
+        return self._all_day_form(self._all_day_suggested(defaults), errors, placeholders)
