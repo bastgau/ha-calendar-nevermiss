@@ -20,6 +20,8 @@ from homeassistant.helpers.selector import (
     BooleanSelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelectorConfig,
+    ObjectSelector,  # pyright: ignore[reportUnknownVariableType]
+    ObjectSelectorConfig,
     SelectSelector,  # pyright: ignore[reportUnknownVariableType]
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -53,6 +55,9 @@ from .const import (
     DEFAULT_EXPIRY_MINUTES,
     DEFAULT_MISSED_EXPIRY_MINUTES,
     DOMAIN,
+    ITEM_DAYS,
+    ITEM_OFFSET,
+    ITEM_TEXT,
     CatchUp,
     KindMode,
 )
@@ -63,12 +68,12 @@ from .templates import KNOWN_MARKERS
 from .validation import (
     FieldError,
     OptionsInvalid,
-    format_all_day_lines,
+    format_all_day_reminders,
     format_duration_minutes,
-    format_reminder_lines,
-    parse_all_day_lines,
+    format_reminders,
+    parse_all_day_reminders,
     parse_expiry_minutes,
-    parse_reminder_lines,
+    parse_reminders,
     validate_all_day,
     validate_general,
     validate_texts,
@@ -126,6 +131,35 @@ def _mode_selector(key: str) -> Selector[Any]:
     return SelectSelector(  # pyright: ignore[reportUnknownVariableType]
         SelectSelectorConfig(
             options=[mode.value for mode in KindMode], mode=SelectSelectorMode.LIST, translation_key=key
+        )
+    )
+
+
+def _reminders_selector(key: str, duration_field: str) -> Selector[Any]:
+    """Build the selector of a list of reminders: one object per reminder, a duration and a text.
+
+    The duration is typed as text and read at save by the same parsers as before; the labels of the two fields come from
+    the translations (``selector.<key>.fields.<field>``). The list shows each duration as the label of the item and its
+    text as the description.
+
+    Args:
+        key (str): The option key, which is also the translation key (``reminders``, ``all_day_reminders``).
+        duration_field (str): The name of the duration field in an item (``offset`` or ``days``).
+
+    Returns:
+        Selector[Any]: A multiple object selector with the two required fields.
+
+    """
+    return ObjectSelector(  # pyright: ignore[reportUnknownVariableType]
+        ObjectSelectorConfig(
+            multiple=True,
+            fields={
+                duration_field: {"required": True, "selector": TextSelector()},
+                ITEM_TEXT: {"required": True, "selector": TextSelector(TextSelectorConfig(multiline=True))},
+            },
+            label_field=duration_field,
+            description_field=ITEM_TEXT,
+            translation_key=key,
         )
     )
 
@@ -400,7 +434,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         return bool(self._pending.get(CONF_MISSED_ENABLED, self._current[CONF_MISSED_ENABLED]))
 
     async def async_step_reminders(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Edit the timed events: notify or ignore, the log option and the ``duration | text`` reminders.
+        """Edit the timed events: notify or ignore, the log option and the reminders (a duration and a text each).
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
@@ -415,7 +449,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         suggested: dict[str, Any] = {
             CONF_TIMED_MODE: self._current[CONF_TIMED_MODE],
             CONF_TIMED_IGNORED_LOG: self._current[CONF_TIMED_IGNORED_LOG],
-            CONF_REMINDERS: format_reminder_lines(self._current[CONF_REMINDERS]),
+            CONF_REMINDERS: format_reminders(self._current[CONF_REMINDERS]),
         }
         if user_input is not None:
             found = validate_timed(user_input, self._missed_enabled())
@@ -430,7 +464,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             {
                 probatio.Required(CONF_TIMED_MODE): _mode_selector(CONF_TIMED_MODE),
                 probatio.Optional(CONF_TIMED_IGNORED_LOG): BooleanSelector(),
-                probatio.Optional(CONF_REMINDERS): TextSelector(TextSelectorConfig(multiline=True)),
+                probatio.Optional(CONF_REMINDERS): _reminders_selector(CONF_REMINDERS, ITEM_OFFSET),
             }
         )
         return self.async_show_form(
@@ -457,8 +491,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         rules = self._current[CONF_REMINDERS]
         with contextlib.suppress(OptionsInvalid):  # only when timed events are ignored: the field was not validated
             rules = [
-                {"offset": rule.offset, "text": rule.text}
-                for rule in parse_reminder_lines(str(user_input.get(CONF_REMINDERS) or ""))
+                {ITEM_OFFSET: rule.offset, ITEM_TEXT: rule.text}
+                for rule in parse_reminders(user_input.get(CONF_REMINDERS))
             ]
         return {
             CONF_TIMED_MODE: user_input[CONF_TIMED_MODE],
@@ -467,7 +501,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         }
 
     async def async_step_all_day(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Edit the all-day events: notify or ignore, the log option, the time and the ``days | text`` reminders.
+        """Edit the all-day events: notify or ignore, the log option, the time and the reminders (days and text each).
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
@@ -483,7 +517,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             CONF_ALL_DAY_MODE: self._current[CONF_ALL_DAY_MODE],
             CONF_ALL_DAY_IGNORED_LOG: self._current[CONF_ALL_DAY_IGNORED_LOG],
             CONF_ALL_DAY_TIME: self._current[CONF_ALL_DAY_TIME],
-            CONF_ALL_DAY_REMINDERS: format_all_day_lines(self._current[CONF_ALL_DAY_REMINDERS]),
+            CONF_ALL_DAY_REMINDERS: format_all_day_reminders(self._current[CONF_ALL_DAY_REMINDERS]),
         }
         if user_input is not None:
             timed_mode = KindMode(self._pending.get(CONF_TIMED_MODE, self._current[CONF_TIMED_MODE]))
@@ -500,7 +534,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 probatio.Required(CONF_ALL_DAY_MODE): _mode_selector(CONF_ALL_DAY_MODE),
                 probatio.Optional(CONF_ALL_DAY_IGNORED_LOG): BooleanSelector(),
                 probatio.Required(CONF_ALL_DAY_TIME): TimeSelector(),
-                probatio.Optional(CONF_ALL_DAY_REMINDERS): TextSelector(TextSelectorConfig(multiline=True)),
+                probatio.Optional(CONF_ALL_DAY_REMINDERS): _reminders_selector(CONF_ALL_DAY_REMINDERS, ITEM_DAYS),
             }
         )
         return self.async_show_form(
@@ -527,8 +561,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         rules = self._current[CONF_ALL_DAY_REMINDERS]
         with contextlib.suppress(OptionsInvalid):  # only when all-day events are ignored: the field was not validated
             rules = [
-                {"days": rule.days, "text": rule.text}
-                for rule in parse_all_day_lines(str(user_input.get(CONF_ALL_DAY_REMINDERS) or ""))
+                {ITEM_DAYS: rule.days, ITEM_TEXT: rule.text}
+                for rule in parse_all_day_reminders(user_input.get(CONF_ALL_DAY_REMINDERS))
             ]
         all_day_time = dt_util.parse_time(str(user_input[CONF_ALL_DAY_TIME]))
         return {
