@@ -13,7 +13,18 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from .const import LEDGER_RETENTION, STATE_MAX_LEN, CatchUp, KindMode, Outcome
-from .models import ErrorInfo, ItemKey, LedgerEntry, MissedNotice, PendingItem, SuccessInfo
+from .models import (
+    STEP_ALL_DAY,
+    STEP_TIMED,
+    ErrorInfo,
+    ItemKey,
+    LedgerEntry,
+    MissedNotice,
+    PendingItem,
+    SuccessInfo,
+    parse_step_id,
+    step_kind,
+)
 from .planner import is_start_step
 
 if TYPE_CHECKING:
@@ -129,11 +140,11 @@ def _step_order(step_id: str) -> int:
         int: The offset for a timed step, minus the days for an all-day step, 0 for an unreadable identifier.
 
     """
-    try:
-        number = int(step_id[1:])
-    except ValueError:
+    parsed = parse_step_id(step_id)
+    if parsed is None:
         return 0
-    return -number if step_id.startswith("d") else number
+    kind, number = parsed
+    return -number if kind == STEP_ALL_DAY else number
 
 
 def _transition(kind: TransitionKind, key: ItemKey, event_name: str) -> Transition:
@@ -479,9 +490,9 @@ def apply_config(state: NotifierState, config: NotifierConfig) -> None:
         if item.recipient not in recipients or item.step_id not in step_ids:
             del state.pending[key]
     for key, notice in list(state.missed.items()):
-        step_id = key[1]
-        ignored = (config.timed_mode == KindMode.IGNORE and step_id.startswith("o")) or (
-            config.all_day_mode == KindMode.IGNORE and step_id.startswith("d")
+        kind = step_kind(key[1])
+        ignored = (config.timed_mode == KindMode.IGNORE and kind == STEP_TIMED) or (
+            config.all_day_mode == KindMode.IGNORE and kind == STEP_ALL_DAY
         )
         if (
             not config.missed_enabled
