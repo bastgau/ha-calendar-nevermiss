@@ -8,10 +8,11 @@ the time zone are arguments.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 import re
 from typing import TYPE_CHECKING, Final
 
+from .models import local_midnight
 from .planner import event_status
 
 if TYPE_CHECKING:
@@ -271,7 +272,7 @@ def build_context(  # noqa: PLR0913, PLR0917
     if event.all_day:
         event_date = humanize_days(abs((start_day - today).days), lang)
         last_day: date = event.end.astimezone(tz).date() - timedelta(days=1)
-        event_end = format_when(datetime.combine(last_day, time(0), tzinfo=tz), all_day=True, tz=tz, lang=lang)
+        event_end = format_when(local_midnight(last_day, tz), all_day=True, tz=tz, lang=lang)
     else:
         event_date = humanize_minutes(round(abs(start - now) / one_minute), lang)
         event_end = format_when(event.end, all_day=False, tz=tz, lang=lang)
