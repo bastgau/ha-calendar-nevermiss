@@ -82,10 +82,12 @@ from .validation import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.selector import Selector
+
+    from .models import AllDayRule, ReminderRule
 
 # The only error code that needs Home Assistant (the notify services that exist); the others come from validation.py.
 ERROR_UNKNOWN_SERVICE: Final = "unknown_service"
@@ -394,14 +396,43 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 ),
             }
         )
+        return self._show(
+            "init",
+            schema,
+            {**self._current, **_expiry_texts(self._current), **(user_input or {})},
+            errors,
+            placeholders,
+        )
+
+    def _show(
+        self,
+        step_id: str,
+        schema: probatio.Schema,
+        suggested: Mapping[str, Any],
+        errors: dict[str, str],
+        placeholders: dict[str, str],
+    ) -> ConfigFlowResult:
+        """Show the form of one step, with its suggested values and its errors.
+
+        The texts step is the last one of the flow, the others lead to a next step.
+
+        Args:
+            step_id (str): The id of the step.
+            schema (probatio.Schema): The fields of the form.
+            suggested (Mapping[str, Any]): The values the fields show.
+            errors (dict[str, str]): The error code per field.
+            placeholders (dict[str, str]): The description placeholders.
+
+        Returns:
+            ConfigFlowResult: The form.
+
+        """
         return self.async_show_form(
-            step_id="init",
-            data_schema=self.add_suggested_values_to_schema(
-                schema, {**self._current, **_expiry_texts(self._current), **(user_input or {})}
-            ),
+            step_id=step_id,
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
             description_placeholders=placeholders,
-            last_step=False,
+            last_step=step_id == _STEP_TEXTS,
         )
 
     @staticmethod
@@ -467,13 +498,37 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 probatio.Optional(CONF_REMINDERS): _reminders_selector(CONF_REMINDERS, ITEM_OFFSET),
             }
         )
-        return self.async_show_form(
-            step_id=_STEP_REMINDERS,
-            data_schema=self.add_suggested_values_to_schema(schema, suggested),
-            errors=errors,
-            description_placeholders=placeholders,
-            last_step=False,
-        )
+        return self._show(_STEP_REMINDERS, schema, suggested, errors, placeholders)
+
+    def _stored_rules(
+        self,
+        user_input: Mapping[str, Any],
+        field: str,
+        parser: Callable[[object], Sequence[ReminderRule | AllDayRule]],
+        item_key: str,
+    ) -> list[dict[str, Any]]:
+        """Turn the submitted reminders of one kind into the list of dictionaries that is stored.
+
+        The field is validated only when its kind is notified: when it is ignored, the rules are stored only if the field
+        parses, otherwise the stored rules are kept.
+
+        Args:
+            user_input (Mapping[str, Any]): The submitted values.
+            field (str): The option key of the reminders, which is also the key of the field.
+            parser (Callable[[object], Sequence[ReminderRule | AllDayRule]]): The parser of the field.
+            item_key (str): The key of the duration in a stored item, which is also the attribute of the parsed rule
+            (``offset`` or ``days``).
+
+        Returns:
+            list[dict[str, Any]]: One ``{item_key, text}`` dictionary per rule, or the stored rules.
+
+        """
+        rules: list[dict[str, Any]] = self._current[field]
+        with contextlib.suppress(OptionsInvalid):  # only when the kind is ignored: the field was not validated
+            rules = [
+                {item_key: getattr(rule, item_key), ITEM_TEXT: rule.text} for rule in parser(user_input.get(field))
+            ]
+        return rules
 
     def _timed_options(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
         """Turn the validated timed events form into stored options.
@@ -488,16 +543,10 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             dict[str, Any]: The mode, the log flag and the rules as a list of dictionaries.
 
         """
-        rules = self._current[CONF_REMINDERS]
-        with contextlib.suppress(OptionsInvalid):  # only when timed events are ignored: the field was not validated
-            rules = [
-                {ITEM_OFFSET: rule.offset, ITEM_TEXT: rule.text}
-                for rule in parse_reminders(user_input.get(CONF_REMINDERS))
-            ]
         return {
             CONF_TIMED_MODE: user_input[CONF_TIMED_MODE],
             CONF_TIMED_IGNORED_LOG: bool(user_input.get(CONF_TIMED_IGNORED_LOG, False)),
-            CONF_REMINDERS: rules,
+            CONF_REMINDERS: self._stored_rules(user_input, CONF_REMINDERS, parse_reminders, ITEM_OFFSET),
         }
 
     async def async_step_all_day(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -537,13 +586,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 probatio.Optional(CONF_ALL_DAY_REMINDERS): _reminders_selector(CONF_ALL_DAY_REMINDERS, ITEM_DAYS),
             }
         )
-        return self.async_show_form(
-            step_id=_STEP_ALL_DAY,
-            data_schema=self.add_suggested_values_to_schema(schema, suggested),
-            errors=errors,
-            description_placeholders=placeholders,
-            last_step=False,
-        )
+        return self._show(_STEP_ALL_DAY, schema, suggested, errors, placeholders)
 
     def _all_day_options(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
         """Turn the validated all-day events form into stored options.
@@ -558,18 +601,14 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             dict[str, Any]: The mode, the log flag, the time as ``HH:MM:SS`` and the rules as a list of dictionaries.
 
         """
-        rules = self._current[CONF_ALL_DAY_REMINDERS]
-        with contextlib.suppress(OptionsInvalid):  # only when all-day events are ignored: the field was not validated
-            rules = [
-                {ITEM_DAYS: rule.days, ITEM_TEXT: rule.text}
-                for rule in parse_all_day_reminders(user_input.get(CONF_ALL_DAY_REMINDERS))
-            ]
         all_day_time = dt_util.parse_time(str(user_input[CONF_ALL_DAY_TIME]))
         return {
             CONF_ALL_DAY_MODE: user_input[CONF_ALL_DAY_MODE],
             CONF_ALL_DAY_IGNORED_LOG: bool(user_input.get(CONF_ALL_DAY_IGNORED_LOG, False)),
             CONF_ALL_DAY_TIME: all_day_time.strftime("%H:%M:%S") if all_day_time is not None else DEFAULT_ALL_DAY_TIME,
-            CONF_ALL_DAY_REMINDERS: rules,
+            CONF_ALL_DAY_REMINDERS: self._stored_rules(
+                user_input, CONF_ALL_DAY_REMINDERS, parse_all_day_reminders, ITEM_DAYS
+            ),
         }
 
     async def async_step_texts(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -615,10 +654,4 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 probatio.Required(CONF_MISSED_TEXT): TextSelector(TextSelectorConfig(multiline=True)),
             }
         )
-        return self.async_show_form(
-            step_id=_STEP_TEXTS,
-            data_schema=self.add_suggested_values_to_schema(schema, suggested),
-            errors=errors,
-            description_placeholders=placeholders,
-            last_step=True,
-        )
+        return self._show(_STEP_TEXTS, schema, suggested, errors, placeholders)
