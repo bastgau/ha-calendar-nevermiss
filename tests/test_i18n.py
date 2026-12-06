@@ -2,7 +2,6 @@
 
 import json
 import logging
-from pathlib import Path
 import re
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -21,12 +20,8 @@ import pytest
 
 from homeassistant.core import HomeAssistant
 
-COMPONENT = Path(__file__).parent.parent / "custom_components" / DOMAIN
-FILES = {
-    "strings": COMPONENT / "strings.json",
-    "en": COMPONENT / "translations" / "en.json",
-    "fr": COMPONENT / "translations" / "fr.json",
-}
+from .helpers import TRANSLATION_FILES, load_common
+
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 TEXT_FIELDS = {
@@ -42,11 +37,6 @@ TEXT_FIELDS = {
 }
 
 
-def _common(name: str) -> dict[str, str]:
-    """Return the ``common`` section of one translation file."""
-    return json.loads(FILES[name].read_text(encoding="utf-8"))["common"]
-
-
 async def _load(hass: HomeAssistant, language: str) -> DefaultTexts:
     """Load the default texts with Home Assistant set to a language."""
     hass.config.language = language
@@ -57,8 +47,8 @@ async def test_load_french(hass: HomeAssistant) -> None:
     """French Home Assistant gets the texts of ``fr.json``."""
     texts = await _load(hass, "fr")
 
-    assert texts.reminder_start == _common("fr")["default_reminder_start"]
-    assert texts.missed == _common("fr")["default_missed"]
+    assert texts.reminder_start == load_common("fr")["default_reminder_start"]
+    assert texts.missed == load_common("fr")["default_missed"]
     assert "L'événement" in texts.reminder_start
 
 
@@ -66,8 +56,8 @@ async def test_load_english(hass: HomeAssistant) -> None:
     """English Home Assistant gets the texts of ``en.json``."""
     texts = await _load(hass, "en")
 
-    assert texts.reminder_start == _common("en")["default_reminder_start"]
-    assert texts.test_message == _common("en")["test_notification_message"]
+    assert texts.reminder_start == load_common("en")["default_reminder_start"]
+    assert texts.test_message == load_common("en")["test_notification_message"]
 
 
 async def test_load_unknown_language_falls_back_on_english(hass: HomeAssistant) -> None:
@@ -137,8 +127,8 @@ async def test_load_asks_for_the_common_category(hass: HomeAssistant) -> None:
 @pytest.mark.parametrize("name", ["strings", "en", "fr"])
 def test_every_key_is_in_every_file(name: str) -> None:
     """``strings.json``, ``en.json`` and ``fr.json`` hold every default text key under ``common``, and only those."""
-    assert set(_common(name)) == set(DEFAULT_TEXT_KEYS)
-    assert all(_common(name)[key].strip() for key in DEFAULT_TEXT_KEYS)
+    assert set(load_common(name)) == set(DEFAULT_TEXT_KEYS)
+    assert all(load_common(name)[key].strip() for key in DEFAULT_TEXT_KEYS)
 
 
 def test_translation_keys_match_the_model_fields() -> None:
@@ -150,7 +140,7 @@ def test_translation_keys_match_the_model_fields() -> None:
 @pytest.mark.parametrize("key", DEFAULT_TEXT_KEYS)
 def test_default_texts_are_valid_templates(name: str, key: str) -> None:
     """Every default text is a valid template (``{missed_by}`` only in the missed text) with no ``'{``."""
-    text = _common(name)[key]
+    text = load_common(name)[key]
 
     if key == TK_MISSED:
         validate_template(text, MISSED_MARKERS)
@@ -162,18 +152,18 @@ def test_default_texts_are_valid_templates(name: str, key: str) -> None:
 def test_missed_text_needs_the_missed_markers() -> None:
     """The missed text uses ``{missed_by}``, which the ordinary markers refuse: the right set is checked above."""
     with pytest.raises(TemplateError, match="unknown_marker"):
-        validate_template(_common("en")[TK_MISSED])
+        validate_template(load_common("en")[TK_MISSED])
 
 
 @pytest.mark.parametrize("key", DEFAULT_TEXT_KEYS)
 def test_placeholders_are_identical_in_fr_and_en(key: str) -> None:
     """A translation never loses or invents a placeholder."""
-    assert sorted(PLACEHOLDER.findall(_common("fr")[key])) == sorted(PLACEHOLDER.findall(_common("en")[key]))
+    assert sorted(PLACEHOLDER.findall(load_common("fr")[key])) == sorted(PLACEHOLDER.findall(load_common("en")[key]))
 
 
 def test_files_are_json_objects() -> None:
     """Each file has ``common`` as a flat string mapping."""
-    for path in FILES.values():
+    for path in TRANSLATION_FILES.values():
         raw: Any = json.loads(path.read_text(encoding="utf-8"))
         assert isinstance(raw["common"], dict)
         assert all(isinstance(value, str) for value in raw["common"].values())
