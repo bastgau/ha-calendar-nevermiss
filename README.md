@@ -50,20 +50,22 @@ Every other setting takes its default value (see [Default values](#default-value
 
 ### Options
 
-Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. The options are three forms in a row. Nothing is saved until you submit the last one; the notifier then reloads, and its queue of pending reminders is kept.
+Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. The options are four forms in a row: General, Reminders - Timed events, Reminders - All-day events, and Texts (in French: Général, Rappels - Événements horaires, Rappels - Événements de journée entière, Textes). Nothing is saved until you submit the last one; the notifier then reloads, and its queue of pending reminders is kept.
 
 #### 1. General
 
 - **Recipients** and **Fallback recipients**: as above. Only the names you add are checked against the notify services that exist; names already saved are kept even if their service is not registered right now (for example while the mobile app integration is still loading).
-- **Expiry (hours)**: how long a reminder is retried after its time, in hours. `0.5` means 30 minutes. From `0.1` to `168` (7 days), rounded to the minute.
-- **Missed notices**: send a notice when the start of an event could not be notified (see [Missed notices](#missed-notices)). When it is on, the next form requires a reminder at offset `0`. Turning it off drops the notices that are queued and not yet sent.
-- **Missed notice lifetime (hours)**: how long a missed notice is retried, counted from the moment it is created. From `0.1` to `168`. It is separate from the expiry of the reminders.
+- **Expiry**: how long a reminder is retried after its time. Write a number with a unit: `15min`, `2h`, `1h30`, `1d` (`1j` works too). A number without a unit is refused, and so is a sign (`-1h`, `+1h`): both are reported as a duration that cannot be read. From `6min` to `7d`; outside these limits the form says so.
+- **Missed notices**: send a notice when the start of an event could not be notified (see [Missed notices](#missed-notices)). When it is on, the reminder pages require a reminder at `0` for each kind of event that is notified. Turning it off drops the notices that are queued and not yet sent.
+- **Missed notice lifetime**: how long a missed notice is retried, counted from the moment it is created. Same format and limits as **Expiry** (`1d` by default). It is separate from the expiry of the reminders.
 - **Group the messages**: off, each reminder is sent as its own message (and the missed notices of a recipient are gathered in one message). On, each recipient gets one message per minute that lists all its due reminders and notices.
 - **Catch-up**: what to send when several reminders of the same event are due at once, for example after an outage. **Latest reminder only** (default) or **Every due reminder** (see [Retry and catch-up](#retry-and-catch-up)).
 
-#### 2. Reminders
+#### 2. Reminders - Timed events
 
-Reminders are edited as text, one rule per line, written `duration | text`:
+- **Timed events**: **Notify** (default) or **Ignore**. When they are ignored, no reminder is sent for events that have a start time, and the reminders field below is not required (what you type there is kept only if it is valid). Switching them to **Ignore** also drops their queued reminders and their queued missed notices when the notifier reloads.
+- **Log ignored events**: used only when timed events are ignored. When it is on, each ignored event is written once to the Home Assistant log (info level) with its kind, its title and its start, so you can check what is skipped. Recipients are never written. An event is logged when the notifier would have handled it, that is when it comes into the part of the calendar read every minute (around its start, or earlier if the reminders of all-day events make that read reach further ahead); the calendar is not read further ahead for ignored events. The list of logged events is kept in memory only, so after a restart or a change of options an ignored event is logged once more. Off by default.
+- **Reminders**: edited as text, one rule per line, written `duration | text`. The duration is counted from the start of the event: with `-` before the start, `0` at the start, without a sign after it. From `-7d` (7 days before) to `7d` (7 days after).
 
 ```text
 -1d | Event "{event_name}" is tomorrow at this time.
@@ -72,20 +74,26 @@ Reminders are edited as text, one rule per line, written `duration | text`:
 30min | "{event_name}" started half an hour ago.
 ```
 
-- **Reminders of timed events**: the duration is counted from the start of the event: with `-` before the start, `0` at the start, without a sign after it. From `-7d` (7 days before) to `7d` (7 days after).
-- **All-day events**: **Notify** or **Ignore**. When they are ignored, the all-day field below is not checked.
+#### 3. Reminders - All-day events
+
+- **All-day events**: **Notify** (default) or **Ignore**. When they are ignored, the reminders field below is not required (what you type there is kept only if it is valid). Switching them to **Ignore** also drops their queued reminders and missed notices.
+- **Log ignored events**: as on the previous page, for all-day events (logged with the date of their first day).
 - **Time of the all-day reminders**: the local time at which all-day reminders are sent.
-- **Reminders of all-day events**: the number of days before the first day of the event, written `2`, `2d` or `2j`, from `0` (the day itself) to `7` (a week before). Hours and minutes are refused here. A multi-day event is reminded for its first day only, so the `0` reminder is sent once.
+- **Reminders**: the number of days before the first day of the event, written `2`, `2d` or `2j`, from `0` (the day itself) to `7` (a week before). Hours and minutes are refused here. A multi-day event is reminded for its first day only, so the `0` reminder is sent once.
 
 ```text
 1d | Event "{event_name}" is tomorrow.
 0 | Event "{event_name}" is today.
 ```
 
-How a duration is written:
+Timed and all-day events cannot both be ignored: this page then shows an error on **All-day events** and refuses to go on. Set all-day events to **Notify**, or cancel and start again to notify timed events.
+
+#### Writing durations and reminder lines
+
+How a duration is written in a reminder line:
 
 - Units: `d` (days; `j` for "jour" is accepted too), `h` (hours) and `min` (minutes), in this order, each at most once, and combined freely: `15min`, `2h`, `6d`, `6j`, `1d2h`, `1j2h`, `1d30min`, `-1d12h`.
-- A number without a unit is minutes: `-15` is the same as `-15min` (lines written for earlier versions keep working).
+- In a reminder line, a number without a unit is minutes: `-15` is the same as `-15min`. In the **Expiry** and **Missed notice lifetime** fields a unit is required.
 - After `h`, the minutes can be written without `min`: `4h35`, `4h5`, `1d2h30`. Anywhere else, minutes need `min`: write `1d30min`, not `1d30`.
 - Spaces and upper case do not matter: `4 h 35`, `- 15 min`, `2H` and `6 J` are accepted.
 - The sign applies to the whole duration: `-1d12h` is 36 hours before the start. No sign (or `+`) means after the start.
@@ -107,15 +115,15 @@ How a duration is written:
 
 The limits and the duplicate check apply to the total in minutes: `15min` and `0h15` are the same reminder and cannot both be listed, nor can `6d` and `6j`. The form shows the rules back sorted, each written in the shortest form with the largest whole units, the minutes after hours on two digits, and always `d` for days (`-15min`, `0`, `2h`, `4h05`, `4h35`, `6d`, `1d1h`, `1d30min`; for all-day events `2d` and `0`). The saved value does not depend on how it was typed.
 
-Other rules for the lines: blank lines are ignored; the line is split on its first `|`; at least one rule is needed; the text must not be empty and may use the markers listed below. When **Missed notices** is on, a rule at `0` is required for timed events, and a rule at `0` days for all-day events when they are notified.
+Other rules for the lines: blank lines are ignored; the line is split on its first `|`; at least one rule is needed for a kind of event that is notified; the text must not be empty and may use the markers listed below. When **Missed notices** is on, a rule at `0` is required for timed events when they are notified, and a rule at `0` days for all-day events when they are notified.
 
 The text actually sent depends on where the event stands at the moment of sending:
 
-- the event has ended: the **past** text of the next form;
+- the event has ended: the **past** text of the Texts form;
 - the event has started and the reminder was meant for before the start (a negative offset, or one day or more for an all-day event), because it arrived late: the **ongoing** text;
 - otherwise: the text of the rule.
 
-#### 3. Texts
+#### 4. Texts
 
 - **Title**: the title of every message. When a message carries a single reminder (grouping off), the title can use every marker. For a grouped message or a missed notice only `{calendar_name}` has a value; the other markers are empty.
 - **Text of an event that already started** (ongoing) and **Text of an event that already ended** (past): used instead of the rule's text, as described above.
@@ -143,13 +151,16 @@ Write `{{` and `}}` for a literal brace. An unknown marker or an unbalanced brac
 
 | Setting                        | Default                        | Accepted values                            |
 | ------------------------------ | ------------------------------ | ------------------------------------------ |
-| Expiry (hours)                 | 0.5 (30 minutes)               | 0.1 to 168                                 |
+| Expiry                         | `30min`                        | `6min` to `7d`, with a unit                |
 | Missed notices                 | On                             | On or off                                  |
-| Missed notice lifetime (hours) | 24                             | 0.1 to 168                                 |
+| Missed notice lifetime         | `1d`                           | `6min` to `7d`, with a unit                |
 | Group the messages             | Off                            | On or off                                  |
 | Catch-up                       | Latest reminder only           | Latest reminder only or every due reminder |
+| Timed events                   | Notify                         | Notify or ignore                           |
+| Log ignored timed events       | Off                            | On or off                                  |
 | Reminders of timed events      | `-15min` and `0`               | `-7d` to `7d` (-10080 to 10080 minutes)    |
-| All-day events                 | Notify                         | Notify or ignore                           |
+| All-day events                 | Notify                         | Notify or ignore (not both kinds ignored)  |
+| Log ignored all-day events     | Off                            | On or off                                  |
 | Time of the all-day reminders  | 08:00                          | Any time of day                            |
 | Reminders of all-day events    | `1d` and `0`                   | `0` to `7d`                                |
 | Title                          | `{calendar_name}`              | Up to 1000 characters                      |
@@ -160,7 +171,7 @@ The default reminder texts are in the language of Home Assistant too, for exampl
 ### Retry and catch-up
 
 - The calendar is read every minute, once Home Assistant has finished starting. Each reminder of each event is tracked separately for each recipient: a failure for one recipient never sends the message again to the others.
-- A reminder is due from its time until its expiry (its time plus **Expiry (hours)**). While it is due, a failed send is retried every minute. A send fails when the notify service does not exist, raises an error, or does not answer within 20 seconds. A reminder that expires without being delivered is dropped (and, for the start reminder, gives a missed notice).
+- A reminder is due from its time until its expiry (its time plus **Expiry**). While it is due, a failed send is retried every minute. A send fails when the notify service does not exist, raises an error, or does not answer within 20 seconds. A reminder that expires without being delivered is dropped (and, for the start reminder, gives a missed notice).
 - **Latest reminder only**: when several reminders of the same event are due at once for a recipient, only the latest one is sent. The earlier ones are held, and dropped once the later one is delivered; if the later one never gets through, the earlier ones expire normally. **Every due reminder** sends all of them, oldest first.
 - After an outage of Home Assistant or of the calendar, the first successful read looks back to the last successful read, at most 7 days. Reminders that are still due are sent (subject to the catch-up mode). Reminders that became due and expired during the outage are not sent, except that an expired start reminder gives a missed notice.
 - A reminder whose expiry had already passed when the notifier first saw the event (an event added late, or a new notifier) is not sent.
@@ -171,9 +182,9 @@ The default reminder texts are in the language of Home Assistant too, for exampl
 
 - A missed notice is created only when the **start** reminder (offset `0`, or `0` days for an all-day event) expires without being delivered to a recipient, including when it became due and expired while Home Assistant was down. Other reminders that expire never create a notice.
 - It is created even if an earlier reminder of the event was delivered, and even if the event has already ended (`{status}` lets the text say so).
-- The recipient who missed the start gets the notice, retried every minute during **Missed notice lifetime (hours)** from its creation (24 hours by default), for example when a phone was out of reach for a while. Each fallback recipient gets a notice at once; it names in `{missed_by}` every recipient who missed the start.
+- The recipient who missed the start gets the notice, retried every minute during **Missed notice lifetime** from its creation (`1d` by default), for example when a phone was out of reach for a while. Each fallback recipient gets a notice at once; it names in `{missed_by}` every recipient who missed the start.
 - A recipient's own notice is dropped when a later reminder of the same event (a positive offset) reaches that recipient, and waits while such a reminder is being sent. Notices to fallback recipients are never dropped.
-- A recipient may therefore stay uninformed of an event for up to the expiry plus the notice lifetime after its start (24.5 hours by default); after that only the fallback recipients may know.
+- A recipient may therefore stay uninformed of an event for up to the expiry plus the notice lifetime after its start (`30min` plus `1d` by default); after that only the fallback recipients may know.
 
 ### Entities
 
