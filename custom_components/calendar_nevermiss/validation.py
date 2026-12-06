@@ -20,6 +20,7 @@ from .const import (
     CONF_ALL_DAY_REMINDERS,
     CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
+    CONF_MISSED_ENABLED,
     CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
     CONF_ONGOING_TEXT,
@@ -31,6 +32,7 @@ from .const import (
     DAYS_MAX,
     DAYS_MIN,
     DEFAULT_ALL_DAY_MODE,
+    DEFAULT_MISSED_ENABLED,
     DEFAULT_TIMED_MODE,
     EXPIRY_MINUTES_MAX,
     EXPIRY_MINUTES_MIN,
@@ -64,6 +66,7 @@ __all__ = [
     "ERROR_INVALID_TEMPLATE",
     "ERROR_MISSED_REQUIRES_DAY0",
     "ERROR_MISSED_REQUIRES_START",
+    "ERROR_MISSED_REQUIRES_ZERO",
     "ERROR_NOTHING_TO_NOTIFY",
     "ERROR_NO_RECIPIENTS",
     "ERROR_NO_REMINDERS",
@@ -83,7 +86,9 @@ __all__ = [
     "parse_expiry_minutes",
     "parse_reminders",
     "validate_all_day",
+    "validate_combination",
     "validate_general",
+    "validate_missed_enabled",
     "validate_texts",
     "validate_timed",
 ]
@@ -117,6 +122,7 @@ ERROR_UNKNOWN_MARKER: Final = "unknown_marker"
 ERROR_INVALID_TEMPLATE: Final = "invalid_template"
 ERROR_MISSED_REQUIRES_START: Final = "missed_requires_start_reminder"
 ERROR_MISSED_REQUIRES_DAY0: Final = "missed_requires_day0_reminder"
+ERROR_MISSED_REQUIRES_ZERO: Final = "missed_requires_zero_reminders"
 ERROR_INVALID_EXPIRY: Final = "invalid_expiry"
 ERROR_INVALID_DURATION: Final = "invalid_duration"
 ERROR_NOTHING_TO_NOTIFY: Final = "nothing_to_notify"
@@ -609,22 +615,25 @@ def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
     return errors
 
 
-def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool) -> list[FieldError]:
+def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool, all_day_mode: KindMode) -> list[FieldError]:
     """Validate the timed events page: the mode and the reminders.
 
-    When timed events are ignored the reminders field is not checked (it is stored only if it parses). When they are
-    notified and "missed" notices are enabled, a rule at offset 0 is required: a notice only ever comes from the expiry
-    of the start step.
+    Both kinds ignored is refused (``nothing_to_notify``, on the mode field). When timed events are ignored the
+    reminders field is not checked (it is stored only if it parses). When they are notified and "missed" notices are
+    enabled, a rule at offset 0 is required: a notice only ever comes from the expiry of the start step.
 
     Args:
         user_input (Mapping[str, Any]): The submitted values; the reminders field holds the list of items of the form.
-        missed_enabled (bool): Whether "missed" notices are enabled (from the general form).
+        missed_enabled (bool): Whether "missed" notices are enabled (the effective value of the general page).
+        all_day_mode (KindMode): The effective mode of all-day events (from the all-day page, else as stored).
 
     Returns:
         list[FieldError]: The errors found; empty when the values are valid.
 
     """
     if user_input.get(CONF_TIMED_MODE, DEFAULT_TIMED_MODE) != KindMode.NOTIFY:
+        if all_day_mode != KindMode.NOTIFY:
+            return [FieldError(CONF_TIMED_MODE, ERROR_NOTHING_TO_NOTIFY)]
         return []
     rules, errors = _timed_rules(user_input.get(CONF_REMINDERS))
     if rules and missed_enabled and all(rule.offset != 0 for rule in rules):
@@ -645,8 +654,8 @@ def validate_all_day(
 
     Args:
         user_input (Mapping[str, Any]): The submitted values; the reminders field holds the list of items of the form.
-        missed_enabled (bool): Whether "missed" notices are enabled (from the general form).
-        timed_mode (KindMode): The mode chosen for timed events on the previous page.
+        missed_enabled (bool): Whether "missed" notices are enabled (the effective value of the general page).
+        timed_mode (KindMode): The effective mode of timed events (from the timed page, else as stored).
 
     Returns:
         list[FieldError]: The errors found; empty when the values are valid.
@@ -658,6 +667,93 @@ def validate_all_day(
         return []
     rules, errors = _all_day_rules(user_input.get(CONF_ALL_DAY_REMINDERS))
     if rules and missed_enabled and all(rule.days != 0 for rule in rules):
+        errors.append(FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0))
+    return errors
+
+
+def _has_start_entry(rules: object, item_key: str) -> bool:
+    """Tell whether stored rules hold the start entry (offset 0, or 0 days).
+
+    Args:
+        rules (object): The stored rules, a list of dictionaries; anything malformed counts as absent.
+        item_key (str): The key of the duration in a rule (``offset`` or ``days``).
+
+    Returns:
+        bool: True when one rule has the integer 0 under ``item_key`` (a boolean is not 0 here).
+
+    """
+    if not isinstance(rules, list):
+        return False
+    for rule in cast("list[object]", rules):
+        if not isinstance(rule, Mapping):
+            continue
+        value = cast("Mapping[str, Any]", rule).get(item_key)
+        if isinstance(value, int) and not isinstance(value, bool) and value == 0:
+            return True
+    return False
+
+
+def _missing_start_entries(options: Mapping[str, Any]) -> tuple[bool, bool]:
+    """Tell which notified kinds lack their start entry while "missed" notices are enabled.
+
+    Args:
+        options (Mapping[str, Any]): The effective options, in stored shape.
+
+    Returns:
+        tuple[bool, bool]: For timed and all-day events, True when the kind is notified, notices are enabled and its
+        start entry is absent.
+
+    """
+    if not bool(options.get(CONF_MISSED_ENABLED, DEFAULT_MISSED_ENABLED)):
+        return False, False
+    timed = options.get(CONF_TIMED_MODE, DEFAULT_TIMED_MODE) == KindMode.NOTIFY and not _has_start_entry(
+        options.get(CONF_REMINDERS), ITEM_OFFSET
+    )
+    all_day = options.get(CONF_ALL_DAY_MODE, DEFAULT_ALL_DAY_MODE) == KindMode.NOTIFY and not _has_start_entry(
+        options.get(CONF_ALL_DAY_REMINDERS), ITEM_DAYS
+    )
+    return timed, all_day
+
+
+def validate_missed_enabled(options: Mapping[str, Any]) -> list[FieldError]:
+    """Validate the "missed" notices switch of the general page against the reminders of the other pages.
+
+    Args:
+        options (Mapping[str, Any]): The effective options in stored shape (rules with integer offsets and days), with
+        the values submitted on the general page already applied.
+
+    Returns:
+        list[FieldError]: One ``missed_requires_zero_reminders`` error on ``missed_enabled`` when notices are enabled
+        and a notified kind has no start entry; else empty.
+
+    """
+    if any(_missing_start_entries(options)):
+        return [FieldError(CONF_MISSED_ENABLED, ERROR_MISSED_REQUIRES_ZERO)]
+    return []
+
+
+def validate_combination(options: Mapping[str, Any]) -> list[FieldError]:
+    """Validate the rules that span several pages, on the options about to be saved.
+
+    Args:
+        options (Mapping[str, Any]): The merged options in stored shape.
+
+    Returns:
+        list[FieldError]: In this order: ``nothing_to_notify`` on ``all_day_mode`` when both kinds are ignored, the
+        missing timed start entry on ``reminders``, the missing all-day start entry on ``all_day_reminders``; empty
+        when the combination is valid.
+
+    """
+    errors: list[FieldError] = []
+    if (
+        options.get(CONF_TIMED_MODE, DEFAULT_TIMED_MODE) != KindMode.NOTIFY
+        and options.get(CONF_ALL_DAY_MODE, DEFAULT_ALL_DAY_MODE) != KindMode.NOTIFY
+    ):
+        errors.append(FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY))
+    timed, all_day = _missing_start_entries(options)
+    if timed:
+        errors.append(FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START))
+    if all_day:
         errors.append(FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0))
     return errors
 
