@@ -10,7 +10,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 import logging
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from custom_components.calendar_nevermiss.catchup import Delivery
 from custom_components.calendar_nevermiss.const import (
@@ -24,9 +24,11 @@ from custom_components.calendar_nevermiss.const import (
 )
 from custom_components.calendar_nevermiss.coordinator import NeverMissCoordinator
 from custom_components.calendar_nevermiss.models import NotifierState, PendingItem, event_key
+from custom_components.calendar_nevermiss.sender import async_send
 from custom_components.calendar_nevermiss.store import storage_key
 from freezegun.api import FrozenDateTimeFactory
 import pytest
+from pytest_homeassistant.common import async_fire_time_changed, flush_store
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, Event, HomeAssistant
@@ -153,22 +155,90 @@ async def test_pass_runs_at_second_zero_of_each_minute(
     assert calendar.calls == 3
 
 
-async def test_tick_while_the_lock_is_held_is_skipped(
+async def _fire(hass: HomeAssistant, freezer: FrozenDateTimeFactory, now: str) -> None:
+    """Move the clock, fire the due timers and let their jobs run, without waiting for a pass held open."""
+    freezer.move_to(now)
+    async_fire_time_changed(hass)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def test_ticks_while_a_pass_is_running_are_skipped_and_never_queued(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     calendar: FakeCalendar,
     notify: FakeNotify,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A tick that finds the lock taken (as an action holds it while it saves) does not start a pass."""
+    """A pass held open makes the next ticks do nothing: no second read now, no pass queued to run after it."""
     caplog.set_level(logging.DEBUG, logger=COORDINATOR_LOGGER)
     _, coordinator = await setup_notifier(hass, freezer, "2027-03-10 07:30:30+00:00")
-
-    async with coordinator._lock:
-        await advance(hass, freezer, "2027-03-10 07:31:00+00:00")
-
     assert calendar.calls == 1
-    assert "Pass skipped: the previous one is still running" in caplog.text
+    calendar.gate = asyncio.Event()
+    calendar.entered.clear()
+    running = hass.async_create_task(coordinator.async_refresh())
+    await calendar.entered.wait()
+    assert calendar.calls == 2
+
+    try:
+        await _fire(hass, freezer, "2027-03-10 07:31:00+00:00")
+        await _fire(hass, freezer, "2027-03-10 07:32:00+00:00")
+
+        assert calendar.calls == 2
+        assert caplog.text.count("Tick skipped: the previous pass is still running") == 2
+        debouncer = coordinator._debounced_refresh
+        assert debouncer._timer_task is None
+        assert not debouncer._execute_at_end_of_timer
+        assert not debouncer._execute_lock._waiters  # nobody waits behind the pass in flight
+    finally:
+        calendar.gate.set()
+    await running
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    # Only the pass that was in flight ran: the skipped ticks did not come back after it.
+    assert calendar.calls == 2
+
+    calendar.gate = None
+    await advance(hass, freezer, "2027-03-10 07:33:00+00:00")
+
+    assert calendar.calls == 3
+
+
+async def test_tick_does_not_refresh_while_the_lock_is_held(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A tick calls ``async_refresh`` when no pass runs, and not while the lock is taken."""
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
+
+    with patch.object(coordinator, "async_refresh", new_callable=AsyncMock) as refresh:
+        await coordinator._async_tick(_at(T_BEFORE))
+        refresh.assert_awaited_once_with()
+
+        refresh.reset_mock()
+        async with coordinator._lock:
+            await coordinator._async_tick(_at(T_BEFORE))
+        refresh.assert_not_awaited()
+
+
+@pytest.mark.parametrize("state", [CoreState.stopping, CoreState.final_write])
+async def test_tick_does_not_refresh_while_home_assistant_stops(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, state: CoreState
+) -> None:
+    """Once Home Assistant is stopping, a tick starts no pass and reads nothing."""
+    _, coordinator = await setup_notifier(hass, freezer, "2027-03-10 07:30:30+00:00")
+    assert calendar.calls == 1
+
+    hass.set_state(state)
+    try:
+        assert hass.is_stopping
+        with patch.object(coordinator, "async_refresh", new_callable=AsyncMock) as refresh:
+            await coordinator._async_tick(_at("2027-03-10 07:31:00+00:00"))
+        refresh.assert_not_awaited()
+
+        await advance(hass, freezer, "2027-03-10 07:31:00+00:00")
+        assert calendar.calls == 1
+    finally:
+        hass.set_state(CoreState.running)
 
     await advance(hass, freezer, "2027-03-10 07:32:00+00:00")
 
@@ -660,20 +730,24 @@ async def test_nothing_to_render_gives_no_message(
 # --- unexpected errors ----------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("target", ["read_window", "reconcile"])
+def _pass_errors(caplog: pytest.LogCaptureFixture, message: str) -> list[logging.LogRecord]:
+    """Return the records of the coordinator that carry a traceback and exactly this message."""
+    return [
+        record
+        for record in caplog.records
+        if record.name == COORDINATOR_LOGGER and record.getMessage() == message and record.exc_info
+    ]
+
+
 async def test_unexpected_error_fails_the_update_then_recovers(
-    hass: HomeAssistant,
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-    target: str,
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """An error out of the planner or the catch-up fails the update and schedules a save; the next pass recovers."""
+    """An error out of the catch-up fails the update and schedules a save; the next pass recovers."""
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
     assert coordinator.last_update_success
 
     with (
-        patch(f"{COORDINATOR_LOGGER}.{target}", side_effect=RuntimeError("boom")),
+        patch(f"{COORDINATOR_LOGGER}.reconcile", side_effect=RuntimeError("boom")),
         patch.object(coordinator._store, "schedule_save") as save,
     ):
         await coordinator.async_refresh()
@@ -686,6 +760,87 @@ async def test_unexpected_error_fails_the_update_then_recovers(
     await coordinator.async_refresh()
 
     assert coordinator.last_update_success
+
+
+async def test_failing_pass_is_logged_once_per_streak(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The traceback of a pass that keeps failing is logged once; a good pass ends the streak."""
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
+
+    with patch(f"{COORDINATOR_LOGGER}.reconcile", side_effect=RuntimeError("boom")):
+        for _ in range(3):
+            await coordinator.async_refresh()
+
+    assert not coordinator.last_update_success
+    assert len(_pass_errors(caplog, "Unexpected error in the pass")) == 1
+
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success
+    assert not coordinator._pass_failing
+
+    with patch(f"{COORDINATOR_LOGGER}.reconcile", side_effect=RuntimeError("boom again")):
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+
+    assert len(_pass_errors(caplog, "Unexpected error in the pass")) == 2
+
+
+@pytest.mark.parametrize("target", ["read_window", "build_steps"])
+async def test_planning_error_is_a_failed_read_that_cancels_nothing_and_still_sends(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+    target: str,
+) -> None:
+    """A bug in the planning gives no steps and no window: nothing is cancelled, the queue is sent, the update succeeds."""
+    notify.failing["alice"] = "offline"
+    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
+    scan = coordinator.state.last_scan_at
+    assert list(coordinator.state.pending) == [(KEY, "o-15", "alice")]
+    # Were the read good, the vanished event would cancel the queued step.
+    calendar.events = []
+
+    with patch(f"{COORDINATOR_LOGGER}.{target}", side_effect=RuntimeError("plan boom")):
+        await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
+        await advance(hass, freezer, "2027-03-10 07:52:00+00:00")
+
+        assert list(coordinator.state.pending) == [(KEY, "o-15", "alice")]
+        assert coordinator.state.pending[(KEY, "o-15", "alice")].attempts == 3
+        assert (KEY, "o-15", "alice") not in coordinator.state.ledger
+        assert coordinator.last_update_success
+        assert not coordinator.data.last_read_ok
+        assert coordinator.state.last_scan_at == scan
+        assert coordinator._plan_failing
+        assert len(_pass_errors(caplog, "Unexpected error while planning the steps of calendar.test")) == 1
+
+        # The queued step is still sent while the planning is broken.
+        notify.failing.clear()
+        await advance(hass, freezer, "2027-03-10 07:53:00+00:00")
+
+        assert [message.message for message in notify.to("alice")] == ["before Meeting"]
+        assert not coordinator.state.pending
+        assert coordinator.last_update_success
+        assert not coordinator.data.last_read_ok
+
+    # The planning works again: the streak ends, the read is good, and a new failure is logged again.
+    await advance(hass, freezer, "2027-03-10 07:54:00+00:00")
+
+    assert not coordinator._plan_failing
+    assert coordinator.data.last_read_ok
+    assert coordinator.state.last_scan_at == _at("2027-03-10 07:54:00+00:00")
+
+    with patch(f"{COORDINATOR_LOGGER}.{target}", side_effect=RuntimeError("plan boom")):
+        await advance(hass, freezer, "2027-03-10 07:55:00+00:00")
+
+    assert len(_pass_errors(caplog, "Unexpected error while planning the steps of calendar.test")) == 2
 
 
 async def test_error_while_sending_closes_and_saves_the_pass_then_fails_the_update(
@@ -711,6 +866,205 @@ async def test_error_while_sending_closes_and_saves_the_pass_then_fails_the_upda
     # Once when the pass is closed, once when the error leaves it.
     save.assert_called_with(coordinator.state)
     assert not coordinator._lock.locked()
+
+
+# --- sending: what a failure or a crash must not lose ------------------------------------------------------------------
+
+
+LUNCH = make_event(datetime(2027, 3, 10, 9, 0, tzinfo=TZ), summary="Lunch")
+
+
+def _stored_ledger(hass_storage: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return the (step, outcome) of the ledger entries in the stored file."""
+    return [(entry["step_id"], entry["outcome"]) for entry in hass_storage[storage_key(ENTRY_ID)]["data"]["ledger"]]
+
+
+async def _setup_with_two_due_events(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar
+) -> NeverMissCoordinator:
+    """Set up before the early step is due, with two events: alice then has two deliveries to get (one per event)."""
+    calendar.events = [EVENT, LUNCH]
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY, ONLY_EARLY_STEP)
+    # The delayed write of the first pass would fire as soon as the clock jumps, and write whatever the state holds then.
+    await flush_store(coordinator._store._store)
+    freezer.move_to(T_BEFORE)
+    return coordinator
+
+
+async def test_second_delivery_raising_keeps_the_first_one_and_raises_after_the_save(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The delivery that raises is logged and does not undo the one before: its state, event and file are kept."""
+    coordinator = await _setup_with_two_due_events(hass, freezer, calendar)
+    sent = record_events(hass, EVENT_SENT)
+    calls: list[str] = []
+
+    async def flaky_send(hass_: HomeAssistant, recipient: str, title: str, message: str) -> Any:
+        """Send the first message for real, raise at the second."""
+        calls.append(message)
+        if len(calls) == 2:
+            msg = "second boom"
+            raise RuntimeError(msg)
+        return await async_send(hass_, recipient, title, message)
+
+    with patch(f"{COORDINATOR_LOGGER}.async_send", new=flaky_send):
+        await coordinator.async_refresh()
+
+    assert len(calls) == 2
+    assert [message.message for message in notify.to("alice")] == [calls[0]]
+    delivered = next(
+        key for key in (KEY, event_key(CALENDAR, LUNCH)) if (key, "o-15", "alice") in coordinator.state.ledger
+    )
+    assert coordinator.state.ledger[(delivered, "o-15", "alice")].outcome is Outcome.SENT
+    assert [_data(event)["event_key"] for event in sent] == [delivered]
+    assert [key[0] for key in coordinator.state.pending] != [delivered]
+    assert len(coordinator.state.pending) == 1
+    assert _stored_ledger(hass_storage) == [("o-15", "sent")]
+    assert "Unexpected error while sending to alice" in caplog.text
+    assert not coordinator.last_update_success
+    assert isinstance(coordinator.last_exception, UpdateFailed)
+    assert "RuntimeError: second boom" in str(coordinator.last_exception)
+    assert not coordinator._lock.locked()
+
+
+async def test_a_raising_delivery_does_not_stop_the_recipients_after_it(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The recipients are served in parallel: one that raises leaves the others delivered."""
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY, {**ONLY_EARLY_STEP, "recipients": ["alice", "bob"]})
+    freezer.move_to(T_BEFORE)
+
+    async def flaky_send(hass_: HomeAssistant, recipient: str, title: str, message: str) -> Any:
+        """Raise for bob only."""
+        if recipient == "bob":
+            msg = "bob boom"
+            raise RuntimeError(msg)
+        return await async_send(hass_, recipient, title, message)
+
+    with patch(f"{COORDINATOR_LOGGER}.async_send", new=flaky_send):
+        await coordinator.async_refresh()
+
+    assert [len(notify.to(name)) for name in ("alice", "bob")] == [1, 0]
+    assert list(coordinator.state.pending) == [(KEY, "o-15", "bob")]
+    assert not coordinator.last_update_success
+
+
+@pytest.mark.parametrize("failing", [False, True])
+async def test_store_is_saved_right_after_each_successful_send(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    failing: bool,
+) -> None:
+    """A delivered message is written at once, before the next send; a failed send writes nothing at once."""
+    if failing:
+        notify.failing["alice"] = "offline"
+    coordinator = await _setup_with_two_due_events(hass, freezer, calendar)
+    order: list[str] = []
+    save = coordinator._store.async_save
+
+    async def recording_send(hass_: HomeAssistant, recipient: str, title: str, message: str) -> Any:
+        """Record the send, then send."""
+        order.append("send")
+        return await async_send(hass_, recipient, title, message)
+
+    async def recording_save(state: NotifierState) -> None:
+        """Record the save, then save."""
+        order.append("save")
+        await save(state)
+
+    with (
+        patch(f"{COORDINATOR_LOGGER}.async_send", new=recording_send),
+        patch.object(coordinator._store, "async_save", new=recording_save),
+    ):
+        await coordinator.async_refresh()
+
+    if failing:
+        # No successful send: the pass only schedules a delayed write.
+        assert order == ["send", "send"]
+    else:
+        # A save after each send, then the one that closes the pass.
+        assert order == ["send", "save", "send", "save", "save"]
+
+
+async def test_ledger_is_in_the_file_while_the_next_send_is_still_running(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+) -> None:
+    """A crash in the middle of a pass loses nothing already sent: the file holds it before the next send ends."""
+    coordinator = await _setup_with_two_due_events(hass, freezer, calendar)
+    second_started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def slow_send(hass_: HomeAssistant, recipient: str, title: str, message: str) -> Any:
+        """Send the first message at once; hold the second one."""
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            second_started.set()
+            await release.wait()
+        return await async_send(hass_, recipient, title, message)
+
+    with patch(f"{COORDINATOR_LOGGER}.async_send", new=slow_send):
+        refresh = hass.async_create_task(coordinator.async_refresh())
+        await second_started.wait()
+        try:
+            assert len(notify.to("alice")) == 1
+            assert _stored_ledger(hass_storage) == [("o-15", "sent")]
+        finally:
+            release.set()
+        await refresh
+
+    assert len(notify.to("alice")) == 2
+    assert _stored_ledger(hass_storage) == [("o-15", "sent"), ("o-15", "sent")]
+
+
+async def test_ledger_is_in_the_file_right_after_a_pass(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+) -> None:
+    """Right after the pass that sent, without waiting for any timer, the file holds the sent entry."""
+    await setup_notifier(hass, freezer, T_BEFORE)
+
+    assert len(notify.to("alice")) == 1
+    assert _stored_ledger(hass_storage) == [("o-15", "sent")]
+    assert hass_storage[storage_key(ENTRY_ID)]["data"]["pending"] == []
+
+
+class _Abort(BaseException):  # pylint: disable=too-few-public-methods
+    """An error that is not an ``Exception`` (like a cancellation): the loop of a recipient does not catch it."""
+
+
+async def test_a_recipient_task_that_dies_of_a_base_exception_is_logged_and_returned(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """What the per-delivery handling cannot catch is gathered with the results: logged, returned, never lost."""
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
+    delivery = Delivery("alice", step_keys=((KEY, "o-15", "alice"),), notice_keys=())
+    abort = _Abort("stop")
+
+    with patch.object(coordinator, "_async_send_all", side_effect=abort):
+        transitions, errors = await coordinator._async_deliver([delivery], _at(T_BEFORE), UTC)
+
+    assert (transitions, errors) == ([], [abort])
+    assert "Unexpected error while sending" in caplog.text
 
 
 # --- the snapshot ---------------------------------------------------------------------------------------------------

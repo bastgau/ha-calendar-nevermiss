@@ -290,7 +290,7 @@ async def test_entities_are_unavailable_when_the_pass_fails_then_recover(
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
     assert STATE_UNAVAILABLE not in _states(hass)
 
-    with patch("custom_components.calendar_nevermiss.coordinator.read_window", side_effect=RuntimeError("boom")):
+    with patch("custom_components.calendar_nevermiss.coordinator.reconcile", side_effect=RuntimeError("boom")):
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 

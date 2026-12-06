@@ -113,6 +113,8 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         _lock (asyncio.Lock): Held during a pass; a tick that finds it taken is skipped.
         _last_read_ok (bool): Whether the calendar read of the last pass succeeded.
         _read_failing (bool): True during a streak of failed reads, so the warning is logged once per streak.
+        _plan_failing (bool): True during a streak of passes whose planning raised, so it is logged once per streak.
+        _pass_failing (bool): True during a streak of passes that failed unexpectedly, so it is logged once per streak.
         _stopping (bool): True once the timers are cancelled; nothing is started after that.
         _unsub_started (Callable[[], None] | None): Cancels the wait for the start of Home Assistant.
         _unsub_tick (Callable[[], None] | None): Cancels the minute timer.
@@ -148,6 +150,8 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         self._lock = asyncio.Lock()
         self._last_read_ok = True
         self._read_failing = False
+        self._plan_failing = False
+        self._pass_failing = False
         self._stopping = False
         self._unsub_started: Callable[[], None] | None = None
         self._unsub_tick: Callable[[], None] | None = None
@@ -200,10 +204,18 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
     async def _async_tick(self, _now: datetime) -> None:
         """Run one pass; called at second 0 of every minute.
 
+        A tick is skipped while Home Assistant stops, and while a pass still runs: ``async_refresh`` would wait for the
+        refresh lock and the ticks would pile up and run back to back.
+
         Args:
             _now (datetime): The time of the tick (the pass reads the clock itself).
 
         """
+        if self.hass.is_stopping:
+            return
+        if self._lock.locked():
+            _LOGGER.debug("Tick skipped: the previous pass is still running")
+            return
         await self.async_refresh()
 
     @callback
@@ -228,10 +240,15 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
 
         """
         try:
-            return await self.async_run_pass(dt_util.utcnow())
+            snapshot = await self.async_run_pass(dt_util.utcnow())
         except Exception as err:
+            if not self._pass_failing:
+                _LOGGER.exception("Unexpected error in the pass")
+            self._pass_failing = True
             msg = f"Unexpected error in the pass: {type(err).__name__}: {err}"
             raise UpdateFailed(msg) from err
+        self._pass_failing = False
+        return snapshot
 
     async def async_run_pass(self, now: datetime) -> NotifierSnapshot:
         """Run one pass, unless another one is still running.
@@ -269,11 +286,11 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         state = self._state
         tz = dt_util.get_default_time_zone()
 
-        window = read_window(config, now, state.last_scan_at, tz)
-        steps = await self._async_plan(window, tz)
-        read_ok = steps is not None
+        plan = await self._async_plan(now, tz)
+        read_ok = plan is not None
+        steps, window = plan if plan is not None else (None, None)
 
-        transitions = reconcile(state, steps, window if read_ok else None, config, now)
+        transitions = reconcile(state, steps, window, config, now)
         deliveries = select_deliveries(state, config, now)
         sent, errors = await self._async_deliver(deliveries, now, tz)
         transitions.extend(sent)
@@ -294,19 +311,25 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             raise errors[0]
         return self.snapshot()
 
-    async def _async_plan(self, window: ReadWindow, tz: tzinfo) -> list[Step] | None:
+    async def _async_plan(self, now: datetime, tz: tzinfo) -> tuple[list[Step], ReadWindow] | None:
         """Read the calendar and plan the steps of its events.
 
+        Any failure here (the read, or an unexpected error of the planner) is treated like a failed read: the pass goes
+        on without new steps, so the queue is still sent and the failure never blocks it.
+
         Args:
-            window (ReadWindow): The part of the calendar to read.
+            now (datetime): The time of the pass.
             tz (tzinfo): The time zone of Home Assistant.
 
         Returns:
-            list[Step] | None: The steps, or None when the calendar could not be read.
+            tuple[list[Step], ReadWindow] | None: The steps and the window they were read for, or None when the
+            calendar could not be read or planned.
 
         """
         try:
+            window = read_window(self._config, now, self._state.last_scan_at, tz)
             events = await async_read_events(self.hass, self._config.calendar_entity_id, window.start, window.end, tz)
+            steps = build_steps(events, self._config, tz)
         except CalendarReadError as err:
             if self._read_failing:
                 _LOGGER.debug("The calendar %s is still unreadable: %s", self._config.calendar_entity_id, err)
@@ -314,10 +337,17 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
                 _LOGGER.warning("Cannot read the calendar %s: %s", self._config.calendar_entity_id, err)
             self._read_failing = True
             return None
+        except Exception:  # pylint: disable=broad-exception-caught
+            # Not a read error: a bug in the planning must not stop the queued items from being sent.
+            if not self._plan_failing:
+                _LOGGER.exception("Unexpected error while planning the steps of %s", self._config.calendar_entity_id)
+            self._plan_failing = True
+            return None
         if self._read_failing:
             _LOGGER.info("The calendar %s is readable again", self._config.calendar_entity_id)
             self._read_failing = False
-        return build_steps(events, self._config, tz)
+        self._plan_failing = False
+        return steps, window
 
     async def _async_deliver(
         self, deliveries: list[Delivery], now: datetime, tz: tzinfo
@@ -349,13 +379,18 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
                 _LOGGER.error("Unexpected error while sending", exc_info=result)
                 errors.append(result)
             else:
-                transitions.extend(result)
+                transitions.extend(result[0])
+                errors.extend(result[1])
         return transitions, errors
 
     async def _async_send_all(
         self, deliveries: list[Delivery], now: datetime, tz: tzinfo, calendar_name: str
-    ) -> list[Transition]:
+    ) -> tuple[list[Transition], list[Exception]]:
         """Send the deliveries of one recipient, recording each result as soon as it is known.
+
+        A delivery that raises does not stop the next ones, and the transitions of the others are kept. After a
+        delivered message the state is written at once: the guarantee is at-least-once, a crash after a send must not
+        lose its ledger entry.
 
         Args:
             deliveries (list[Delivery]): The deliveries of one recipient, in order.
@@ -364,17 +399,25 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             calendar_name (str): The name of the calendar, for the ``{calendar_name}`` marker.
 
         Returns:
-            list[Transition]: What happened to the items of these deliveries.
+            tuple[list[Transition], list[Exception]]: What happened to the items of these deliveries, and the
+            unexpected errors met (logged here).
 
         """
         transitions: list[Transition] = []
+        errors: list[Exception] = []
         for delivery in deliveries:
-            message = self._render_delivery(delivery, now, tz, calendar_name)
-            if message is None:
-                continue
-            result = await async_send(self.hass, delivery.recipient, *message)
-            transitions.extend(apply_result(self._state, delivery, result, self._config, now))
-        return transitions
+            try:
+                message = self._render_delivery(delivery, now, tz, calendar_name)
+                if message is None:
+                    continue
+                result = await async_send(self.hass, delivery.recipient, *message)
+                transitions.extend(apply_result(self._state, delivery, result, self._config, now))
+                if result.ok:
+                    await self._store.async_save(self._state)
+            except Exception as err:  # pylint: disable=broad-exception-caught
+                _LOGGER.exception("Unexpected error while sending to %s", delivery.recipient)
+                errors.append(err)
+        return transitions, errors
 
     def _render_delivery(
         self, delivery: Delivery, now: datetime, tz: tzinfo, calendar_name: str
