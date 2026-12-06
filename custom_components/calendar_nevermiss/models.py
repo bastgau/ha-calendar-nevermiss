@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from enum import Enum
 import hashlib
 import logging
 from typing import Any, cast
@@ -308,19 +309,20 @@ def _as_minutes(raw: Any, default: int) -> int:
     return raw
 
 
-def _as_mode(raw: Any, default: KindMode) -> KindMode:
-    """Return a stored mode option.
+def _as_enum[EnumT: Enum](raw: Any, enum_cls: type[EnumT], default: EnumT) -> EnumT:
+    """Return a stored option as a member of an enum.
 
     Args:
         raw (Any): The stored option.
-        default (KindMode): The value used when the option is absent or unknown.
+        enum_cls (type[EnumT]): The enum to read it as.
+        default (EnumT): The value used when the option is absent or not a member of the enum.
 
     Returns:
-        KindMode: The mode.
+        EnumT: The member.
 
     """
     try:
-        return KindMode(raw)
+        return enum_cls(raw)
     except ValueError:
         return default
 
@@ -475,10 +477,7 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
         all_day = _parse_rules(
             options.get(CONF_ALL_DAY_REMINDERS), _default_all_day_rules(defaults), "days", defaults.all_day_before
         )
-        try:
-            catch_up = CatchUp(options.get(CONF_CATCH_UP, DEFAULT_CATCH_UP))
-        except ValueError:
-            catch_up = DEFAULT_CATCH_UP
+        catch_up = _as_enum(options.get(CONF_CATCH_UP), CatchUp, DEFAULT_CATCH_UP)
 
         return cls(
             calendar_entity_id=calendar,
@@ -488,9 +487,9 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
                 ReminderRule(offset=rule["offset"], text=rule["text"])
                 for rule in sorted(reminders, key=lambda rule: rule["offset"])
             ),
-            timed_mode=_as_mode(options.get(CONF_TIMED_MODE), DEFAULT_TIMED_MODE),
+            timed_mode=_as_enum(options.get(CONF_TIMED_MODE), KindMode, DEFAULT_TIMED_MODE),
             timed_ignored_log=_as_flag(options.get(CONF_TIMED_IGNORED_LOG), DEFAULT_TIMED_IGNORED_LOG),
-            all_day_mode=_as_mode(options.get(CONF_ALL_DAY_MODE), DEFAULT_ALL_DAY_MODE),
+            all_day_mode=_as_enum(options.get(CONF_ALL_DAY_MODE), KindMode, DEFAULT_ALL_DAY_MODE),
             all_day_ignored_log=_as_flag(options.get(CONF_ALL_DAY_IGNORED_LOG), DEFAULT_ALL_DAY_IGNORED_LOG),
             all_day_time=_as_time(options.get(CONF_ALL_DAY_TIME)),
             all_day_reminders=tuple(
