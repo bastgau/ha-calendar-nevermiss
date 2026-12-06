@@ -3,9 +3,7 @@
 # pylint: disable=protected-access,too-many-arguments,too-many-positional-arguments
 
 from datetime import datetime, timedelta
-import json
 import logging
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -32,6 +30,8 @@ from .ha_helpers import (
     CALENDAR_NAME,
     ENTRY_ID,
     EVENT,
+    T_BEFORE,
+    T_EARLY,
     FakeCalendar,
     FakeNotify,
     advance,
@@ -40,21 +40,12 @@ from .ha_helpers import (
     setup_entry,
     setup_notifier,
 )
-from .helpers import CALENDAR
+from .helpers import CALENDAR, load_common
 
-COMPONENT = Path(__file__).parent.parent / "custom_components" / DOMAIN
 KEY = storage_key(ENTRY_ID)
 EVENT_KEY = event_key(CALENDAR, EVENT)
 ISSUE_ID = unsupported_storage_issue_id(ENTRY_ID)
-T_EARLY = "2027-03-10 07:30:00+00:00"
-T_BEFORE = "2027-03-10 07:50:00+00:00"
 LOGGER = "custom_components.calendar_nevermiss"
-
-
-def _common(language: str) -> dict[str, str]:
-    """Return the default texts of a language, from its translation file."""
-
-    return json.loads((COMPONENT / "translations" / f"{language}.json").read_text(encoding="utf-8"))["common"]
 
 
 def _newer_store(hass_storage: dict[str, Any], version: int, minor_version: int) -> None:
@@ -185,18 +176,18 @@ async def test_default_texts_follow_the_language_but_stored_texts_stay(
         entry_id=ENTRY_ID,
     )
     coordinator = await setup_entry(hass, entry)
-    assert coordinator.config.reminders[0].text == _common("en")["default_reminder_before"]
-    assert coordinator.config.ongoing_text == _common("en")["default_ongoing"]
+    assert coordinator.config.reminders[0].text == load_common("en")["default_reminder_before"]
+    assert coordinator.config.ongoing_text == load_common("en")["default_ongoing"]
 
     hass.config.language = "fr"
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
 
     config = entry.runtime_data.config
-    assert config.reminders[0].text == _common("fr")["default_reminder_before"]
-    assert config.reminders[1].text == _common("fr")["default_reminder_start"]
-    assert config.ongoing_text == _common("fr")["default_ongoing"]
-    assert config.missed_text == _common("fr")["default_missed"]
+    assert config.reminders[0].text == load_common("fr")["default_reminder_before"]
+    assert config.reminders[1].text == load_common("fr")["default_reminder_start"]
+    assert config.ongoing_text == load_common("fr")["default_ongoing"]
+    assert config.missed_text == load_common("fr")["default_missed"]
     assert config.past_text == "my own past text"
 
 
