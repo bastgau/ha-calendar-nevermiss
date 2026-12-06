@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from .const import LEDGER_RETENTION, STATE_MAX_LEN, CatchUp, KindMode, Outcome
+from .const import LEDGER_RETENTION, STATE_MAX_LEN, KindMode, Outcome
 from .models import (
     STEP_ALL_DAY,
     STEP_TIMED,
@@ -364,7 +364,7 @@ class _Reconciler:
             del state.ledger[key]
 
         if due:
-            if self.config.catch_up == CatchUp.LATEST_ONLY and _delivered_later(self.sent, key):
+            if _delivered_later(self.sent, key):
                 _ledger_put(state, key, Outcome.SUPERSEDED, self.now, step.expire_at)
                 return [_transition(TransitionKind.SUPERSEDED, key, step.event.summary)]
             state.pending[key] = PendingItem(
@@ -512,9 +512,9 @@ def reconcile(
     """Bring the queue in line with the calendar and the clock; called every pass.
 
     With ``steps`` (the calendar read succeeded): queue the steps that are due, mark as superseded those that a later
-    delivered step replaces (``latest_only``), record as expired the steps that became due unseen, and cancel the queued
-    steps that are no longer planned (only for events inside ``window``). With ``steps=None`` (the read failed) nothing
-    is added and nothing is cancelled. In every case the queued steps and the notices whose time is over expire.
+    delivered step replaces, record as expired the steps that became due unseen, and cancel the queued steps that are no
+    longer planned (only for events inside ``window``). With ``steps=None`` (the read failed) nothing is added and
+    nothing is cancelled. In every case the queued steps and the notices whose time is over expire.
 
     Args:
         state (NotifierState): The state, changed in place.
@@ -541,11 +541,10 @@ def reconcile(
 def select_deliveries(state: NotifierState, config: NotifierConfig, now: datetime) -> list[Delivery]:
     """Choose what to send now.
 
-    With ``latest_only``, only the latest due step of each event and recipient is attempted; the earlier due steps are
-    held, not sent. With ``all``, every due step is attempted in order. The due "missed" notices are attempted, except
-    a recipient's own notice when a later step of the same event is selected for that recipient in the same pass.
-    Without grouping, each step is its own delivery and the notices of a recipient make one more; with grouping, a
-    recipient gets one delivery with all its steps and notices.
+    Only the latest due step of each event and recipient is attempted; the earlier due steps are held, not sent. The
+    due "missed" notices are attempted, except a recipient's own notice when a later step of the same event is selected
+    for that recipient in the same pass. Without grouping, each step is its own delivery and the notices of a recipient
+    make one more; with grouping, a recipient gets one delivery with all its steps and notices.
 
     Args:
         state (NotifierState): The state.
@@ -557,14 +556,13 @@ def select_deliveries(state: NotifierState, config: NotifierConfig, now: datetim
 
     """
     due = [item for item in state.pending.values() if item.notify_at <= now < item.expire_at]
-    if config.catch_up == CatchUp.LATEST_ONLY:
-        latest: dict[tuple[str, str], PendingItem] = {}
-        for item in due:
-            group = (item.event_key, item.recipient)
-            current = latest.get(group)
-            if current is None or _sort_key(item) > _sort_key(current):
-                latest[group] = item
-        due = list(latest.values())
+    latest: dict[tuple[str, str], PendingItem] = {}
+    for item in due:
+        group = (item.event_key, item.recipient)
+        current = latest.get(group)
+        if current is None or _sort_key(item) > _sort_key(current):
+            latest[group] = item
+    due = list(latest.values())
     due.sort(key=_sort_key)
     notices = _due_notices(state, due, now)
 
@@ -628,18 +626,15 @@ def _sort_key(item: PendingItem) -> tuple[datetime, int, str]:
     return (item.notify_at, _step_order(item.step_id), item.event_key)
 
 
-def _after_step_sent(
-    state: NotifierState, sent: PendingItem, config: NotifierConfig, now: datetime
-) -> list[Transition]:
+def _after_step_sent(state: NotifierState, sent: PendingItem, now: datetime) -> list[Transition]:
     """Tidy the queue of an event and a recipient after one of its steps was delivered.
 
-    With ``latest_only`` the earlier queued steps become superseded. The recipient has now heard about the event, so its
-    own queued "missed" notices for an earlier step are dropped; fallback notices are kept.
+    The earlier queued steps become superseded. The recipient has now heard about the event, so its own queued
+    "missed" notices for an earlier step are dropped; fallback notices are kept.
 
     Args:
         state (NotifierState): The state, changed in place.
         sent (PendingItem): The step that was delivered.
-        config (NotifierConfig): The configuration.
         now (datetime): The current time.
 
     Returns:
@@ -647,16 +642,11 @@ def _after_step_sent(
 
     """
     transitions: list[Transition] = []
-    if config.catch_up == CatchUp.LATEST_ONLY:
-        for key, item in list(state.pending.items()):
-            if (
-                item.event_key == sent.event_key
-                and item.recipient == sent.recipient
-                and item.notify_at < sent.notify_at
-            ):
-                del state.pending[key]
-                _ledger_put(state, key, Outcome.SUPERSEDED, now, item.expire_at)
-                transitions.append(_transition(TransitionKind.SUPERSEDED, key, item.event.summary))
+    for key, item in list(state.pending.items()):
+        if item.event_key == sent.event_key and item.recipient == sent.recipient and item.notify_at < sent.notify_at:
+            del state.pending[key]
+            _ledger_put(state, key, Outcome.SUPERSEDED, now, item.expire_at)
+            transitions.append(_transition(TransitionKind.SUPERSEDED, key, item.event.summary))
     for key, notice in list(state.missed.items()):
         if (
             notice.event_key == sent.event_key
@@ -669,13 +659,12 @@ def _after_step_sent(
     return transitions
 
 
-def _apply_success(state: NotifierState, delivery: Delivery, config: NotifierConfig, now: datetime) -> list[Transition]:
+def _apply_success(state: NotifierState, delivery: Delivery, now: datetime) -> list[Transition]:
     """Record a delivery that succeeded.
 
     Args:
         state (NotifierState): The state, changed in place.
         delivery (Delivery): The delivery that was sent.
-        config (NotifierConfig): The configuration.
         now (datetime): The current time.
 
     Returns:
@@ -696,7 +685,7 @@ def _apply_success(state: NotifierState, delivery: Delivery, config: NotifierCon
             event_name=item.event.summary,
         )
         transitions.append(_item_transition(TransitionKind.SENT, item, attempts=item.attempts + 1))
-        transitions.extend(_after_step_sent(state, item, config, now))
+        transitions.extend(_after_step_sent(state, item, now))
     for key in delivery.notice_keys:
         notice = state.missed.pop(key, None)
         if notice is None:
@@ -732,26 +721,19 @@ def _fail(state: NotifierState, item: PendingItem | MissedNotice, error: str, no
     return _item_transition(TransitionKind.FAILED, item, attempts=item.attempts, error=error)
 
 
-def apply_result(
-    state: NotifierState,
-    delivery: Delivery,
-    result: SendResult,
-    config: NotifierConfig,
-    now: datetime,
-) -> list[Transition]:
+def apply_result(state: NotifierState, delivery: Delivery, result: SendResult, now: datetime) -> list[Transition]:
     """Record the outcome of a send.
 
-    On success, every step of the delivery is removed from the queue and entered in the ledger as ``SENT``; with
-    ``latest_only`` the earlier queued steps of the same event and recipient become superseded; the recipient's own
-    queued notices of that event are dropped (fallback notices are kept). A delivered notice is simply removed. On
-    failure, every item gets ``attempts`` incremented and the error recorded, and stays queued for the next pass. An
-    item of another recipient is never touched.
+    On success, every step of the delivery is removed from the queue and entered in the ledger as ``SENT``; the
+    earlier queued steps of the same event and recipient become superseded; the recipient's own queued notices of that
+    event are dropped (fallback notices are kept). A delivered notice is simply removed. On failure, every item gets
+    ``attempts`` incremented and the error recorded, and stays queued for the next pass. An item of another recipient is
+    never touched.
 
     Args:
         state (NotifierState): The state, changed in place.
         delivery (Delivery): The delivery that was sent.
         result (SendResult): Its outcome.
-        config (NotifierConfig): The configuration.
         now (datetime): The current time.
 
     Returns:
@@ -759,7 +741,7 @@ def apply_result(
 
     """
     if result.ok:
-        return _apply_success(state, delivery, config, now)
+        return _apply_success(state, delivery, now)
     error = (result.error or "").strip()[:STATE_MAX_LEN] or "Unknown error"
     transitions: list[Transition] = []
     for key in delivery.step_keys:
