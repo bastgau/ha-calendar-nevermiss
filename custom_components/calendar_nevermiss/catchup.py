@@ -151,6 +151,35 @@ def _transition(kind: TransitionKind, key: ItemKey, event_name: str) -> Transiti
     return Transition(kind=kind, event_key=key[0], step_id=key[1], recipient=key[2], event_name=event_name)
 
 
+def _item_transition(
+    kind: TransitionKind, item: PendingItem | MissedNotice, *, attempts: int = 0, error: str | None = None
+) -> Transition:
+    """Build a transition of a queued step or "missed" notice.
+
+    The key and the event title are read from the item; the transition is flagged as a notice when the item is one.
+
+    Args:
+        kind (TransitionKind): What happened.
+        item (PendingItem | MissedNotice): The item concerned.
+        attempts (int): The number of attempts made including this one, for ``SENT`` and ``FAILED``.
+        error (str | None): The error message, for ``FAILED``.
+
+    Returns:
+        Transition: The transition.
+
+    """
+    return Transition(
+        kind=kind,
+        event_key=item.event_key,
+        step_id=item.step_id,
+        recipient=item.recipient,
+        event_name=item.event.summary,
+        is_notice=isinstance(item, MissedNotice),
+        attempts=attempts,
+        error=error,
+    )
+
+
 def _ledger_put(state: NotifierState, key: ItemKey, outcome: Outcome, now: datetime, expire_at: datetime) -> None:
     """Record how a step ended for a recipient.
 
@@ -340,12 +369,32 @@ class _Reconciler:
 
         # Expired without ever being seen: it became due while no successful pass could see it.
         if self.now >= step.expire_at and state.last_scan_at is not None and step.notify_at > state.last_scan_at:
-            _ledger_put(state, key, Outcome.EXPIRED, self.now, step.expire_at)
-            transitions = [_transition(TransitionKind.EXPIRED, key, step.event.summary)]
-            if step.is_start and self.config.missed_enabled and not _delivered_later(self.sent, key):
-                transitions.extend(_create_notices(state, self.config, self.now, key, step.event))
-            return transitions
+            return self._expire(key, step.expire_at, step.event, is_start=step.is_start)
         return []
+
+    def _expire(
+        self, key: ItemKey, expire_at: datetime, event: CalendarEventData, *, is_start: bool
+    ) -> list[Transition]:
+        """Record a step that expired without delivery, and create the "missed" notices it calls for.
+
+        Notices are created only when the start step expires, notices are enabled and no later step of the event was
+        delivered to the recipient. The caller removes the step from the queue if it was there.
+
+        Args:
+            key (ItemKey): The key of the step for the recipient.
+            expire_at (datetime): When the step expired.
+            event (CalendarEventData): The event.
+            is_start (bool): True when the step is the start step (``o0`` or ``d0``).
+
+        Returns:
+            list[Transition]: The ``EXPIRED`` transition, then any ``NOTICE_CREATED``.
+
+        """
+        _ledger_put(self.state, key, Outcome.EXPIRED, self.now, expire_at)
+        transitions = [_transition(TransitionKind.EXPIRED, key, event.summary)]
+        if is_start and self.config.missed_enabled and not _delivered_later(self.sent, key):
+            transitions.extend(_create_notices(self.state, self.config, self.now, key, event))
+        return transitions
 
     def cancel(self, steps: Sequence[Step], window: ReadWindow) -> list[Transition]:
         """Cancel the queued steps of events that are gone from the calendar.
@@ -385,10 +434,7 @@ class _Reconciler:
             if self.now < item.expire_at:
                 continue
             del self.state.pending[key]
-            _ledger_put(self.state, key, Outcome.EXPIRED, self.now, item.expire_at)
-            transitions.append(_transition(TransitionKind.EXPIRED, key, item.event.summary))
-            if is_start_step(item.step_id) and self.config.missed_enabled and not _delivered_later(self.sent, key):
-                transitions.extend(_create_notices(self.state, self.config, self.now, key, item.event))
+            transitions.extend(self._expire(key, item.expire_at, item.event, is_start=is_start_step(item.step_id)))
         return transitions
 
     def expire_notices(self) -> list[Transition]:
@@ -402,16 +448,7 @@ class _Reconciler:
         for key, notice in list(self.state.missed.items()):
             if self.now >= notice.expire_at:
                 del self.state.missed[key]
-                transitions.append(
-                    Transition(
-                        kind=TransitionKind.NOTICE_EXPIRED,
-                        event_key=key[0],
-                        step_id=key[1],
-                        recipient=key[2],
-                        event_name=notice.event.summary,
-                        is_notice=True,
-                    )
-                )
+                transitions.append(_item_transition(TransitionKind.NOTICE_EXPIRED, notice))
         return transitions
 
 
@@ -647,32 +684,13 @@ def _apply_success(state: NotifierState, delivery: Delivery, config: NotifierCon
             event_key=item.event_key,
             event_name=item.event.summary,
         )
-        transitions.append(
-            Transition(
-                kind=TransitionKind.SENT,
-                event_key=item.event_key,
-                step_id=item.step_id,
-                recipient=item.recipient,
-                event_name=item.event.summary,
-                attempts=item.attempts + 1,
-            )
-        )
+        transitions.append(_item_transition(TransitionKind.SENT, item, attempts=item.attempts + 1))
         transitions.extend(_after_step_sent(state, item, config, now))
     for key in delivery.notice_keys:
         notice = state.missed.pop(key, None)
         if notice is None:
             continue
-        transitions.append(
-            Transition(
-                kind=TransitionKind.SENT,
-                event_key=notice.event_key,
-                step_id=notice.step_id,
-                recipient=notice.recipient,
-                event_name=notice.event.summary,
-                is_notice=True,
-                attempts=notice.attempts + 1,
-            )
-        )
+        transitions.append(_item_transition(TransitionKind.SENT, notice, attempts=notice.attempts + 1))
     return transitions
 
 
@@ -700,16 +718,7 @@ def _fail(state: NotifierState, item: PendingItem | MissedNotice, error: str, no
         event_name=item.event.summary,
         message=error,
     )
-    return Transition(
-        kind=TransitionKind.FAILED,
-        event_key=item.event_key,
-        step_id=item.step_id,
-        recipient=item.recipient,
-        event_name=item.event.summary,
-        is_notice=isinstance(item, MissedNotice),
-        attempts=item.attempts,
-        error=error,
-    )
+    return _item_transition(TransitionKind.FAILED, item, attempts=item.attempts, error=error)
 
 
 def apply_result(
