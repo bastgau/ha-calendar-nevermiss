@@ -72,10 +72,10 @@ Reminders are edited as text, one rule per line, written `duration | text`:
 30min | "{event_name}" started half an hour ago.
 ```
 
-- **Reminders of timed events**: the duration is counted from the start of the event: with `-` before the start, `0` at the start, without a sign after it. From `-28d` (28 days before) to `7d` (7 days after).
+- **Reminders of timed events**: the duration is counted from the start of the event: with `-` before the start, `0` at the start, without a sign after it. From `-7d` (7 days before) to `7d` (7 days after).
 - **All-day events**: **Notify** or **Ignore**. When they are ignored, the all-day field below is not checked.
 - **Time of the all-day reminders**: the local time at which all-day reminders are sent.
-- **Reminders of all-day events**: the number of days before the first day of the event, written `2`, `2d` or `2j`, from `0` (the day itself) to `60`. Hours and minutes are refused here. A multi-day event is reminded for its first day only, so the `0` reminder is sent once.
+- **Reminders of all-day events**: the number of days before the first day of the event, written `2`, `2d` or `2j`, from `0` (the day itself) to `7` (a week before). Hours and minutes are refused here. A multi-day event is reminded for its first day only, so the `0` reminder is sent once.
 
 ```text
 1d | Event "{event_name}" is tomorrow.
@@ -148,10 +148,10 @@ Write `{{` and `}}` for a literal brace. An unknown marker or an unbalanced brac
 | Missed notice lifetime (hours) | 24                             | 0.1 to 168                                 |
 | Group the messages             | Off                            | On or off                                  |
 | Catch-up                       | Latest reminder only           | Latest reminder only or every due reminder |
-| Reminders of timed events      | `-15min` and `0`               | `-28d` to `7d` (-40320 to 10080 minutes)   |
+| Reminders of timed events      | `-15min` and `0`               | `-7d` to `7d` (-10080 to 10080 minutes)    |
 | All-day events                 | Notify                         | Notify or ignore                           |
 | Time of the all-day reminders  | 08:00                          | Any time of day                            |
-| Reminders of all-day events    | `1d` and `0`                   | `0` to `60d`                               |
+| Reminders of all-day events    | `1d` and `0`                   | `0` to `7d`                                |
 | Title                          | `{calendar_name}`              | Up to 1000 characters                      |
 | Ongoing, past and missed texts | In the Home Assistant language | Up to 1000 characters                      |
 
