@@ -51,7 +51,7 @@ from .const import (
     TEXT_MAX_LEN,
     KindMode,
 )
-from .models import AllDayRule, ReminderRule, normalize_service_name, normalize_service_names
+from .models import AllDayRule, ReminderRule, service_names
 from .templates import KNOWN_MARKERS, MISSED_MARKERS, TemplateError, truncate, validate_template
 
 if TYPE_CHECKING:
@@ -67,7 +67,6 @@ __all__ = [
     "ERROR_INVALID_EXPIRY",
     "ERROR_INVALID_LINE",
     "ERROR_INVALID_OFFSET",
-    "ERROR_INVALID_SERVICE",
     "ERROR_INVALID_TEMPLATE",
     "ERROR_MISSED_REQUIRES_DAY0",
     "ERROR_MISSED_REQUIRES_START",
@@ -85,8 +84,6 @@ __all__ = [
     "format_days",
     "format_duration_minutes",
     "format_reminders",
-    "normalize_service_name",
-    "normalize_service_names",
     "parse_all_day_page",
     "parse_days",
     "parse_duration_minutes",
@@ -116,7 +113,6 @@ _DAYS_PATTERNS: Final[list[re.Pattern[str]]] = [
     re.compile(r"(?P<d>[0-9]{1,18})[dj]"),
 ]
 _LINE_PLACEHOLDER_MAX_LEN: Final = 60
-_SERVICE_SLUG: Final = re.compile(r"[a-z0-9_]+")
 
 ERROR_INVALID_LINE: Final = "invalid_line"
 ERROR_INVALID_OFFSET: Final = "invalid_offset"
@@ -136,7 +132,6 @@ ERROR_INVALID_DURATION: Final = "invalid_duration"
 ERROR_NOTHING_TO_NOTIFY: Final = "nothing_to_notify"
 ERROR_NO_RECIPIENTS: Final = "no_recipients"
 ERROR_FALLBACK_OVERLAP: Final = "fallback_overlap"
-ERROR_INVALID_SERVICE: Final = "invalid_service"
 ERROR_START_IN_LIST: Final = "start_in_list"
 ERROR_SAME_DAY_IN_LIST: Final = "same_day_in_list"
 
@@ -682,16 +677,10 @@ def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
 
     """
     errors: list[FieldError] = []
-    recipients = normalize_service_names(user_input.get(CONF_RECIPIENTS))
-    fallback = normalize_service_names(user_input.get(CONF_FALLBACK_RECIPIENTS))
+    recipients = service_names(user_input.get(CONF_RECIPIENTS))
+    fallback = service_names(user_input.get(CONF_FALLBACK_RECIPIENTS))
     if not recipients:
         errors.append(FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS))
-    for key, names in ((CONF_RECIPIENTS, recipients), (CONF_FALLBACK_RECIPIENTS, fallback)):
-        errors.extend(
-            FieldError(key, ERROR_INVALID_SERVICE, {"service": name})
-            for name in names
-            if not _SERVICE_SLUG.fullmatch(name)
-        )
     errors.extend(
         FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_FALLBACK_OVERLAP, {"service": name})
         for name in fallback
