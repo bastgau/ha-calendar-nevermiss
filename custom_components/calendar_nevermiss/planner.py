@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import TYPE_CHECKING, Final
 
 from .const import OUTAGE_LOOKBACK_CAP, EventStatus, KindMode
-from .models import AllDayRule, ReminderRule, Step, event_key
+from .models import AllDayRule, ReminderRule, Step, event_key, local_midnight
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -53,20 +53,6 @@ class ReadWindow:
         return event.end.astimezone(UTC) > start and event.start.astimezone(UTC) < end
 
 
-def _local_midnight(day: date, tz: tzinfo) -> datetime:
-    """Return midnight of a day in a time zone.
-
-    Args:
-        day (date): The day.
-        tz (tzinfo): The time zone.
-
-    Returns:
-        datetime: Aware midnight.
-
-    """
-    return datetime.combine(day, time(0), tzinfo=tz)
-
-
 def read_window(config: NotifierConfig, now: datetime, last_scan_at: datetime | None, tz: tzinfo) -> ReadWindow:
     """Compute the window of the calendar to read.
 
@@ -99,9 +85,9 @@ def read_window(config: NotifierConfig, now: datetime, last_scan_at: datetime | 
     if config.all_day_mode == KindMode.NOTIFY and config.all_day_reminders:
         today = now.astimezone(tz).date()
         max_days = max(rule.days for rule in config.all_day_reminders)
-        end = max(end, _local_midnight(today + timedelta(days=max_days + 1), tz).astimezone(UTC))
+        end = max(end, local_midnight(today + timedelta(days=max_days + 1), tz).astimezone(UTC))
         # The d0 step of yesterday may still be due.
-        start = min(start, _local_midnight(today - _ONE_DAY, tz).astimezone(UTC) - config.expiry)
+        start = min(start, local_midnight(today - _ONE_DAY, tz).astimezone(UTC) - config.expiry)
 
     if last_scan_at is not None and last_scan_at < start:
         extended = last_scan_at - config.expiry - timedelta(minutes=max_after)
