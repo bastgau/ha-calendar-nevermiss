@@ -52,7 +52,7 @@
       },
       "reminders": {
         "title": "Rappels",
-        "description": "Une règle par ligne : un nombre, une barre verticale, puis le texte. Pour les événements horaires, le nombre est en minutes, négatif avant le début, 0 au début, positif après. Pour les événements de journée entière, c'est le nombre de jours avant l'événement, le rappel étant envoyé à l'heure choisie. Quand les avis manqués sont activés, une entrée à 0 est obligatoire. Marqueurs : {markers}.",
+        "description": "Une règle par ligne : une durée, une barre verticale, puis le texte. Pour les événements horaires, la durée est comptée depuis le début : un signe moins avant le début, 0 au début, sans signe après. Unités : j (jours, d est accepté aussi), h (heures), min (minutes), combinables, par exemple -15min, -2h, 4h35 (4 heures 35 minutes), 1j12h ou -1j2h30min ; un nombre seul est en minutes et les espaces sont sans importance. Pour les événements de journée entière, c'est le nombre de jours avant l'événement, comme 1 ou 1j, le rappel étant envoyé à l'heure choisie. Quand les avis manqués sont activés, une entrée à 0 est obligatoire. Marqueurs : {markers}.",
         "data": {
           "reminders": "Rappels des événements horaires",
           "all_day_mode": "Événements de journée entière",
@@ -60,10 +60,10 @@
           "all_day_reminders": "Rappels des événements de journée entière"
         },
         "data_description": {
-          "reminders": "Exemple : -15 | L'événement commence bientôt",
+          "reminders": "Exemple : -15min | L'événement commence bientôt. Aussi : 0, -2h, -1j12h, 30min.",
           "all_day_mode": "Notifier les événements de journée entière, ou les ignorer.",
           "all_day_time": "Heure à laquelle les rappels des événements de journée entière sont envoyés.",
-          "all_day_reminders": "Exemple : 1 | L'événement a lieu demain"
+          "all_day_reminders": "Exemple : 1j | L'événement a lieu demain. Aussi : 0 (le jour même), 2j ou simplement 2."
         }
       },
       "texts": {
@@ -89,9 +89,9 @@
       "unknown_service": "Le service notify.{service} n'existe pas.",
       "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours.",
       "invalid_expiry": "Saisissez une valeur entre {min} et {max} heures.",
-      "invalid_line": "Cette ligne n'est pas de la forme « nombre | texte » : {line}",
-      "invalid_offset": "Le décalage {value} est hors limites (-40320 à 10080 minutes).",
-      "invalid_days": "Le nombre de jours {value} est hors limites (0 à 60).",
+      "invalid_line": "Cette ligne est illisible : {line}. Écrivez « durée | texte », par exemple « -15min | texte », « 2h | texte », « 4h35 | texte » ou « 1j12h | texte » (un nombre seul est en minutes). Pour les événements de journée entière, écrivez « jours | texte », par exemple « 1j | texte » ou « 0 | texte ».",
+      "invalid_offset": "Le décalage {value} est hors limites : il doit être compris entre -28j (-40320 minutes) et 7j (10080 minutes). Exemples : -15min, -2h, 1j.",
+      "invalid_days": "Le nombre de jours {value} est hors limites : il doit être compris entre 0 et 60. Écrivez par exemple 2 ou 2j.",
       "duplicate_offset": "Le décalage {value} est utilisé deux fois.",
       "duplicate_days": "Le nombre de jours {value} est utilisé deux fois.",
       "no_reminders": "Saisissez au moins un rappel.",

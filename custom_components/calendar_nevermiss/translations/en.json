@@ -52,7 +52,7 @@
       },
       "reminders": {
         "title": "Reminders",
-        "description": "One rule per line: a number, a bar, then the text. For timed events the number is in minutes, negative before the start, 0 at the start, positive after. For all-day events it is the number of days before the event, sent at the chosen time. When missed notices are on, an entry at 0 is required. Markers: {markers}.",
+        "description": "One rule per line: a duration, a bar, then the text. For timed events the duration is counted from the start: a minus sign before the start, 0 at the start, no sign after. Units: d (days), h (hours), min (minutes), which can be combined, for example -15min, -2h, 4h35 (4 hours 35 minutes), 1d12h or -1d2h30min; a bare number is in minutes, and spaces do not matter. For all-day events it is the number of days before the event, such as 1 or 1d, sent at the chosen time. When missed notices are on, an entry at 0 is required. Markers: {markers}.",
         "data": {
           "reminders": "Reminders of timed events",
           "all_day_mode": "All-day events",
@@ -60,10 +60,10 @@
           "all_day_reminders": "Reminders of all-day events"
         },
         "data_description": {
-          "reminders": "Example: -15 | The event starts soon",
+          "reminders": "Example: -15min | The event starts soon. Also: 0, -2h, -1d12h, 30min.",
           "all_day_mode": "Notify all-day events, or ignore them.",
           "all_day_time": "Time of day at which the all-day reminders are sent.",
-          "all_day_reminders": "Example: 1 | The event is tomorrow"
+          "all_day_reminders": "Example: 1d | The event is tomorrow. Also: 0 (the day itself), 2d or just 2."
         }
       },
       "texts": {
@@ -89,9 +89,9 @@
       "unknown_service": "The service notify.{service} does not exist.",
       "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient.",
       "invalid_expiry": "Enter a value between {min} and {max} hours.",
-      "invalid_line": "This line is not of the form \"number | text\": {line}",
-      "invalid_offset": "The offset {value} is out of bounds (-40320 to 10080 minutes).",
-      "invalid_days": "The number of days {value} is out of bounds (0 to 60).",
+      "invalid_line": "This line cannot be read: {line}. Write \"duration | text\", for example \"-15min | text\", \"2h | text\", \"4h35 | text\" or \"1d12h | text\" (a bare number is in minutes). For all-day events write \"days | text\", for example \"1d | text\" or \"0 | text\".",
+      "invalid_offset": "The offset {value} is out of bounds: it must be between -28d (-40320 minutes) and 7d (10080 minutes). Examples: -15min, -2h, 1d.",
+      "invalid_days": "The number of days {value} is out of bounds: it must be between 0 and 60. Write for example 2 or 2d.",
       "duplicate_offset": "The offset {value} is used twice.",
       "duplicate_days": "The number of days {value} is used twice.",
       "no_reminders": "Enter at least one reminder.",
