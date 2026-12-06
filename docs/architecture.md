@@ -1,7 +1,14 @@
 # Calendar NeverMiss — Architecture
 
-Status: design, no code written yet. Revision 2 (2026-12-05): owner answers to the review recorded in section 23
-(expiry in hours, default texts in the HA language, `{missed_by}` marker). Revision 3 (2026-12-05): review of the
+Status: **implemented**; this document describes the code as built (revision 5). Revision 5 (2026-12-06): aligned
+with the implementation, decisions unchanged — unreadable store gives `ConfigEntryNotReady` (14, 19), recipient
+name normalisation and slug check as coded (9, 13), existence check against `available_notify_services` (9, 13),
+entry title from the calendar state name (13), read-window guard (7), coordinator fixes made after the reviews
+(ticks skipped while a pass runs, save after each delivered message, planner errors treated as a failed read,
+per-delivery error handling: 5.2, 6, 6.1, 19), options flow checking only newly added recipients (13), helpers that
+were designed but not built (`as_utc`, `is_later_step`: 2, 4, 7); points not settled in 23.3.
+
+Earlier revisions. Revision 2 (2026-12-05): owner answers to the review recorded in section 23 (expiry in hours, default texts in the HA language, `{missed_by}` marker). Revision 3 (2026-12-05): review of the
 pure modules — outage read window (7), UTC normalisation (2, 4), `DISMISSED` versus `CANCELLED` (3, 10.1, 16), notices
 skipped behind a later step (10.2), `missed_enabled` off drops notices (5.3), notices for ended events (10.4), recipient
 name normalisation and `invalid_service` (9, 13, 18); owner decisions F3, F7, F8 (23). Revision 4 (2026-12-06): stored
@@ -198,20 +205,28 @@ Rules:
   `probatio`). They get the time zone (`zoneinfo.ZoneInfo`/`tzinfo`), the language (`str`) and `now` (aware
   `datetime`) as arguments. Deviation from the plan, which put `templates.py` on the HA side: it needs nothing from HA,
   so it is pure and tested without an instance.
-- **UTC at the entry of every pure function.** Every public function of `planner`, `catchup` and `templates` that
-  takes a `datetime` (`now`, `last_scan_at`, `start`, `end`, ...) first does `value = value.astimezone(UTC)` (via one
-  helper `models.as_utc(value: datetime) -> datetime`, which raises `ValueError` on a naive value). Reason: Python
+- **UTC at the entry of every pure function.** Every public function of `planner` and `templates` that takes a
+  `datetime` (`now`, `last_scan_at`, `start`, `end`, ...) first does `value = value.astimezone(UTC)`. As built, this is
+  written inline in each function; the designed helper `models.as_utc` (raising `ValueError` on a naive value) was not
+  built, so a naive value is **not** rejected (`astimezone` would read it as the system's local time). No naive value
+  reaches these functions: the parsers attach the HA time zone to a naive event time and read stored naive instants
+  as UTC (`models`), and the coordinator passes `dt_util.utcnow()`. `catchup` does no conversion of its own: it only
+  compares instants and adds durations to `now` (UTC from the coordinator) or to `expire_at` (UTC from the planner).
+  Reason: Python
   adds a `timedelta` to an aware datetime in wall-clock time, keeping its `tzinfo` ("no time zone adjustments are
   done even if the input is an aware object"), and subtracts two datetimes sharing a `tzinfo` ignoring it; only
   mixed-`tzinfo` subtraction and comparison convert to UTC [VERIFIED: `py/dt`]. So `local_midnight - expiry` across a
   DST change would be off by one hour unless done in UTC. Local time (`tz`) is used only to find a local date or a
   local wall-clock instant (all-day midnights, `all_day_time`, `format_when`, `days_until`), and the result is
   converted to UTC **before** any `timedelta` arithmetic. Event copies keep their parsed `tzinfo` (they are values
-  from the source), but every computation on them goes through `as_utc` first.
+  from the source), but every computation on them converts to UTC first.
 - `coordinator` calls `calendar_reader`, `sender`, `store`, `planner`, `catchup`, `templates`; none of them call the
   coordinator. `i18n` is called by `__init__.py` (setup) and `config_flow.py` (form pre-fill), never by pure code;
-  pure code receives the resulting `DefaultTexts` as an argument. `catchup` may import `planner` (for `is_start_step`, `event_status`) and `models`; `planner` imports
-  `models` and `const`; nothing imports `catchup` except `coordinator`.
+  pure code receives the resulting `DefaultTexts` as an argument. As built, `catchup` imports `planner` (only
+  `is_start_step`), `models` and `const`; `planner` imports `models` and `const`; `templates` imports `const` only
+  (it has its own private status helper rather than importing `planner.event_status`); `validation` imports
+  `models`, `templates` and `const`. `catchup` is imported by `coordinator`, and also by `sender` (for the
+  `SendResult` dataclass it returns) and `__init__.py` (for `apply_config`).
 - Platforms, `services.py` and `diagnostics.py` only talk to the coordinator (via `entry.runtime_data`).
 - `repairs.py` imports `const` and `store` only, never the coordinator. An entry in error has no runtime data.
   `__init__.py` does not import `repairs.py`: it uses `homeassistant.helpers.issue_registry` and the ids in `const`.
@@ -306,9 +321,7 @@ All datetimes in memory are timezone-aware. In the Store they are ISO 8601 strin
 ledger `at` / `purge_after`, `last_scan_at`) are always UTC (section 2, "UTC at the entry"); only the event copies
 keep the offset they were parsed with.
 
-```python
-def as_utc(value: datetime) -> datetime: ...   # value.astimezone(UTC); ValueError if naive
-```
+The designed helper `as_utc(value) -> datetime` was not built (section 2): each pure function converts inline.
 
 ```python
 type ItemKey = tuple[str, str, str]        # (event_key, step_id, recipient)
@@ -353,11 +366,13 @@ class NotifierConfig:
     def from_entry(cls, data: Mapping[str, Any], options: Mapping[str, Any],
                    defaults: DefaultTexts) -> NotifierConfig: ...
         # missing option -> default (numbers from const, texts and rule texts from `defaults`, section 4.4);
-        # recipients are read as stored: the flows store only normalised names (section 9). models does not
-        # import validation (validation imports models), so no normalisation here.
+        # recipients go through normalize_service_names (defined here in models, section 9) when read, so a
+        # stored list is cleaned the same way the flows clean it; a missing calendar_entity raises ModelError.
     def rule_for(self, step_id: str) -> ReminderRule | AllDayRule | None: ...
 
 def hours_to_timedelta(hours: float) -> timedelta: ...
+def normalize_service_name(value: str) -> str: ...      # section 9, "Recipient names"
+def normalize_service_names(raw: Any) -> list[str]: ... # [] when raw is not a list or tuple
 
 @dataclass(frozen=True, slots=True)
 class DefaultTexts:          # the default texts of one language, see 4.4
@@ -589,7 +604,8 @@ def storage_key(entry_id: str) -> str: ...          # f"{DOMAIN}.{entry_id}"
 
 class NeverMissStore:
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None: ...
-    async def async_load(self, tz: tzinfo) -> NotifierState: ...   # None -> NotifierState.empty()
+    async def async_load(self, tz: tzinfo) -> NotifierState: ...   # None or not a mapping -> NotifierState.empty();
+                                                                   # Store errors propagate (5.3)
     async def async_save(self, state: NotifierState) -> None: ...  # immediate
     def schedule_save(self, state: NotifierState) -> None: ...     # async_delay_save(lambda: state.to_dict(), SAVE_DELAY_S)
     async def async_remove(self) -> None: ...
@@ -686,10 +702,19 @@ migration (`VERSION = 1`, `MINOR_VERSION = 1`); `from_entry` ignores unknown opt
 
 ### 5.2 When we write
 
-- `await store.async_save(state)` right after any pass in which at least one send succeeded (at-least-once: a crash
-  between the send and the save can duplicate, never lose — plan "Écriture").
-- Otherwise `store.schedule_save(state)` at the end of every pass that changed something (and also to persist
-  `last_scan_at`).
+As built (revision 5):
+
+- `await store.async_save(state)` **right after each delivered message**, inside the per-recipient send loop, once
+  `apply_result` has recorded it (at-least-once: a crash between the send and the save can duplicate, never lose —
+  plan "Écriture"). This replaced the single save at the end of the pass, which left a window of a whole pass
+  (other recipients still sending) in which a crash lost the ledger entry.
+- At the end of the pass: `await store.async_save(state)` again when at least one send succeeded (it also persists
+  `last_scan_at`, `last_pass_at` and the expiries of the pass); otherwise `store.schedule_save(state)` (delayed
+  `SAVE_DELAY_S`, coalesced). The delayed save is scheduled at the end of **every** pass, changed or not (decision
+  C2).
+- When a pass raises, `async_run_pass` calls `store.schedule_save(state)` before re-raising, so whatever the failed
+  pass already did is persisted.
+- `async_clear_queue` saves at once; `async_resend` schedules a delayed save when it removed ledger entries.
 - `await store.async_save(state)` in `async_unload_entry` (options change → reload keeps the queue).
 - `async_remove_store` in `async_remove_entry`.
 
@@ -705,6 +730,14 @@ dropped, own and fallback alike (decision F7): turning the option off in the opt
 idempotent, so it also runs harmlessly at every restart. Dropped items and notices get no notice, no ledger entry and
 no bus event; `apply_config` logs at info the number dropped. Turning the option back on does not resurrect them
 (their start steps are already `EXPIRED` in the ledger) [DEDUCED from 10.1 rule 2].
+
+**A file that cannot be read.** `Store.async_load` handles a file whose JSON is invalid itself: it renames it
+(`.corrupt.<time>`), opens a Home Assistant issue and returns `None`, so we start empty [VERIFIED:
+`_async_load_data`, `v/storage`]. Any other read failure is re-raised by Store as `HomeAssistantError`
+(`load_json` wraps `OSError` that way [VERIFIED: `homeassistant/util/json.py`, installed]). `async_setup_entry`
+catches `HomeAssistantError` and `OSError` (after `UnsupportedStorageVersionError`, which is a subclass and handled
+first) and raises `ConfigEntryNotReady` (translation key `storage_unreadable`, placeholder `{storage_key}`): Home
+Assistant retries the setup. Starting empty instead would re-send what the unreadable file records as sent.
 
 **A file written by a newer version** (major `version` > `STORAGE_VERSION`): `Store.async_load` raises
 `UnsupportedStorageVersionError` (fact 0.1.7), and `NeverMissStore.async_load` lets it propagate. Setup must **not**
@@ -733,11 +766,16 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):
     def __init__(self, hass: HomeAssistant, entry: NeverMissConfigEntry, config: NotifierConfig,
                  defaults: DefaultTexts, store: NeverMissStore, state: NotifierState) -> None: ...
         # super().__init__(hass, _LOGGER, config_entry=entry, name=f"{DOMAIN} {entry.title}", update_interval=None)
+    @property
+    def config(self) -> NotifierConfig: ...   # read-only, used by services/diagnostics
+    @property
+    def state(self) -> NotifierState: ...     # live state; readers must not change it (diagnostics)
     @callback
     def async_start(self) -> None: ...        # registers the timer through async_at_started; unsubs via entry.async_on_unload
+    async def _async_tick(self, _now: datetime) -> None: ...      # skipped while stopping or while a pass runs
     async def _async_update_data(self) -> NotifierSnapshot: ...   # = await self.async_run_pass(dt_util.utcnow())
     async def async_run_pass(self, now: datetime) -> NotifierSnapshot: ...
-    async def async_shutdown_save(self) -> None: ...
+    async def async_shutdown_save(self) -> None: ...  # cancels timers, async_shutdown(), waits for the lock, saves
     # action handlers (called by services.py)
     async def async_resend(self, event_key: str, step_id: str, recipient: str | None) -> int: ...
     async def async_clear_queue(self) -> int: ...
@@ -757,38 +795,59 @@ second 0, so a step planned for 14:00 goes out at 14:00:00, not up to 59 s late.
 "`None` hour/minute means every hour/minute" [DEDUCED from its fallback rule "all None or `*` → 1-second interval";
 covered by a test with `freezer`]. Alternative if that test fails: `async_track_time_interval(hass, action,
 timedelta(minutes=1), name=..., cancel_on_shutdown=True)` [VERIFIED signature: `h/event`] — unaligned but equivalent.
-The tick callback does `self.hass.async_create_task(self.async_refresh())` (or awaits it; actions may be coroutine
-functions, they are wrapped in a `HassJob` [VERIFIED: `h/event`]).
+As built, the tick callback `_async_tick` is a coroutine function that **awaits** `self.async_refresh()` (actions may
+be coroutine functions, they are wrapped in a `HassJob` [VERIFIED: `h/event`]). Before that it returns at once when
+`hass.is_stopping` (core state `stopping` or `final_write` [VERIFIED: `core.py`, installed]) or when `self._lock` is
+held (debug log "Tick skipped"). Reason (fix after review): `async_refresh` waits for the coordinator's own refresh
+lock, so without the check ticks arriving during a long pass would queue up and run back to back once it ends.
 
-**Start.** `async_start` uses `homeassistant.helpers.start.async_at_started(hass, cb)` [DEDUCED helper name, exists in
-recent cores]: the timer and a first immediate pass start once Home Assistant is running, so notify services and the
+**Start.** `async_start` uses `homeassistant.helpers.start.async_at_started(hass, cb)` [VERIFIED: imported by the built
+`coordinator.py` against the pinned core]: the timer and a first immediate pass start once Home Assistant is running, so notify services and the
 calendar entity have had a chance to load (plan "Démarrage de HA"). On a reload while running, the callback runs at
 once. All unsubscribe callables go to `entry.async_on_unload` [VERIFIED: `ce`, `async_on_unload` exists].
 
 **Lock.** `self._lock = asyncio.Lock()`. `async_run_pass`: if `self._lock.locked()`, log debug "pass skipped" and return
-`self.snapshot()` (no queueing; plan step 1).
+`self.snapshot()` (no queueing; plan step 1). The tick checks the same lock first (above). `async_resend`,
+`async_clear_queue` and `async_shutdown_save` take the lock, so they never interleave with a pass.
+
+**Stop.** `async_start` registers `_async_cancel_timers` with `entry.async_on_unload`; it sets `_stopping`, cancels
+the `async_at_started` listener and the minute timer. A start callback arriving after that does nothing.
 
 ### 6.1 One pass, in order (inside the lock)
 
-`tz = dt_util.get_default_time_zone()` [DEDUCED name], `lang = hass.config.language` [DEDUCED], `now` = tick time (UTC).
+`now` = `dt_util.utcnow()` at the start of the refresh (the tick time itself is not used).
 
-1. **Window.** `window = planner.read_window(config, now, state.last_scan_at, tz)`.
-2. **Read.** `events = await calendar_reader.async_read_events(hass, entity_id, window.start, window.end, tz)`;
-   on `CalendarReadError` → `events = None`, log warning once per failure streak (then debug), `last_read_ok=False`.
-3. **Plan.** If `events is not None`: `steps = planner.build_steps(events, config, tz)` (keys via `event_key`).
-4. **Reconcile.** `transitions = catchup.reconcile(state, steps, window, config, now)` — with `steps=None` only expiry
+As built, `tz = dt_util.get_default_time_zone()` and `lang = self.hass.config.language`.
+
+1. **Window, read and plan** (`_async_plan`, one `try`): `planner.read_window(...)`, then
+   `calendar_reader.async_read_events(hass, entity_id, window.start, window.end, tz)`, then
+   `planner.build_steps(events, config, tz)` (keys via `event_key`).
+   - `CalendarReadError` → `(steps, window) = (None, None)`; warning at the first failure of a streak, debug for the
+     next ones, info "readable again" when a read succeeds after a streak.
+   - **Any other exception** (a bug in `read_window` or `build_steps`) is treated the same way as a failed read:
+     `steps = None`, logged with its traceback once per streak (`_plan_failing`), then silent until a pass plans
+     successfully. Reason (fix after review): a planning bug must not stop the queue that is already there from
+     being sent and expired.
+2. **Reconcile.** `transitions = catchup.reconcile(state, steps, window, config, now)` — with `steps=None` only expiry
    runs, nothing is added nor cancelled (plan: "si la lecture échoue, rien n'est supprimé").
-5. **Select.** `deliveries = catchup.select_deliveries(state, config, now)`.
-6. **Render & send.** For each delivery build `(title, message)` with `templates` (section 8), call
-   `sender.async_send(...)`. Deliveries for **different recipients run concurrently** (`asyncio.gather`), deliveries for
-   the same recipient sequentially (keeps order, avoids hammering one channel).
-7. **Apply.** `transitions += catchup.apply_result(state, delivery, result, config, now)` for each.
-8. **Close.** `catchup.purge_ledger(state, now)`; `state.last_pass_at = now`; if read OK `state.last_scan_at = now`;
-   save (5.2); fire bus events for transitions (section 12); `return self._build_snapshot()` (the coordinator stores it
-   and notifies entities).
+3. **Select.** `deliveries = catchup.select_deliveries(state, config, now)`.
+4. **Render, send, apply** (`_async_deliver`). Deliveries are grouped by recipient. **Different recipients run
+   concurrently** (`asyncio.gather(..., return_exceptions=True)`), the deliveries of one recipient sequentially
+   (keeps order, avoids hammering one channel). For each delivery, in its own `try`: build `(title, message)` with
+   `templates` (section 8; `None` when none of its items is still queued → skipped), `sender.async_send(...)`,
+   `catchup.apply_result(...)`, and on success `await store.async_save(state)` at once (5.2). An unexpected exception
+   in one delivery is logged (`exception`) and collected; the **next deliveries of that recipient still run** and
+   the transitions already obtained are kept (fix after review).
+5. **Close.** `catchup.purge_ledger(state, now)`; `state.last_pass_at = now`; if the plan succeeded
+   `state.last_scan_at = now`; `last_read_ok` updated; save (5.2); fire bus events for the transitions (section 12).
+   Only then, if a delivery raised, the first collected exception is re-raised (`_async_update_data` turns it into
+   `UpdateFailed`, section 19). Otherwise `return self.snapshot()`.
 
-Worst-case pass duration: `READ_TIMEOUT_S + (sends per recipient) × SEND_TIMEOUT_S`; a long pass makes the next tick
-skip (lock), which the plan accepts.
+Unexpected errors of a whole pass are logged with their traceback once per streak (`_pass_failing`) and always
+raised as `UpdateFailed`.
+
+Worst-case pass duration: `READ_TIMEOUT_S + (sends per recipient) × SEND_TIMEOUT_S`, plus one immediate store write
+per delivered message; a long pass makes the next ticks skip (lock check in `_async_tick`), which the plan accepts.
 
 ## 7. Planner (`planner.py`, pure)
 
@@ -803,11 +862,15 @@ def read_window(config: NotifierConfig, now: datetime, last_scan_at: datetime | 
 def build_steps(events: Iterable[CalendarEventData], config: NotifierConfig, tz: tzinfo) -> list[Step]: ...
 def all_day_notify_at(start_date: date, days_before: int, at: time, tz: tzinfo) -> datetime: ...
 def is_start_step(step_id: str) -> bool: ...           # step_id in {"o0", "d0"}
-def is_later_step(step_id: str, than: str) -> bool: ... # same kind only: "o" by offset ascending, "d" by days
-                                                         # descending ("d0" is the last all-day step); mixed kinds -> False
 def event_status(event: CalendarEventData, now: datetime) -> EventStatus: ...
 def choose_text(step_id: str, status: EventStatus, config: NotifierConfig) -> str: ...
 ```
+
+**Step order (as built).** The designed `planner.is_later_step(step_id, than)` was not built. "Later step" is decided
+by a private `catchup._step_order(step_id) -> int`: the offset for `o<n>`, minus the days for `d<n>` (so `d1` <
+`d0`), `0` for an unreadable id; `s'` is later than `s` when its order is greater. It does not refuse mixed kinds
+(`o` versus `d`) as the design said, but both kinds never meet: comparisons are always within one event, and an
+event is either timed or all-day.
 
 **Steps.** Timed event, rule `offset`: `notify_at = start + offset min`, `step_id = f"o{offset}"`. All-day event (only
 when `all_day_mode == notify`; all-day events never use `reminders`), rule `days`:
@@ -825,14 +888,15 @@ and 2027-10-31]. Days are counted in calendar dates, never as 24 h blocks.
 **Read window.**
 
 ```
-now, last_scan_at = as_utc(now), as_utc(last_scan_at)    # section 2
-max_before = max(0, -min(offsets))                       # minutes, 0 if no negative offset
+now, last_scan_at = now.astimezone(UTC), last_scan_at.astimezone(UTC)   # section 2
+max_before = max(0, -min(offsets))                       # minutes, 0 if no negative offset (or no rule)
 max_after  = max(0,  max(offsets))                       # minutes
 end   = now + max_before min + 1 min
-if all-day notify: end = max(end, utc(local midnight of (today_local + max(days) + 1 day)))
 start = now - config.expiry - max_after min
-if all-day notify: start = min(start, utc(local midnight of (today_local - 1 day)) - config.expiry)   # d0 of yesterday may still be due
-if last_scan_at is not None:
+if all-day notify and all-day rules exist:
+    end   = max(end, utc(local midnight of (today_local + max(days) + 1 day)))
+    start = min(start, utc(local midnight of (today_local - 1 day)) - config.expiry)   # d0 of yesterday may still be due
+if last_scan_at is not None and last_scan_at < start:    # as built: the guard is kept
     start = min(start, max(last_scan_at - config.expiry - max_after min, now - OUTAGE_LOOKBACK_CAP))
 ```
 
@@ -847,8 +911,14 @@ which could **narrow** the window: with a long `expiry + max_after` (e.g. `expir
 base start `now - expiry - max_after` lies before `last_scan_at - expiry`, and replacing it dropped events whose
 positive-offset steps are still due. The new formula only ever widens: `min(start, ...)`. Its inner term is the
 earliest event start whose steps can have `notify_at > last_scan_at` and still matter (`last_scan_at - expiry -
-max_after`), bounded below by `now - OUTAGE_LOOKBACK_CAP`; the condition `last_scan_at < start` is no longer needed
-(when `last_scan_at` is recent the inner term is not earlier than the base `start`, so `min` keeps it). The cap bounds
+max_after`), bounded below by `now - OUTAGE_LOOKBACK_CAP`. Revision 3 said the condition `last_scan_at < start` was
+no longer needed; **the code keeps it** (revision 5, exact form above): the extension is applied only when the last
+successful scan is older than the base `start`. Effect [DEDUCED from the formula, not tested]: when `start <=
+last_scan_at < now - expiry` (a short outage, longer than `expiry` only when `max_after > 0`), the window is not
+widened by the up to `max_after` minutes the unguarded formula would add. Start steps are unaffected: an unseen
+expired `o0` has its event start in `(last_scan_at, now - expiry]`, inside the window. Only a positive-offset step of
+an event that ended before the base `start` can be missed, and it then gets no `EXPIRED` ledger entry nor
+`_expired` bus event (non-start steps never create notices). See section 23.3. The cap bounds
 only the outage extension; the base window may itself reach further back than 7 days (it depends on the user's
 `expiry_hours` ≤ 168 h and offsets ≤ 7 days, both bounded) [DEDUCED].
 
@@ -963,9 +1033,8 @@ def parse_reminder_lines(text: str) -> list[ReminderRule]: ...        # raises O
 def parse_all_day_lines(text: str) -> list[AllDayRule]: ...
 def format_reminder_lines(rules: Iterable[Mapping[str, Any]]) -> str: ...
 def format_all_day_lines(rules: Iterable[Mapping[str, Any]]) -> str: ...
-SERVICE_NAME_RE: Final = re.compile(r"^[a-z0-9_]+$")
-def normalize_service_names(values: Iterable[str]) -> list[str]: ...  # public; see "Recipient names" below
-def is_valid_service_name(name: str) -> bool: ...                    # SERVICE_NAME_RE.fullmatch(name) is not None
+_SERVICE_SLUG: Final = re.compile(r"[a-z0-9_]+")   # private, used with fullmatch
+# normalize_service_name / normalize_service_names live in models (section 4) and are re-exported here (__all__)
 def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]: ...
 def validate_rules(user_input: Mapping[str, Any], missed_enabled: bool) -> list[FieldError]: ...
 def validate_texts(user_input: Mapping[str, Any]) -> list[FieldError]: ...   # missed_text with MISSED_MARKERS
@@ -989,32 +1058,52 @@ order `strip_defaults` compares (4.4). Errors (field, code, placeholders):
 | **`missed_enabled`, `all_day_mode == notify` and no rule with `0` days**            | `all_day_reminders`                  | `missed_requires_day0_reminder`                  |
 | `expiry_hours` / `missed_expiry_hours` outside `EXPIRY_HOURS_MIN..EXPIRY_HOURS_MAX` | the field                            | `invalid_expiry`                                 |
 | `recipients` empty (after normalisation)                                            | `recipients`                         | `no_recipients`                                  |
-| a normalised name that is not a slug (`SERVICE_NAME_RE`)                            | `recipients` / `fallback_recipients` | `invalid_service` `{service}`                    |
+| a normalised name that is not a slug (`_SERVICE_SLUG`)                              | `recipients` / `fallback_recipients` | `invalid_service` `{service}`                    |
 | a name in both `recipients` and `fallback_recipients`                               | `fallback_recipients`                | `fallback_overlap` `{service}`                   |
 
 The `invalid_expiry` check duplicates the selector's own `min`/`max` (fact 0.1.6) on purpose: pure validation must
 not trust the UI, and the bounds are needed in the error message (placeholders `{min}`, `{max}` = `0.1`, `168`).
 
-**Recipient names.** `normalize_service_names(values)` is the one public function that turns what the user typed or
-picked into stored names, used by the config flow and the options flow before validation; only its output is stored
-(nothing has been released, so no stored entry predates the rule). For each value, in order: `strip()`; `lower()`; drop a leading
-`"notify."` (once); `strip()` again; drop the value if blank; drop it if already seen (deduplicate, first occurrence
-kept, order preserved). It never raises and never validates. `validate_general` then checks every normalised name with
-`is_valid_service_name` (`^[a-z0-9_]+$`) and reports `invalid_service` with the first offending name in `{service}`;
-`fallback_overlap` is checked on normalised names, so `notify.Alice` and `alice` collide. The slug pattern is our
+**Recipient names (as built).** `models.normalize_service_name(value)` does `value.strip().lower()` then
+`removeprefix("notify.")` (once). The name is **not** stripped again after the prefix is removed (the design said it
+would be). `models.normalize_service_names(raw)` returns `[]` when `raw` is not a list or tuple, applies
+`normalize_service_name` to `str(item)` of each item, drops blank results and duplicates (first occurrence kept,
+order preserved). It never raises and never validates. It is used by both flows before validation (only its output
+is stored), by `validate_general` itself, and by `NotifierConfig.from_entry` when reading the stored lists.
+`validate_general` reports `invalid_service` for **every** normalised name that does not `fullmatch` the private
+`_SERVICE_SLUG` (`[a-z0-9_]+`), each with its name in `{service}` (the form shows the first per field);
+`fallback_overlap` is checked on normalised names, so `notify.Alice` and `alice` collide.
+
+Consequence of the missing second strip for `"notify. foo"` [DEDUCED from the code, not run]: called directly,
+`validate_general` normalises it to `" foo"` and reports `invalid_service`. In the flows the names are normalised
+once by the flow (giving `" foo"`) and once more inside `validate_general` (giving `"foo"`, a valid slug), so no
+`invalid_service` is raised; the existence check then looks up `" foo"`, which is never a service, and the form
+shows `unknown_service` with `{service}` = `" foo"`. Either way the name is refused and nothing is stored. See
+section 23.3. The slug pattern is our
 choice: HA service names of `notify` are object ids built by `slugify` (lowercase, digits, `_`) [DEDUCED, not checked
 against every notify platform]; a name with a space, a dot, a dash or an accent is refused before the existence check
 rather than producing an `unknown_service` that would be harder to understand. Order of checks per field:
 `no_recipients`, `invalid_service`, `fallback_overlap`, then (HA side) `unknown_service`.
 
-The existence check of each `notify` service (`hass.services.has_service("notify", name)` [VERIFIED signature: `core`])
-is HA-side, in `config_flow.py`, error `unknown_service` `{service}` on the field. Since a form error can carry only
-one code per field, the first error per field wins; placeholders are merged into `description_placeholders`.
+The existence check is HA-side, in `config_flow.py` (`_general_errors`). As built it does **not** use
+`hass.services.has_service`: a name exists when it is in `sender.available_notify_services(hass)`, the sorted
+`notify` services minus `EXCLUDED_NOTIFY_SERVICES`. So `send_message` typed by hand is refused as `unknown_service`
+even though the service exists (it needs an entity target, section 3). Error `unknown_service` `{service}` on the
+field, one per unknown name, appended **after** the pure errors so that for one field `no_recipients`,
+`invalid_service` and `fallback_overlap` win. In the options flow, names already stored in either list (the union of
+`recipients` and `fallback_recipients` of the effective options) are not checked (owner decision, section 13). Since
+a form error can carry only one code per field, the first error per field wins; placeholders are merged into
+`description_placeholders`.
 
 **The missed-notice rule (owner).** A notice can only ever come from `o0`/`d0` expiring. So with `missed_enabled =
 True` the form refuses a configuration without `0` in `reminders`, and without `0` days in `all_day_reminders` when
 all-day events are notified. With `missed_enabled = False` no notice is ever created and the `0` entries are optional.
 `missed_enabled` is a new option not in the plan, kept by the owner with default `True` (decision Q2).
+
+As built: `missed_requires_start_reminder` / `missed_requires_day0_reminder` are added only when the field produced
+at least one valid rule (otherwise the field already carries `no_reminders` or a line error). When `all_day_mode ==
+ignore`, `all_day_reminders` is not validated at all; the options flow stores it only if it parses, else it keeps
+the stored (or default) all-day rules.
 
 ## 10. Catch-up, expiry and notices (`catchup.py`, pure)
 
@@ -1109,7 +1198,7 @@ Always (also when `steps is None`):
   notice, which breaks the owner's start-step rule. Confirmed by the owner (decision Q4).
 - `all`: every due pending item is attempted, in `notify_at` order.
 - Due missed notices of `R` (`created_at <= now < expire_at`) are attempted at every pass, **except** a non-fallback
-  notice `(E, s, R)` when this pass also selects a pending step `(E, s', R)` with `is_later_step(s', s)`: the notice
+  notice `(E, s, R)` when this pass also selects a pending step `(E, s', R)` later than `s` (`_step_order`, 7): the notice
   is skipped (not attempted, not counted as a failure, stays queued). Reason: decision Q5 must hold also when the
   later step and the notice are due in the same pass — otherwise both would be sent in the same minute and the drop
   rule of 10.3 would come too late. If that step is delivered, 10.3 drops the notice; if it fails, the same skip
@@ -1127,7 +1216,7 @@ Success, for every item of the delivery:
   `state.last_success` updated. In `latest_only`, every pending item of `(E, R)` with an earlier `notify_at` → removed,
   ledger `SUPERSEDED`, transition `SUPERSEDED`. A **non-fallback** notice `(E, s_n, R)` still queued is dropped,
   transition `NOTICE_DROPPED`, **only** when the delivered step is later than the notice's step
-  (`is_later_step(delivered_step_id, s_n)`; the recipient has now heard about the event; decision Q5). An earlier or
+  (by `_step_order`, section 7; the recipient has now heard about the event; decision Q5). An earlier or
   unrelated step (e.g. an `o-15` re-sent by `resend`) never drops a notice. Fallback notices are kept. In practice only
   positive-offset timed steps can drop a notice: `d0` is the last all-day step, so all-day notices are never dropped.
 - notice → removed, transition `SENT` (`is_notice=True`). Notices are not written to the ledger (they are keyed by the
@@ -1190,8 +1279,10 @@ return parse_get_events_response(response, entity_id, tz)
 ServiceResponse` [VERIFIED: `core`]. Passing `datetime` objects (not strings) to `start_date_time` is accepted by the
 schema's datetime validator [DEDUCED; tests through the real action with a fake calendar entity confirm it, else pass
 `isoformat()`]. Every exception (`TimeoutError`, `ServiceNotFound`, `HomeAssistantError`, `probatio.Invalid`,
-`ModelError`, any other `Exception`) is wrapped in `CalendarReadError(str(err))` — the loop must never die because of a
-provider.
+`ModelError`, any other `Exception`) is wrapped in `CalendarReadError` — the loop must never die because of a
+provider. As built, the messages are `"Timeout after 30 s reading <entity>"`, `"Action <domain>.<service> not
+found"`, `"No response from calendar.get_events for <entity>"` (a `None` response), else `str(err)` or the type name
+when the message is empty (the traceback goes to debug).
 
 ### 11.2 `sender.py`
 
@@ -1263,10 +1354,14 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
 | `fallback_recipients` | same                                                                                       | no       |
 
 On submit: normalise names (`normalize_service_names`, section 9), `validate_general` (`no_recipients`,
-`invalid_service`, `fallback_overlap`), existence check per service (`unknown_service`). The normalised lists are
+`invalid_service`, `fallback_overlap`), existence check per service against `available_notify_services`
+(`unknown_service`, section 9). The normalised lists are
 what is stored. Then `await self.async_set_unique_id(calendar_entity)`; `self._abort_if_unique_id_configured()`
-(abort reason `already_configured`) — one notifier per calendar (decision Q9). Title: the calendar's `friendly_name`
-or the entity id. `data = {"calendar_entity": ...}`; `options = {recipients, fallback_recipients}` only — every other
+(abort reason `already_configured`) — one notifier per calendar (decision Q9). Title (as built): `State.name` of the
+calendar's current state, i.e. its `friendly_name`, else its object id with `_` replaced by spaces [VERIFIED:
+`State.name`, `core.py`, installed]; the entity id only when the calendar has no state at all. The title is fixed at
+creation (a later rename of the calendar does not change it); it names the device and the Repairs issue. Note that
+`{calendar_name}` in texts is resolved separately at send time (friendly name, else the entity id; section 8). `data = {"calendar_entity": ...}`; `options = {recipients, fallback_recipients}` only — every other
 option is absent and resolved at setup (numbers from const, texts from the HA language, section 4.4).
 
 **Options flow** — three forms in sequence, the entry is written only after the last one (values carried in
@@ -1280,7 +1375,12 @@ mode=box, unit_of_measurement="h")`), `missed_enabled` (`BooleanSelector`), `mis
    `group` (`BooleanSelector`), `catch_up` (`SelectSelector` options `latest_only`/`all`, `translation_key="catch_up"`).
    Both hour values are stored as the `float` the selector returns (fact 0.1.6). Recipients go through
    `normalize_service_names` as in the config step. Errors: as in the config step (`no_recipients`,
-   `invalid_service`, `fallback_overlap`, `unknown_service`) plus `invalid_expiry`. Turning `missed_enabled` off drops
+   `invalid_service`, `fallback_overlap`, `unknown_service`) plus `invalid_expiry`. **Only newly added recipients
+   are checked for existence** (owner decision from the HA-side review): a name already present in the effective
+   `recipients` **or** `fallback_recipients` (the union of both lists, so moving a name from one list to the other is
+   not re-checked) is accepted even if its service is not registered right now. The dropdown offers the union of
+   `available_notify_services` and the stored names, so a stored name that is currently unregistered is still
+   shown. Turning `missed_enabled` off drops
    the queued notices at the reload (5.3, decision F7); the `data_description` of `missed_enabled` says so. The `data_description` of `expiry_hours` says "0.5 = 30 minutes".
 2. `reminders`: `reminders` (`TextSelector(multiline=True)`, pre-filled by `format_reminder_lines`), `all_day_mode`
    (`SelectSelector` `ignore`/`notify`, `translation_key="all_day_mode"`), `all_day_time` (`TimeSelector`, stored as
@@ -1311,18 +1411,24 @@ async def async_remove_entry(hass: HomeAssistant, entry: NeverMissConfigEntry) -
 NotifierConfig.from_entry(entry.data, entry.options, defaults)`; the coordinator keeps `defaults` for
 `test_notification`; `store = NeverMissStore(...)`;
 `state = await store.async_load(tz)`. If it raises `UnsupportedStorageVersionError`, create the issue, then raise
-`ConfigEntryError` (14.1). If it succeeds, `ir.async_delete_issue(hass, DOMAIN,
-unsupported_storage_issue_id(entry.entry_id))` (a no-op when there is no issue). Then
-`catchup.apply_config(state, config)`; build the coordinator,
-`coordinator.async_set_updated_data(snapshot)` (entities have data before the first pass); `entry.runtime_data =
-coordinator`; `await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)` [VERIFIED signature: `ce`];
-`coordinator.async_start()`. No `ConfigEntryNotReady`: nothing at setup depends on the calendar or notify services —
-a missing calendar is a read failure handled by the loop, so the queue keeps retrying.
+`ConfigEntryError` (14.1). If it raises any other `HomeAssistantError` or an `OSError` (the file exists but cannot be
+read now, 5.3), raise `ConfigEntryNotReady(translation_domain=DOMAIN, translation_key="storage_unreadable",
+translation_placeholders={"storage_key": ...})`: the entry goes to `SETUP_RETRY` and Home Assistant retries the
+setup with its back-off (revision 5; the design said "no `ConfigEntryNotReady`"). If it succeeds,
+`ir.async_delete_issue(hass, DOMAIN, unsupported_storage_issue_id(entry.entry_id))` (a no-op when there is no issue).
+Then `catchup.apply_config(state, config)` (info log of the number dropped); build the coordinator,
+`coordinator.async_set_updated_data(coordinator.snapshot())` (entities have data before the first pass);
+`entry.runtime_data = coordinator`; `await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)`
+[VERIFIED signature: `ce`]; `coordinator.async_start()`. Apart from the store, nothing at setup depends on the
+calendar or notify services — a missing calendar is a read failure handled by the loop, so the queue keeps retrying.
 
 `async_unload_entry`: `ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)` [VERIFIED: `ce`];
-timers are cancelled by `async_on_unload`; then `await coordinator.async_shutdown_save()` (waits for the lock, saves).
+timers are cancelled by `async_on_unload`; then, only if `ok`, `await coordinator.async_shutdown_save()` (cancels the
+timers, `DataUpdateCoordinator.async_shutdown()`, waits for the lock, saves at once, which also cancels a pending
+delayed write).
 
-`async_remove_entry`: if the entry is still loaded, `await coordinator.async_shutdown_save()` (as committed). Then
+`async_remove_entry`: if the entry still has runtime data (`getattr(entry, "runtime_data", None)`), `await
+coordinator.async_shutdown_save()`, so no pending delayed write recreates the file after its removal. Then
 `await async_remove_store(hass, entry.entry_id)`, then `ir.async_delete_issue(hass, DOMAIN,
 unsupported_storage_issue_id(entry.entry_id))`. The explicit delete does the same as Home Assistant's clean-up of
 linked issues, which runs just after `async_remove_entry` (fact 0.1.7). It keeps the rule visible in our code and
@@ -1336,10 +1442,11 @@ integration card. A fixable Repairs issue is the documented way to offer an acti
 [VERIFIED mechanism: fact 0.1.7]. This confirms the deduced mechanism of `CLAUDE.md`.
 
 **When.** Only for `UnsupportedStorageVersionError` at setup. A corrupt file is already handled by Store: it renames
-the file, opens its own issue and returns `None`, which gives an empty state (section 19). A newer minor version
-loads normally (5.3).
+the file, opens its own issue and returns `None`, which gives an empty state (section 19). A file that cannot be read
+for another reason gives `ConfigEntryNotReady`, not this issue (5.3, 14). A newer minor version loads normally (5.3).
 
-**Setup (in `async_setup_entry`, replacing the bare re-raise that is committed now):**
+**Setup (in `async_setup_entry`, as built; the `except (HomeAssistantError, OSError)` clause that follows it, raising
+`ConfigEntryNotReady`, is described in section 14):**
 
 ```python
 store = NeverMissStore(hass, entry.entry_id)
@@ -1483,7 +1590,9 @@ outcome, `DISMISSED` included, so `resend` can undo a `clear_queue` for a step t
 `async_get_config_entry_diagnostics(hass, entry)` → `{"entry": {"data": ..., "options": async_redact_data(options,
 {"recipients", "fallback_recipients"})}, "state": {"pending_count", "missed_count", "ledger_count", "last_scan_at",
 "last_pass_at", "last_read_ok", "last_error": {without recipient and event_name}}}` [DEDUCED: `async_redact_data` from
-`homeassistant.components.diagnostics`]. No event titles (personal data).
+`homeassistant.components.diagnostics`]. No event titles (personal data). As built, `last_error` holds `at`,
+`step_id`, `event_key` and `message`, with every occurrence of the recipient's name in the message replaced by
+`REDACTED` (a send error usually names the service, e.g. "Service notify.alice not found").
 
 ## 18. Translations
 
@@ -1499,7 +1608,9 @@ outcome, `DISMISSED` included, so `resend` can undo a `clear_queue` for a step t
 - `selector.catch_up.options.{latest_only,all}`, `selector.all_day_mode.options.{ignore,notify}`.
 - `entity.sensor.{pending,last_error,last_success}.name`, `entity.binary_sensor.send_problem.name`.
 - `services.{run_now,resend,clear_queue,test_notification}` with `name`, `description`, `fields`.
-- `exceptions.{entry_not_found,entry_not_loaded,nothing_to_resend,unsupported_storage_version}.message`.
+- `exceptions.{entry_not_found,entry_not_loaded,nothing_to_resend,storage_unreadable,unsupported_storage_version}.message`.
+  `storage_unreadable` (placeholder `{storage_key}`, revision 5): "The stored data of this notifier ({storage_key})
+  cannot be read for now. Home Assistant will try again."
 - `issues.unsupported_storage_version`: `title` and `fix_flow`, with **no** top-level `description`. hassfest makes
   `description` and `fix_flow` exclusive (fact 0.1.7). Placeholders `{title}` and `{storage_key}` come from the
   issue's `translation_placeholders`. The double quotes are escaped in JSON, and there is no `'{...}'` (fact 0.1.5).
@@ -1553,21 +1664,26 @@ these strings without any code change.
 
 ## 19. Errors — who raises what, what the user sees
 
-| situation                                           | where              | handling                                                    | user sees                                               |
-| --------------------------------------------------- | ------------------ | ----------------------------------------------------------- | ------------------------------------------------------- |
-| calendar missing/unavailable/provider error/timeout | `calendar_reader`  | `CalendarReadError` → pass without add/cancel               | warning log once per streak; queue keeps going          |
-| malformed event in response                         | `models`           | item skipped                                                | debug log                                               |
-| notify service missing / raises / times out         | `sender`           | `SendResult(False, msg)` → retry next minute                | `last_error` sensor, `send_problem` on, `_failed` event |
-| step expires undelivered                            | `catchup`          | removed; start step → notices                               | `_expired` event; notice later                          |
-| notice expires                                      | `catchup`          | removed                                                     | warning log, `_expired` event (kind missed)             |
-| corrupt / unreadable store                          | `Store` / `models` | empty state (Store renames the file) or bad records dropped | warning log (+ Store's own issue)                       |
-| store written by a newer version (major)            | `__init__` (setup) | fixable issue created, then `ConfigEntryError` (14.1)       | translated error on the card; Repairs issue with purge  |
-| purge confirmed but entry gone / no longer in error | `repairs`          | flow aborts, file untouched                                 | translated abort reason                                 |
-| unexpected exception in a pass                      | `coordinator`      | propagates out of `_async_update_data` as `UpdateFailed`    | entities unavailable until the next good pass           |
-| bad options                                         | `config_flow`      | form error                                                  | translated field error                                  |
-| action on unknown/unloaded entry                    | `services`         | `ServiceValidationError` with translation key               | translated error                                        |
+| situation                                           | where              | handling                                                   | user sees                                               |
+| --------------------------------------------------- | ------------------ | ---------------------------------------------------------- | ------------------------------------------------------- |
+| calendar missing/unavailable/provider error/timeout | `calendar_reader`  | `CalendarReadError` → pass without add/cancel              | warning log once per streak; queue keeps going          |
+| malformed event in response                         | `models`           | item skipped                                               | debug log                                               |
+| notify service missing / raises / times out         | `sender`           | `SendResult(False, msg)` → retry next minute               | `last_error` sensor, `send_problem` on, `_failed` event |
+| step expires undelivered                            | `catchup`          | removed; start step → notices                              | `_expired` event; notice later                          |
+| notice expires                                      | `catchup`          | removed                                                    | warning log, `_expired` event (kind missed)             |
+| corrupt store file (invalid JSON)                   | `Store`            | Store renames the file, returns `None` → empty state       | error log + Home Assistant's own Repairs issue          |
+| malformed records in the store                      | `models`           | record dropped, the others kept                            | warning log                                             |
+| store file unreadable (I/O error)                   | `__init__` (setup) | `ConfigEntryNotReady` (`storage_unreadable`)               | setup retried by Home Assistant; translated message     |
+| store written by a newer version (major)            | `__init__` (setup) | fixable issue created, then `ConfigEntryError` (14.1)      | translated error on the card; Repairs issue with purge  |
+| purge confirmed but entry gone / no longer in error | `repairs`          | flow aborts, file untouched                                | translated abort reason                                 |
+| unexpected exception while planning                 | `coordinator`      | treated as a failed read (`steps=None`): queue still sent  | error log with traceback, once per streak               |
+| unexpected exception in one delivery                | `coordinator`      | logged; other deliveries go on; pass saved, then re-raised | `UpdateFailed`: entities unavailable until a good pass  |
+| other unexpected exception in a pass                | `coordinator`      | propagates out of `_async_update_data` as `UpdateFailed`   | entities unavailable until the next good pass           |
+| bad options                                         | `config_flow`      | form error                                                 | translated field error                                  |
+| action on unknown/unloaded entry                    | `services`         | `ServiceValidationError` with translation key              | translated error                                        |
 
-No `ConfigEntryNotReady` and no `ConfigEntryAuthFailed` (no authentication, nothing required at setup).
+No `ConfigEntryAuthFailed` (no authentication). `ConfigEntryNotReady` only for a store file that exists but cannot
+be read now (5.3, 14): a retry may succeed, and starting empty would re-send what the file records as sent.
 `ConfigEntryError` only for the newer-version store (14.1): retrying cannot help, and the user has to act.
 
 ## 20. `manifest.json`
@@ -1602,11 +1718,21 @@ All tests live in `tests/` and count toward the one `integration` gate (`scripts
 | `test_services.py`                        | each action: entry not found / not loaded; `run_now` all entries; `resend` nothing → error, due step re-sent; `clear_queue` writes `DISMISSED` and nothing returns next pass; `test_notification` response per recipient and fallback recipient, text in the HA language                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `test_diagnostics.py`                     | recipients redacted, counts present                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
+As built (revision 5), the suite also has `test_store.py` (the store wrapper through `hass_storage`),
+`test_translations.py` (keys and placeholders of `strings.json`, `en.json`, `fr.json`, including
+`exceptions.storage_unreadable`) and `test_integration_loads.py`. `test_init.py` covers the unreadable store
+(`HomeAssistantError` and `OSError` from `Store.async_load` → `SETUP_RETRY`, translation key `storage_unreadable`);
+`test_config_flow.py` covers `send_message` typed by hand → `unknown_service` and the options flow accepting stored
+but unregistered recipients.
+
 Real-world checks that stay manual (plan "Niveau 3"): paste real `calendar.get_events` output for timed, all-day,
 recurring and multi-day events on the owner's calendar, confirm the date formats and the absence of `uid`, then turn
 them into fixtures.
 
 ## 22. Ordered implementation list (one commit each)
+
+Status (revision 5): every item below is implemented, with its test file. The list is kept as the record of the
+build order.
 
 Production items are for `ha-developer`; after each, `ha-test-writer` adds the matching test file as its own commit
 (`test: ...`). Pure modules first, so most logic is tested before any HA code exists.
@@ -1651,9 +1777,8 @@ the others); 2 → `test_models.py`, 3 → `test_templates.py`, 4 → `test_vali
 14 → `test_config_flow.py`, 15/16 → `test_sensor.py`/`test_binary_sensor.py`, 17 → `test_services.py`,
 18 → `test_diagnostics.py`.
 
-Item numbers changed in revision 4 (old 13–18 are now 14–19). The committed `__init__.py` still says "items 14
-and 15" (platforms) and "item 16" (actions) in comments. They now mean items 15–16 and 17. The developer updates
-these comments with item 13.
+Item numbers changed in revision 4 (old 13–18 are now 14–19). The item-number comments that `__init__.py` carried
+then are gone from the built code.
 
 ## 23. Decisions
 
@@ -1686,6 +1811,14 @@ the coordinator review (both also in `CLAUDE.md`).
 | C1  | store written by a newer version                     | Entry refuses to start (`ConfigEntryError`, translated) and offers a purge: a fixable Repairs issue whose fix deletes the file and reloads.  | 0.1.7, 5.3, 14.1 |
 | C2  | one delayed store write per pass                     | Accepted for now; optimise later if needed.                                                                                                  | 5.2              |
 
+Owner decisions from the review of the Home Assistant side (also in `CLAUDE.md`):
+
+- H1: the options flow checks the existence of a `notify.*` service only for recipients newly added; stored ones
+  are accepted even if not registered right now (section 13).
+- H2: the read frequency stays every minute. Hypothesis to check on the owner's real Google or local calendar
+  [DEDUCED from the HA source, not run]: every `calendar.get_events` also forces an update of the calendar entity at
+  its provider (`should_poll`), which may be costly for polling providers such as CalDAV.
+
 Review outcomes of revision 3 that needed no owner decision: outage read-window formula only widens (7); pure
 functions normalise datetimes to UTC at entry (2); Q5 also applies within one pass (10.2) and only to later steps
 (10.3); recipient names normalised by `normalize_service_names` and checked as slugs (`invalid_service`, 9).
@@ -1702,7 +1835,10 @@ functions normalise datetimes to UTC at entry (2); Q5 also applies within one pa
   (section 3). The 168 h cap on the missed notice lifetime is our choice; raise it if a notice should wait longer
   than a week.
 
-### 23.2 Open questions (new in revision 4)
+### 23.2 Questions of revision 4 (decided)
+
+Both were answered by the owner ("Owner decisions on the purge repair" in `CLAUDE.md`): R1 accepted, the confirm
+text warns about it; R2 the purge deletes the file, no copy. The questions are kept as asked.
 
 - **R1 — Duplicates after a purge.** A purge empties the ledger and `last_scan_at`. The first pass after the reload
   is a first run, so reminders still due in the normal read window go out again, even if the newer version had
@@ -1713,3 +1849,24 @@ functions normalise datetimes to UTC at entry (2); Q5 also applies within one pa
   says. Renaming it instead (for example `calendar_nevermiss.<entry_id>.newer`) would let a later upgrade recover the
   queue, but it needs file I/O of our own in the executor and leaves files that nothing cleans up. Keep the plain
   delete?
+
+### 23.3 Code versus design: points not settled (revision 5)
+
+Places where the built code differs from what this document designed and where the difference may matter. The
+document above describes the code; these need an owner or developer decision, not a silent fix.
+
+- **D1 — Read-window guard (section 7).** The code keeps `last_scan_at < start` before the outage extension;
+  revision 3 had dropped it. Consequence: after a short outage, an expired positive-offset step of an event that
+  ended before the base window may never be recorded as `EXPIRED` (no ledger entry, no `_expired` event). Notices
+  are not affected. Drop the guard to match revision 3, or keep it and accept the gap?
+- **D2 — `"notify. foo"` (section 9).** The name is not stripped again after `notify.` is removed, and the flows
+  normalise twice (once in the flow, once in `validate_general`). Through the forms the user sees `unknown_service`
+  for `" foo"` rather than `invalid_service`. Nothing invalid is stored, but the message is less clear. Either strip
+  after the prefix (design) or validate the flow's normalised list without re-normalising it.
+- **D3 — Naive datetimes (section 2).** `as_utc` was not built, so pure functions do not reject a naive `datetime`;
+  `astimezone` would read it as the system's local time. No caller passes one today. The test plan line "`as_utc`
+  rejects naive" (section 21, `test_planner.py`) has no matching code.
+- **D4 — Planner errors and `last_scan_at` (section 6.1).** A planner exception is treated like a failed read, so
+  `last_scan_at` is not advanced and the next successful pass extends the window back to the last good scan. This
+  is consistent, but a persistent planner bug would leave `last_read_ok` False with only one error log per streak.
+  Confirm this is the wanted visibility (the `last_error` sensor shows send errors only).
