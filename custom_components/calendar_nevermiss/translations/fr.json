@@ -11,16 +11,16 @@
         },
         "data_description": {
           "calendar_entity": "L'entité agenda dont les événements sont notifiés. Un notificateur par agenda.",
-          "recipients": "Services notify qui reçoivent les rappels, par leur nom sans le préfixe notify. (par exemple mobile_app_pixel). Saisissez un nom pour en ajouter un qui n'est pas listé.",
+          "recipients": "Services notify qui reçoivent les rappels, par leur nom sans le préfixe notify (par exemple mobile_app_pixel). Saisissez un nom pour en ajouter un qui n'est pas listé.",
           "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement. Un service ne peut pas être à la fois destinataire et de secours."
         }
       }
     },
     "error": {
       "no_recipients": "Choisissez au moins un destinataire.",
-      "invalid_service": "« {service} » n'est pas un nom de service notify valide (lettres, chiffres et _ uniquement).",
+      "invalid_service": "« {service} » n'est pas un nom de service notify valide (lettres, chiffres et _ uniquement).",
       "unknown_service": "Le service notify.{service} n'existe pas.",
-      "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours."
+      "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours."
     },
     "abort": {
       "already_configured": "Cet agenda a déjà un notificateur."
@@ -52,23 +52,23 @@
       },
       "reminders": {
         "title": "Rappels",
-        "description": "Une règle par ligne : un nombre, une barre verticale, puis le texte. Pour les événements horaires, le nombre est en minutes, négatif avant le début, 0 au début, positif après. Pour les événements sur la journée, c'est le nombre de jours avant l'événement, envoyé à l'heure choisie. Quand les avis manqués sont activés, une entrée à 0 est obligatoire. Marqueurs : {markers}.",
+        "description": "Une règle par ligne : un nombre, une barre verticale, puis le texte. Pour les événements horaires, le nombre est en minutes, négatif avant le début, 0 au début, positif après. Pour les événements de journée entière, c'est le nombre de jours avant l'événement, le rappel étant envoyé à l'heure choisie. Quand les avis manqués sont activés, une entrée à 0 est obligatoire. Marqueurs : {markers}.",
         "data": {
           "reminders": "Rappels des événements horaires",
-          "all_day_mode": "Événements sur la journée",
-          "all_day_time": "Heure des rappels sur la journée",
-          "all_day_reminders": "Rappels des événements sur la journée"
+          "all_day_mode": "Événements de journée entière",
+          "all_day_time": "Heure des rappels de journée entière",
+          "all_day_reminders": "Rappels des événements de journée entière"
         },
         "data_description": {
-          "reminders": "Exemple : -15 | L'événement commence bientôt",
-          "all_day_mode": "Notifier les événements sur la journée, ou les ignorer.",
-          "all_day_time": "Heure à laquelle les rappels des événements sur la journée sont envoyés.",
-          "all_day_reminders": "Exemple : 1 | L'événement a lieu demain"
+          "reminders": "Exemple : -15 | L'événement commence bientôt",
+          "all_day_mode": "Notifier les événements de journée entière, ou les ignorer.",
+          "all_day_time": "Heure à laquelle les rappels des événements de journée entière sont envoyés.",
+          "all_day_reminders": "Exemple : 1 | L'événement a lieu demain"
         }
       },
       "texts": {
         "title": "Textes",
-        "description": "Le titre et les textes globaux. Marqueurs : {markers}. Le texte de l'avis manqué peut aussi utiliser {missed_by}, le nom du service qui n'a pas pu être notifié.",
+        "description": "Le titre et les textes globaux. Marqueurs : {markers}. Le texte de l'avis manqué peut aussi utiliser {missed_by}, le nom du service qui n'a pas pu être notifié.",
         "data": {
           "title_text": "Titre",
           "ongoing_text": "Texte d'un événement déjà commencé",
@@ -85,11 +85,11 @@
     },
     "error": {
       "no_recipients": "Choisissez au moins un destinataire.",
-      "invalid_service": "« {service} » n'est pas un nom de service notify valide (lettres, chiffres et _ uniquement).",
+      "invalid_service": "« {service} » n'est pas un nom de service notify valide (lettres, chiffres et _ uniquement).",
       "unknown_service": "Le service notify.{service} n'existe pas.",
-      "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours.",
+      "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours.",
       "invalid_expiry": "Saisissez une valeur entre {min} et {max} heures.",
-      "invalid_line": "Cette ligne n'est pas de la forme « nombre | texte » : {line}",
+      "invalid_line": "Cette ligne n'est pas de la forme « nombre | texte » : {line}",
       "invalid_offset": "Le décalage {value} est hors limites (-40320 à 10080 minutes).",
       "invalid_days": "Le nombre de jours {value} est hors limites (0 à 60).",
       "duplicate_offset": "Le décalage {value} est utilisé deux fois.",
@@ -99,18 +99,18 @@
       "text_too_long": "Le texte est trop long ({max} caractères au maximum).",
       "unknown_marker": "Le marqueur {marker} n'existe pas.",
       "invalid_template": "Le texte contient une accolade invalide ou non appariée.",
-      "missed_requires_start_reminder": "Les avis manqués sont activés : ajoutez un rappel au décalage 0.",
-      "missed_requires_day0_reminder": "Les avis manqués sont activés : ajoutez un rappel à 0 jour."
+      "missed_requires_start_reminder": "Les avis manqués sont activés : ajoutez un rappel au décalage 0.",
+      "missed_requires_day0_reminder": "Les avis manqués sont activés : ajoutez un rappel à 0 jour."
     }
   },
   "common": {
-    "default_reminder_before": "L'événement « {event_name} » se déroulera dans {event_date}.",
-    "default_reminder_start": "L'événement « {event_name} » commence.",
-    "default_all_day_before": "L'événement « {event_name} » aura lieu dans {event_date}.",
-    "default_all_day_start": "L'événement « {event_name} » a lieu aujourd'hui.",
-    "default_ongoing": "L'événement « {event_name} » a commencé il y a {event_date}.",
-    "default_past": "L'événement « {event_name} » est terminé.",
-    "default_missed": "L'événement « {event_name} » n'a pas pu être notifié à {missed_by}.",
+    "default_reminder_before": "L'événement « {event_name} » se déroulera dans {event_date}.",
+    "default_reminder_start": "L'événement « {event_name} » commence.",
+    "default_all_day_before": "L'événement « {event_name} » aura lieu dans {event_date}.",
+    "default_all_day_start": "L'événement « {event_name} » a lieu aujourd'hui.",
+    "default_ongoing": "L'événement « {event_name} » a commencé il y a {event_date}.",
+    "default_past": "L'événement « {event_name} » est terminé.",
+    "default_missed": "L'événement « {event_name} » n'a pas pu être notifié à {missed_by}.",
     "test_notification_title": "Calendar NeverMiss",
     "test_notification_message": "Notification de test pour {calendar_name}."
   },
@@ -137,16 +137,16 @@
       "message": "Aucun notificateur Calendar NeverMiss n'a l'identifiant {entry_id}."
     },
     "entry_not_loaded": {
-      "message": "Le notificateur « {title} » n'est pas chargé."
+      "message": "Le notificateur « {title} » n'est pas chargé."
     },
     "nothing_to_resend": {
-      "message": "Rien à renvoyer : aucune trace de ce rappel n'a été trouvée."
+      "message": "Rien à renvoyer : aucune trace de ce rappel n'a été trouvée."
     },
     "storage_unreadable": {
       "message": "Les données enregistrées de ce notificateur ({storage_key}) sont illisibles pour le moment. Home Assistant va réessayer."
     },
     "unsupported_storage_version": {
-      "message": "Les données enregistrées de ce notificateur ({storage_key}) ont été écrites par une version plus récente de l'intégration et ne peuvent pas être lues. Réinstallez cette version, ou purgez les données depuis Paramètres > Réparations."
+      "message": "Les données enregistrées de ce notificateur ({storage_key}) ont été écrites par une version plus récente de l'intégration et ne peuvent pas être lues. Réinstallez-la, ou purgez les données depuis Paramètres > Réparations."
     }
   },
   "services": {
@@ -174,7 +174,7 @@
         },
         "step_id": {
           "name": "Rappel",
-          "description": "L'identifiant du rappel, par exemple o-15 (15 minutes avant) ou d0 (événement sur la journée, le jour même)."
+          "description": "L'identifiant du rappel, par exemple o-15 (15 minutes avant) ou d0 (événement de journée entière, le jour même)."
         },
         "recipient": {
           "name": "Destinataire",
@@ -205,12 +205,12 @@
   },
   "issues": {
     "unsupported_storage_version": {
-      "title": "{title} : données enregistrées par une version plus récente",
+      "title": "{title} : données enregistrées par une version plus récente",
       "fix_flow": {
         "step": {
           "confirm": {
             "title": "Purger les données enregistrées",
-            "description": "Le notificateur « {title} » ne peut pas démarrer : ses données enregistrées ({storage_key}) ont été écrites par une version plus récente de Calendar NeverMiss. Réinstallez cette version pour les conserver, ou validez pour les supprimer. Les rappels en attente, les avis manqués et l'historique des rappels envoyés sont perdus, et des rappels encore dus peuvent être renvoyés."
+            "description": "Le notificateur « {title} » ne peut pas démarrer : ses données enregistrées ({storage_key}) ont été écrites par une version plus récente de Calendar NeverMiss. Réinstallez-la pour les conserver, ou validez pour les supprimer. Les rappels en attente, les avis manqués et l'historique des rappels envoyés sont perdus, et des rappels encore dus peuvent être renvoyés."
           }
         },
         "abort": {
