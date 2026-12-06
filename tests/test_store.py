@@ -4,7 +4,10 @@
 
 from datetime import UTC, datetime, timedelta
 import logging
+from pathlib import Path
+import stat
 from typing import Any
+from unittest.mock import patch
 
 from custom_components.calendar_nevermiss import store as store_module
 from custom_components.calendar_nevermiss.const import SAVE_DELAY_S, Outcome
@@ -22,7 +25,8 @@ from pytest_homeassistant.common import async_fire_time_changed
 
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.storage import Store, UnsupportedStorageVersionError
+from homeassistant.helpers import storage
+from homeassistant.helpers.storage import UnsupportedStorageVersionError
 
 from .helpers import TZ, make_event
 
@@ -281,10 +285,16 @@ async def test_older_major_version_is_refused(hass: HomeAssistant, hass_storage:
         await NeverMissStore(hass, ENTRY_ID).async_load(TZ)
 
 
-async def test_store_is_private(hass: HomeAssistant) -> None:
-    """The file holds recipients and event titles: it is created private."""
-    store = store_module._new_store(hass, ENTRY_ID)
+async def test_store_file_is_private(hass: HomeAssistant, tmp_path: Path) -> None:
+    """The file holds recipients and event titles: written through the real file writer, it is readable by its owner only."""
+    # ``hass_storage`` replaces the file operations with a dictionary; the real ones are its base class.
+    real_io = next(cls for cls in storage._FileStoreIO.__mro__ if cls.__name__ == "_FileStoreIO")
+    hass.config.config_dir = str(tmp_path)
 
-    assert isinstance(store, Store)
-    assert store.key == KEY
-    assert store._io._private is True
+    with patch("homeassistant.helpers.storage._FileStoreIO", real_io):
+        store = NeverMissStore(hass, ENTRY_ID)
+        await store.async_save(_state())
+
+    path = tmp_path / ".storage" / KEY
+    assert path.is_file()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
