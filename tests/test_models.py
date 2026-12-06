@@ -10,7 +10,6 @@ from custom_components.calendar_nevermiss.const import (
     CONF_ALL_DAY_REMINDERS,
     CONF_ALL_DAY_TIME,
     CONF_CALENDAR_ENTITY,
-    CONF_CATCH_UP,
     CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
     CONF_GROUP,
@@ -29,7 +28,6 @@ from custom_components.calendar_nevermiss.const import (
     EVENT_FIELD_MAX_LEN,
     MISSING_TEXT_FALLBACK,
     OFFSET_MIN,
-    CatchUp,
     KindMode,
     Outcome,
 )
@@ -51,9 +49,9 @@ from custom_components.calendar_nevermiss.models import (
     default_options,
     event_from_response_item,
     event_key,
-    normalize_service_names,
     parse_get_events_response,
     parse_step_id,
+    service_names,
     step_kind,
     strip_defaults,
 )
@@ -178,7 +176,6 @@ def test_from_entry_defaults() -> None:
     assert config.missed_expiry == timedelta(hours=24)
     assert config.missed_enabled is True
     assert config.group is False
-    assert config.catch_up == CatchUp.LATEST_ONLY
     assert config.title_text == DEFAULT_TITLE_TEXT
     assert config.ongoing_text == DEFAULT_TEXTS.ongoing
     assert config.past_text == DEFAULT_TEXTS.past
@@ -205,7 +202,7 @@ def test_from_entry_stored_options_win() -> None:
         CONF_MISSED_EXPIRY_MINUTES: 2910,
         CONF_MISSED_ENABLED: False,
         CONF_GROUP: True,
-        CONF_CATCH_UP: "all",
+        "catch_up": "all",
         CONF_TITLE_TEXT: "T",
         CONF_ONGOING_TEXT: "O",
         CONF_PAST_TEXT: "P",
@@ -230,7 +227,6 @@ def test_from_entry_stored_options_win() -> None:
     assert config.missed_expiry_minutes == 2910
     assert config.missed_enabled is False
     assert config.group is True
-    assert config.catch_up == CatchUp.ALL
     assert (config.title_text, config.ongoing_text, config.past_text, config.missed_text) == ("T", "O", "P", "M")
 
 
@@ -288,8 +284,8 @@ def test_from_entry_rules_not_a_list(raw: Any) -> None:
     ("option", "raw", "attribute", "expected"),
     [
         (CONF_RECIPIENTS, "alice", "recipients", ()),
-        (CONF_RECIPIENTS, ("alice", 3), "recipients", ("alice", "3")),
-        (CONF_RECIPIENTS, ["Notify.Alice", " bob ", "alice", "", "notify."], "recipients", ("alice", "bob")),
+        (CONF_RECIPIENTS, ("alice", 3), "recipients", ("alice",)),
+        (CONF_RECIPIENTS, ["Notify.Alice", "bob", "Notify.Alice", ""], "recipients", ("Notify.Alice", "bob")),
         (CONF_FALLBACK_RECIPIENTS, None, "fallback_recipients", ()),
         (CONF_EXPIRY_MINUTES, True, "expiry_minutes", 30),
         (CONF_EXPIRY_MINUTES, "2h", "expiry_minutes", 30),
@@ -304,7 +300,6 @@ def test_from_entry_rules_not_a_list(raw: Any) -> None:
         (CONF_TIMED_IGNORED_LOG, True, "timed_ignored_log", True),
         (CONF_ALL_DAY_IGNORED_LOG, 1, "all_day_ignored_log", False),
         (CONF_ALL_DAY_IGNORED_LOG, True, "all_day_ignored_log", True),
-        (CONF_CATCH_UP, "bogus", "catch_up", CatchUp.LATEST_ONLY),
         (CONF_MISSED_ENABLED, "yes", "missed_enabled", True),
         (CONF_GROUP, 1, "group", False),
         (CONF_TITLE_TEXT, 4, "title_text", DEFAULT_TITLE_TEXT),
@@ -321,17 +316,26 @@ def test_from_entry_malformed_scalars(option: str, raw: Any, attribute: str, exp
     assert getattr(config, attribute) == expected
 
 
-def test_from_entry_normalises_and_dedupes_the_names() -> None:
-    """The stored names are cleaned the same way as in the form, for the recipients and the fallbacks."""
+def test_from_entry_keeps_the_names_as_stored_and_dedupes_them() -> None:
+    """The stored names are kept exactly (case and prefix included); duplicates and empty items are dropped."""
     options = {
-        CONF_RECIPIENTS: ["Notify.Alice", "bob", "ALICE", " "],
-        CONF_FALLBACK_RECIPIENTS: [" notify.Carol", "carol", "", "dave"],
+        CONF_RECIPIENTS: ["Notify.Alice", "bob", "Notify.Alice", ""],
+        CONF_FALLBACK_RECIPIENTS: ["carol", "carol", 5, "dave"],
     }
 
     config = NotifierConfig.from_entry(ENTRY_DATA, options, DEFAULT_TEXTS)
 
-    assert config.recipients == ("alice", "bob")
+    assert config.recipients == ("Notify.Alice", "bob")
     assert config.fallback_recipients == ("carol", "dave")
+
+
+def test_from_entry_ignores_a_stored_catch_up() -> None:
+    """A stored ``catch_up`` (any value) is an unknown key: the configuration has no such field."""
+    for stored in ("all", "latest_only", "bogus"):
+        config = NotifierConfig.from_entry(ENTRY_DATA, {"catch_up": stored}, DEFAULT_TEXTS)
+
+        assert config == NotifierConfig.from_entry(ENTRY_DATA, {}, DEFAULT_TEXTS)
+        assert not hasattr(config, "catch_up")
 
 
 def test_from_entry_time_drops_timezone_and_fold() -> None:
@@ -359,23 +363,24 @@ def test_rule_for() -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        (["a", "notify.A"], ["a"]),
-        (["b", "a", "B"], ["b", "a"]),
-        (["", "  ", "notify.", "a"], ["a"]),
-        ([" Notify.X ", "y"], ["x", "y"]),
+        (["a", "b"], ["a", "b"]),
+        (["b", "a", "b"], ["b", "a"]),
+        (["a", "A", "notify.a", "Notify.A"], ["a", "A", "notify.a", "Notify.A"]),
+        (["", "a", None, 1, "b", b"c"], ["a", "b"]),
+        ([" a "], [" a "]),
         (("a", "b", "a"), ["a", "b"]),
-        ([1, "1"], ["1"]),
         ([], []),
-        (["", " "], []),
+        (["", ""], []),
         ("a", []),
         (None, []),
         (5, []),
         ({"a": 1}, []),
+        ({"a"}, []),
     ],
 )
-def test_normalize_service_names(raw: Any, expected: list[str]) -> None:
-    """Names are normalised, blanks dropped, duplicates removed in order; a non-list gives an empty list."""
-    assert normalize_service_names(raw) == expected
+def test_service_names(raw: Any, expected: list[str]) -> None:
+    """Names are kept as they are; empty and non-string items are dropped; duplicates keep the first; non-list gives []."""
+    assert service_names(raw) == expected
 
 
 # --- default_options and strip_defaults ------------------------------------------------------------------------------
@@ -394,7 +399,7 @@ def test_default_options() -> None:
         {"days": 0, "text": DEFAULT_TEXTS.all_day_start},
     ]
     assert options[CONF_ALL_DAY_MODE] == "notify"
-    assert options[CONF_CATCH_UP] == "latest_only"
+    assert "catch_up" not in options
     assert options[CONF_ALL_DAY_TIME] == "08:00:00"
     assert options[CONF_TIMED_MODE] == "notify"
     assert options[CONF_TIMED_IGNORED_LOG] is False
@@ -438,7 +443,7 @@ def test_strip_defaults_drops_what_equals_the_defaults() -> None:
     assert stripped[CONF_MISSED_EXPIRY_MINUTES] == 1440
     assert stripped[CONF_TIMED_MODE] == "notify"
     assert stripped[CONF_GROUP] is False
-    assert stripped[CONF_CATCH_UP] == "latest_only"
+    assert "catch_up" not in stripped
     assert CONF_REMINDERS in options  # the input is not changed
 
 
