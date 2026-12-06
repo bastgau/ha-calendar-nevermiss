@@ -72,7 +72,7 @@ from .validation import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.selector import Selector
@@ -135,12 +135,14 @@ def _normalised(user_input: Mapping[str, Any]) -> dict[str, Any]:
     return {**user_input, **{key: normalize_service_names(user_input.get(key)) for key in _RECIPIENT_KEYS}}
 
 
-def _general_errors(hass: HomeAssistant, values: Mapping[str, Any]) -> list[FieldError]:
+def _general_errors(hass: HomeAssistant, values: Mapping[str, Any], stored: Collection[str] = ()) -> list[FieldError]:
     """Validate the recipients (and the expiry fields when present), including the existence of the services.
 
     Args:
         hass (HomeAssistant): The Home Assistant instance.
         values (Mapping[str, Any]): The submitted values, recipients already normalised.
+        stored (Collection[str]): Service names already stored in the options, whose existence is not checked: a service
+        may be unregistered right now (the options flow). Empty for a new notifier.
 
     Returns:
         list[FieldError]: The errors found. The existence errors come last, so for one field the other errors win.
@@ -152,7 +154,7 @@ def _general_errors(hass: HomeAssistant, values: Mapping[str, Any]) -> list[Fiel
         FieldError(key, ERROR_UNKNOWN_SERVICE, {"service": name})
         for key in _RECIPIENT_KEYS
         for name in values[key]
-        if name not in available
+        if name not in available and name not in stored
     )
     return errors
 
@@ -303,7 +305,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         placeholders: dict[str, str] = {}
         if user_input is not None:
             values = _normalised(user_input)
-            found = _general_errors(self.hass, values)
+            stored = {name for key in _RECIPIENT_KEYS for name in self._current[key]}
+            found = _general_errors(self.hass, values, stored)
             if not found:
                 self._pending.update(values)
                 return await self.async_step_reminders()

@@ -370,6 +370,56 @@ async def test_options_general_step_errors(
     assert result["step_id"] == "reminders"
 
 
+async def test_options_general_step_accepts_stored_recipients_whose_service_is_gone(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A recipient or fallback already stored is kept even if its service is not registered now (the app may be off)."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"], "fallback_recipients": ["phantom"]}))
+
+    # Typed with the prefix and another case, the stored name is still recognised.
+    result = await _step(
+        hass,
+        await _options(hass),
+        {**GENERAL, "recipients": ["alice", "notify.Ghost"], "fallback_recipients": ["phantom"], "expiry_hours": 1},
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reminders"
+    assert not result.get("errors")
+
+
+@pytest.mark.parametrize(
+    ("general", "field", "service"),
+    [
+        ({"recipients": ["alice", "ghost", "newbie"]}, "recipients", "newbie"),
+        ({"recipients": ["alice", "ghost"], "fallback_recipients": ["phantom", "newbie"]}, "fallback_recipients", None),
+    ],
+    ids=["new_recipient", "new_fallback"],
+)
+async def test_options_general_step_checks_only_the_services_newly_added(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    general: dict[str, Any],
+    field: str,
+    service: str | None,
+) -> None:
+    """With stored services that are gone, a newly typed unknown service is still refused, alone."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"], "fallback_recipients": ["phantom"]}))
+
+    result = await _step(hass, await _options(hass), {**GENERAL, **general})
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+    assert result["errors"] == {field: "unknown_service"}
+    if service is not None:
+        assert result["description_placeholders"]["service"] == service
+    assert _suggested(result)["recipients"] == general["recipients"]
+
+
 @pytest.mark.parametrize("field", ["expiry_hours", "missed_expiry_hours"])
 @pytest.mark.parametrize("value", [0.05, 169])
 async def test_options_hours_out_of_range_are_refused_by_the_form(
