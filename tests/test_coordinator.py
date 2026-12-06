@@ -900,6 +900,7 @@ async def test_second_delivery_raising_keeps_the_first_one_and_raises_after_the_
 
     with patch(f"{COORDINATOR_LOGGER}.async_send", new=flaky_send):
         await coordinator.async_refresh()
+    await hass.async_block_till_done()
 
     assert len(calls) == 2
     assert [message.message for message in notify.to("alice")] == [calls[0]]
