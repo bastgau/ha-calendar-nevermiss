@@ -11,19 +11,18 @@
         },
         "data_description": {
           "calendar_entity": "L'entité agenda dont les événements sont notifiés. Un notificateur par agenda.",
-          "recipients": "Services notify qui reçoivent les rappels, par leur nom sans le préfixe notify (par exemple mobile_app_pixel). Saisissez un nom pour en ajouter un qui n'est pas listé.",
-          "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement. Un service ne peut pas être à la fois destinataire et de secours."
+          "recipients": "Services notify qui reçoivent les rappels. Choisissez-en un dans la liste, puis utilisez le bouton d'ajout pour le suivant. Seuls les services notify existants sont proposés.",
+          "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisis dans la liste comme les destinataires. Un service ne peut pas être à la fois destinataire et de secours."
         }
       }
     },
     "error": {
       "no_recipients": "Choisissez au moins un destinataire.",
-      "invalid_service": "« {service} » n'est pas un nom de service notify valide (lettres, chiffres et _ uniquement).",
-      "unknown_service": "Le service notify.{service} n'existe pas.",
       "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours."
     },
     "abort": {
-      "already_configured": "Cet agenda a déjà un notificateur."
+      "already_configured": "Cet agenda a déjà un notificateur.",
+      "no_notify_services": "Aucun service notify n'est disponible. Configurez d'abord une intégration qui en fournit un (par exemple l'application mobile), puis ajoutez de nouveau le notificateur."
     }
   },
   "options": {
@@ -41,24 +40,22 @@
       },
       "general": {
         "title": "Général",
-        "description": "Les destinataires, la durée pendant laquelle un rappel est réessayé, et l'envoi de plusieurs rappels dus en même temps.",
+        "description": "Les destinataires, la durée pendant laquelle un rappel et un avis manqué sont réessayés, et le regroupement des messages.",
         "data": {
           "recipients": "Destinataires",
           "fallback_recipients": "Destinataires de secours",
           "expiry_minutes": "Expiration",
           "missed_enabled": "Avis manqués",
           "missed_expiry_minutes": "Durée de vie de l'avis manqué",
-          "group": "Grouper les messages",
-          "catch_up": "Rattrapage"
+          "group": "Grouper les messages"
         },
         "data_description": {
-          "recipients": "Services notify qui reçoivent les rappels, par leur nom sans le préfixe notify. Saisissez un nom pour en ajouter un qui n'est pas listé.",
-          "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement.",
+          "recipients": "Services notify qui reçoivent les rappels. Choisissez-en un dans la liste, puis utilisez le bouton d'ajout pour le suivant. La liste propose les services notify existants et ceux déjà enregistrés, même si leur service n'est pas disponible en ce moment.",
+          "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisis dans la liste comme les destinataires. Un service ne peut pas être à la fois destinataire et de secours.",
           "expiry_minutes": "Durée pendant laquelle un rappel est réessayé chaque minute après son échéance. Écrivez une durée avec une unité, de 6min à 7j, par exemple 15min, 2h ou 1j. Un nombre seul est refusé.",
           "missed_enabled": "Envoyer un avis quand le début d'un événement n'a pas pu être notifié. Chaque type d'événement notifié doit alors avoir son « Rappel au début » (événements horaires) ou son « Rappel le jour même » (événements de journée entière) : cochez-le dans sa page de rappels avant d'activer cette option. Désactiver cette option supprime les avis en file d'attente et pas encore envoyés.",
           "missed_expiry_minutes": "Durée pendant laquelle un avis manqué est réessayé, écrite comme l'expiration, par exemple 12h ou 1j (un jour).",
-          "group": "Envoyer un message par destinataire qui regroupe les rappels dus de plusieurs événements, au lieu d'un message par événement.",
-          "catch_up": "Que faire quand plusieurs rappels d'un même événement sont dus en même temps, par exemple après une panne."
+          "group": "Envoyer un message par destinataire qui regroupe les rappels dus de plusieurs événements, au lieu d'un message par événement."
         }
       },
       "reminders": {
@@ -118,8 +115,6 @@
     },
     "error": {
       "no_recipients": "Choisissez au moins un destinataire.",
-      "invalid_service": "« {service} » n'est pas un nom de service notify valide (lettres, chiffres et _ uniquement).",
-      "unknown_service": "Le service notify.{service} n'existe pas.",
       "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours.",
       "invalid_duration": "Cette durée est illisible. Écrivez un nombre suivi d'une unité, sans signe, par exemple 15min, 2h, 1h30 ou 1j. Un nombre seul n'est pas accepté.",
       "invalid_expiry": "La durée doit être comprise entre {min} et {max}. Exemples : 15min, 2h, 1j.",
@@ -275,12 +270,6 @@
           "name": "Texte",
           "description": "Le message envoyé. Les marqueurs listés dans la description de la page sont remplacés."
         }
-      }
-    },
-    "catch_up": {
-      "options": {
-        "latest_only": "Dernier rappel seulement",
-        "all": "Tous les rappels dus"
       }
     },
     "reminders": {

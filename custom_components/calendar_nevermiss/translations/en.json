@@ -11,19 +11,18 @@
         },
         "data_description": {
           "calendar_entity": "The calendar entity whose events are notified. One notifier per calendar.",
-          "recipients": "Notify services that receive the reminders, by name without the notify. prefix (for example mobile_app_pixel). Type a name to add one that is not listed.",
-          "fallback_recipients": "Optional. Notify services that are told at once when a recipient could not be notified of the start of an event. A service cannot be both a recipient and a fallback."
+          "recipients": "Notify services that receive the reminders. Choose one in the list, then use the add button for the next one. Only the notify services that exist are listed.",
+          "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event, chosen in the list like the recipients. A service cannot be both a recipient and a fallback."
         }
       }
     },
     "error": {
       "no_recipients": "Choose at least one recipient.",
-      "invalid_service": "\"{service}\" is not a valid notify service name (letters, digits and _ only).",
-      "unknown_service": "The service notify.{service} does not exist.",
       "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient."
     },
     "abort": {
-      "already_configured": "This calendar already has a notifier."
+      "already_configured": "This calendar already has a notifier.",
+      "no_notify_services": "No notify service is available. Set up an integration that provides one (for example the mobile app), then add the notifier again."
     }
   },
   "options": {
@@ -41,24 +40,22 @@
       },
       "general": {
         "title": "General",
-        "description": "Recipients, how long a reminder is retried, and how several due reminders are sent.",
+        "description": "Recipients, how long a reminder and a missed notice are retried, and how the messages are grouped.",
         "data": {
           "recipients": "Recipients",
           "fallback_recipients": "Fallback recipients",
           "expiry_minutes": "Expiry",
           "missed_enabled": "Missed notices",
           "missed_expiry_minutes": "Missed notice lifetime",
-          "group": "Group the messages",
-          "catch_up": "Catch-up"
+          "group": "Group the messages"
         },
         "data_description": {
-          "recipients": "Notify services that receive the reminders, by name without the notify. prefix. Type a name to add one that is not listed.",
-          "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event.",
+          "recipients": "Notify services that receive the reminders. Choose one in the list, then use the add button for the next one. The list shows the notify services that exist and the ones already saved, even when their service is not registered right now.",
+          "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event, chosen in the list like the recipients. A service cannot be both a recipient and a fallback.",
           "expiry_minutes": "How long a reminder is retried every minute after it was due. Write a duration with a unit, from 6min to 7d, for example 15min, 2h or 1d. A bare number is refused.",
           "missed_enabled": "Send a notice when the start of an event could not be notified. Each kind of event that is notified then needs its \"Reminder at the start\" (timed events) or \"Reminder on the day\" (all-day events): tick it on its reminders page before turning this on. Turning it off drops the notices that are queued and not yet sent.",
           "missed_expiry_minutes": "How long a missed notice is retried, written like the expiry, for example 12h or 1d (one day).",
-          "group": "Send one message per recipient that groups the due reminders of several events, instead of one message per event.",
-          "catch_up": "What to send when several reminders of one event are due at once, for example after an outage."
+          "group": "Send one message per recipient that groups the due reminders of several events, instead of one message per event."
         }
       },
       "reminders": {
@@ -118,8 +115,6 @@
     },
     "error": {
       "no_recipients": "Choose at least one recipient.",
-      "invalid_service": "\"{service}\" is not a valid notify service name (letters, digits and _ only).",
-      "unknown_service": "The service notify.{service} does not exist.",
       "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient.",
       "invalid_duration": "This duration cannot be read. Write a number followed by a unit, without a sign, for example 15min, 2h, 1h30 or 1d. A bare number is not accepted.",
       "invalid_expiry": "The duration must be between {min} and {max}. Examples: 15min, 2h, 1d.",
@@ -275,12 +270,6 @@
           "name": "Text",
           "description": "The message sent. The markers listed in the description of the page are replaced."
         }
-      }
-    },
-    "catch_up": {
-      "options": {
-        "latest_only": "Latest reminder only",
-        "all": "Every due reminder"
       }
     },
     "reminders": {

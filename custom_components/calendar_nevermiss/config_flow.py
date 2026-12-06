@@ -38,7 +38,6 @@ from .const import (
     CONF_ALL_DAY_REMINDERS,
     CONF_ALL_DAY_TIME,
     CONF_CALENDAR_ENTITY,
-    CONF_CATCH_UP,
     CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
     CONF_GROUP,
@@ -63,11 +62,10 @@ from .const import (
     ITEM_DAYS,
     ITEM_OFFSET,
     ITEM_TEXT,
-    CatchUp,
     KindMode,
 )
 from .i18n import async_load_default_texts
-from .models import DefaultTexts, default_options, normalize_service_names, strip_defaults
+from .models import DefaultTexts, default_options, service_names, strip_defaults
 from .sender import available_notify_services
 from .templates import KNOWN_MARKERS
 from .validation import (
@@ -89,13 +87,9 @@ from .validation import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Mapping
 
-    from homeassistant.core import HomeAssistant
     from homeassistant.helpers.selector import Selector
-
-# The only error code that needs Home Assistant (the notify services that exist); the others come from validation.py.
-ERROR_UNKNOWN_SERVICE: Final = "unknown_service"
 
 _STEP_INIT: Final = "init"  # the menu: the options flow always starts at init
 _STEP_GENERAL: Final = "general"
@@ -120,19 +114,20 @@ _EXPIRY_DEFAULTS: Final = {
 
 
 def _service_selector(options: list[str]) -> Selector[Any]:
-    """Build the selector of notify service names.
+    """Build the pick list of notify services: choose one, then add the next; no free typing.
 
-    No dedicated notify selector exists, so a dropdown of the services that exist, plus free typing.
+    No dedicated notify selector exists, so a multiple dropdown of the offered names. Without ``custom_value`` the
+    selector itself refuses a name that is not offered.
 
     Args:
-        options (list[str]): The names to propose.
+        options (list[str]): The names to offer, sorted.
 
     Returns:
-        Selector[Any]: A multiple-choice dropdown that accepts custom values.
+        Selector[Any]: A multiple-choice dropdown limited to the offered names.
 
     """
     return SelectSelector(  # pyright: ignore[reportUnknownVariableType]
-        SelectSelectorConfig(options=options, multiple=True, custom_value=True, mode=SelectSelectorMode.DROPDOWN)
+        SelectSelectorConfig(options=options, multiple=True, mode=SelectSelectorMode.DROPDOWN)
     )
 
 
@@ -201,42 +196,18 @@ def _expiry_texts(options: Mapping[str, Any]) -> dict[str, str]:
     return texts
 
 
-def _normalised(user_input: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the submitted values with the recipient lists normalised.
+def _with_recipient_lists(user_input: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the submitted values with the recipient lists in stored shape.
 
     Args:
         user_input (Mapping[str, Any]): The submitted values.
 
     Returns:
-        dict[str, Any]: A copy where ``recipients`` and ``fallback_recipients`` are lists of normalised names; an
-        absent fallback list becomes empty.
+        dict[str, Any]: A copy where ``recipients`` and ``fallback_recipients`` are lists of service names (see
+        ``service_names``); an absent fallback list becomes empty.
 
     """
-    return {**user_input, **{key: normalize_service_names(user_input.get(key)) for key in _RECIPIENT_KEYS}}
-
-
-def _general_errors(hass: HomeAssistant, values: Mapping[str, Any], stored: Collection[str] = ()) -> list[FieldError]:
-    """Validate the recipients (and the expiry fields when present), including the existence of the services.
-
-    Args:
-        hass (HomeAssistant): The Home Assistant instance.
-        values (Mapping[str, Any]): The submitted values, recipients already normalised.
-        stored (Collection[str]): Service names already stored in the options, whose existence is not checked: a service
-        may be unregistered right now (the options flow). Empty for a new notifier.
-
-    Returns:
-        list[FieldError]: The errors found. The existence errors come last, so for one field the other errors win.
-
-    """
-    errors = validate_general(values)
-    available = set(available_notify_services(hass))
-    errors.extend(
-        FieldError(key, ERROR_UNKNOWN_SERVICE, {"service": name})
-        for key in _RECIPIENT_KEYS
-        for name in values[key]
-        if name not in available and name not in stored
-    )
-    return errors
+    return {**user_input, **{key: service_names(user_input.get(key)) for key in _RECIPIENT_KEYS}}
 
 
 def _form_errors(errors: list[FieldError]) -> tuple[dict[str, str], dict[str, str]]:
@@ -284,21 +255,25 @@ class NeverMissConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for the calendar and the recipients.
 
-        The names are normalised and stored; every other option is absent, i.e. at its default, resolved at setup.
+        The recipients are chosen from the notify services that exist; with none, the flow aborts before the form. The
+        names are stored; every other option is absent, i.e. at its default, resolved at setup.
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
 
         Returns:
-            ConfigFlowResult: The form (with errors if any), an abort when the calendar already has a notifier, or the
-            new entry.
+            ConfigFlowResult: The form (with errors if any), an abort when no notify service exists or when the calendar
+            already has a notifier, or the new entry.
 
         """
+        services = available_notify_services(self.hass)
+        if not services:
+            return self.async_abort(reason="no_notify_services")
         errors: dict[str, str] = {}
         placeholders: dict[str, str] = {}
         if user_input is not None:
-            values = _normalised(user_input)
-            found = _general_errors(self.hass, values)
+            values = _with_recipient_lists(user_input)
+            found = validate_general(values)
             if not found:
                 calendar: str = values[CONF_CALENDAR_ENTITY]
                 await self.async_set_unique_id(calendar)
@@ -311,7 +286,6 @@ class NeverMissConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             errors, placeholders = _form_errors(found)
 
-        services = available_notify_services(self.hass)
         schema = probatio.Schema(
             {
                 probatio.Required(CONF_CALENDAR_ENTITY): EntitySelector(EntitySelectorConfig(domain=CALENDAR_DOMAIN)),
@@ -402,7 +376,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         return self.async_show_menu(step_id=_STEP_INIT, menu_options=list(_MENU_OPTIONS))
 
     async def async_step_general(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Edit the recipients, the expiries, the "missed" notices, the grouping and the catch-up mode.
+        """Edit the recipients, the expiries, the "missed" notices and the grouping.
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
@@ -415,9 +389,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         errors: dict[str, str] = {}
         placeholders: dict[str, str] = {}
         if user_input is not None:
-            values = _normalised(user_input)
-            stored = {name for key in _RECIPIENT_KEYS for name in self._current[key]}
-            found = _general_errors(self.hass, values, stored)
+            values = _with_recipient_lists(user_input)
+            found = validate_general(values)
             if not found:
                 options = self._general_options(values)
                 found = validate_missed_enabled({**self._effective(), **options})
@@ -460,13 +433,6 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 probatio.Required(CONF_MISSED_ENABLED): BooleanSelector(),
                 probatio.Required(CONF_MISSED_EXPIRY_MINUTES): TextSelector(),
                 probatio.Required(CONF_GROUP): BooleanSelector(),
-                probatio.Required(CONF_CATCH_UP): SelectSelector(
-                    SelectSelectorConfig(
-                        options=[mode.value for mode in CatchUp],
-                        mode=SelectSelectorMode.LIST,
-                        translation_key=CONF_CATCH_UP,
-                    )
-                ),
             }
         )
         return self.async_show_form(
