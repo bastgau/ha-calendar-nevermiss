@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from custom_components.calendar_nevermiss.const import DOMAIN, CatchUp, KindMode, Outcome
+from custom_components.calendar_nevermiss.const import DOMAIN, KindMode, Outcome
 from custom_components.calendar_nevermiss.models import (
     AllDayRule,
     CalendarEventData,
@@ -59,7 +59,6 @@ BASE_CONFIG = NotifierConfig(
     missed_expiry_minutes=1440,
     missed_enabled=True,
     group=False,
-    catch_up=CatchUp.LATEST_ONLY,
     title_text="{calendar_name}",
     ongoing_text="ongoing",
     past_text="past",
