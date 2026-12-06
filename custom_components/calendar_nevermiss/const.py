@@ -47,6 +47,13 @@ ITEM_OFFSET: Final = "offset"
 ITEM_DAYS: Final = "days"
 ITEM_TEXT: Final = "text"
 
+# Form-only fields of the reminder pages (never stored keys): the start reminder is set by a box and its text, outside
+# the list, and folded into the stored rules as the entry at offset 0 (timed) or at 0 days (all-day).
+FORM_START_REMINDER: Final = "start_reminder"
+FORM_START_TEXT: Final = "start_text"
+FORM_SAME_DAY_REMINDER: Final = "same_day_reminder"
+FORM_SAME_DAY_TEXT: Final = "same_day_text"
+
 
 class KindMode(StrEnum):
     """What to do with one kind of events (timed or all-day).
