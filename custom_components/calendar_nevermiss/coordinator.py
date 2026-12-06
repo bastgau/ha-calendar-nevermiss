@@ -115,6 +115,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         _last_read_ok (bool): Whether the calendar read of the last pass succeeded.
         _read_failing (bool): True during a streak of failed reads, so the warning is logged once per streak.
         _plan_failing (bool): True during a streak of passes whose planning raised, so it is logged once per streak.
+        _log_ignored_failing (bool): True during a streak of ignored-events logging failures, logged once per streak.
         _pass_failing (bool): True during a streak of passes that failed unexpectedly, so it is logged once per streak.
         _ignored_logged (set[str]): The keys of the ignored events already logged; in memory only, cleared on unload.
         _stopping (bool): True once the timers are cancelled; nothing is started after that.
@@ -153,6 +154,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         self._last_read_ok = True
         self._read_failing = False
         self._plan_failing = False
+        self._log_ignored_failing = False
         self._pass_failing = False
         self._ignored_logged: set[str] = set()
         self._stopping = False
@@ -351,8 +353,30 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             _LOGGER.info("The calendar %s is readable again", self._config.calendar_entity_id)
             self._read_failing = False
         self._plan_failing = False
-        self._log_ignored(events, tz)
+        self._log_ignored_safely(events, tz)
         return steps, window
+
+    def _log_ignored_safely(self, events: list[CalendarEventData], tz: tzinfo) -> None:
+        """Log the ignored events, never letting a failure of this logging reach the pass.
+
+        The steps are already planned: a problem here is neither a failed read nor a failed plan. An unexpected error is
+        logged once per streak of passes; ``CancelledError`` is not an ``Exception`` and keeps propagating.
+
+        Args:
+            events (list[CalendarEventData]): The events read from the calendar.
+            tz (tzinfo): The time zone of Home Assistant.
+
+        """
+        try:
+            self._log_ignored(events, tz)
+        except Exception:  # pylint: disable=broad-exception-caught
+            if not self._log_ignored_failing:
+                _LOGGER.exception(
+                    "Unexpected error while logging the ignored events of %s", self._config.calendar_entity_id
+                )
+            self._log_ignored_failing = True
+        else:
+            self._log_ignored_failing = False
 
     def _log_ignored(self, events: list[CalendarEventData], tz: tzinfo) -> None:
         """Log, at info level, the events of an ignored kind whose "log ignored events" option is on.
