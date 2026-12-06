@@ -38,11 +38,10 @@ from .const import (
     EVENT_FAILED,
     EVENT_SENT,
     MESSAGE_MAX_LEN,
-    TITLE_MAX_LEN,
 )
 from .planner import build_steps, choose_text, event_status, ignored_events, read_window
 from .sender import async_send
-from .templates import build_context, render, truncate
+from .templates import build_context, render, render_message, render_title, truncate
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -506,7 +505,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             lines.append(render(self._config.missed_text, context))
         if not lines:
             return None
-        title = truncate(render(self._config.title_text, title_context), TITLE_MAX_LEN)
+        title = render_title(self._config.title_text, title_context)
         return title, truncate("\n".join(lines), MESSAGE_MAX_LEN)
 
     def _calendar_name(self) -> str:
@@ -662,8 +661,8 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
 
         """
         context = {"calendar_name": self._calendar_name()}
-        title = truncate(render(self._defaults.test_title, context), TITLE_MAX_LEN)
-        message = truncate(render(self._defaults.test_message, context), MESSAGE_MAX_LEN)
+        title = render_title(self._defaults.test_title, context)
+        message = render_message(self._defaults.test_message, context)
         recipients = list(dict.fromkeys((*self._config.recipients, *self._config.fallback_recipients)))
         results = await asyncio.gather(*(async_send(self.hass, name, title, message) for name in recipients))
         return {
