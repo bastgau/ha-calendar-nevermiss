@@ -4,7 +4,9 @@ Status: design, no code written yet. Revision 2 (2026-12-05): owner answers to t
 (expiry in hours, default texts in the HA language, `{missed_by}` marker). Revision 3 (2026-12-05): review of the
 pure modules — outage read window (7), UTC normalisation (2, 4), `DISMISSED` versus `CANCELLED` (3, 10.1, 16), notices
 skipped behind a later step (10.2), `missed_enabled` off drops notices (5.3), notices for ended events (10.4), recipient
-name normalisation and `invalid_service` (9, 13, 18); owner decisions F3, F7, F8 (23). Source of requirements: `docs/plan.md`
+name normalisation and `invalid_service` (9, 13, 18); owner decisions F3, F7, F8 (23). Revision 4 (2026-12-06): stored
+data written by a newer version — `ConfigEntryError` plus a fixable Repairs issue whose fix flow purges the file
+(fact 0.1.7, sections 2, 3, 5.3, 14.1, 18, 19, 21, 22 item 13, 23). Source of requirements: `docs/plan.md`
 (owner, French) and the fixed decisions in `CLAUDE.md`, which win where they differ from the plan. Domain:
 `calendar_nevermiss`. Pinned Home Assistant: `homeassistant==2026.11.2` (`pyproject.toml`), minimum `2026.11.0`
 (`hacs.json`, `.copier-answers.yml`).
@@ -39,6 +41,23 @@ on GitHub instead (same text). Core sources were read at the pinned tag:
 | `hf/transl`  | https://raw.githubusercontent.com/home-assistant/core/2026.11.2/script/hassfest/translations.py                                             |
 | `core_cfg`   | https://raw.githubusercontent.com/home-assistant/core/2026.11.2/homeassistant/core_config.py                                                |
 | `py/dt`      | https://raw.githubusercontent.com/python/cpython/3.13/Doc/library/datetime.rst (source of docs.python.org `datetime`)                       |
+| `hf/deps`    | https://raw.githubusercontent.com/home-assistant/core/2026.11.2/script/hassfest/dependencies.py                                             |
+
+Revision 4 sources were read in the **installed** packages (`.venv/lib/python3.14/site-packages/`, `homeassistant`
+and `pytest-homeassistant` 2026.11.2, the pinned versions), on 2026-12-06:
+
+| Short name  | File (under `site-packages/`)                                                        |
+| ----------- | ------------------------------------------------------------------------------------ |
+| `v/ir`      | `homeassistant/helpers/issue_registry.py`                                            |
+| `v/rep`     | `homeassistant/components/repairs/__init__.py`                                       |
+| `v/rep-ih`  | `homeassistant/components/repairs/issue_handler.py`                                  |
+| `v/rep-m`   | `homeassistant/components/repairs/models.py`                                         |
+| `v/ip`      | `homeassistant/helpers/integration_platform.py` (`LazyIntegrationPlatforms`)         |
+| `v/ce`      | `homeassistant/config_entries.py`                                                    |
+| `v/storage` | `homeassistant/helpers/storage.py`                                                   |
+| `v/front`   | `homeassistant/components/frontend/manifest.json`                                    |
+| `v/pt-rep`  | `pytest_homeassistant/components/repairs/__init__.py`                                |
+| `v/pt-com`  | `pytest_homeassistant/common.py` (`mock_storage`), `pytest_homeassistant/plugins.py` |
 
 ### 0.1 Facts that change the plan
 
@@ -78,6 +97,51 @@ on GitHub instead (same text). Core sources were read at the pinned tag:
    `hass.config.language` is a `str`, default `"en"` [VERIFIED: `core_cfg`].
 6. **`NumberSelector` returns a `float`, accepts `step="any"`, checks only `min`/`max` (inclusive) and does not round
    to the step** [VERIFIED: `h/selector`]. The hour fields (section 13) rely on this.
+7. **A config entry in error can still offer a fix through Repairs** (revision 4, section 14.1).
+   - `Store.async_load` raises `UnsupportedStorageVersionError(key, found_version, max_readable_version)` when the
+     file's major `version` is above `max_readable_version` (default: the store's own `version`) [VERIFIED: `v/storage`].
+     Our setup turns it into `ConfigEntryError`; the entry ends in `SETUP_ERROR`, has no entities and is not retried
+     [VERIFIED: `v/ce`, `ConfigEntry.async_setup`]. The component itself stays loaded, because `async_setup` returned
+     True before any entry was set up [DEDUCED from the setup order].
+   - `ir.async_create_issue(hass, domain, issue_id, *, breaks_in_ha_version=None, config_entry_id=None, data=None,
+is_fixable, is_persistent=False, issue_domain=None, learn_more_url=None, severity, translation_key,
+translation_placeholders=None) -> None` is a `@callback`; `data` is `dict[str, str | int | float | None] | None`;
+     creating an existing issue replaces it, and an event fires only if something changed; `config_entry_id` must be
+     a known entry, or it raises `HomeAssistantError` [VERIFIED: `v/ir`]. `ir.async_delete_issue(hass, domain,
+issue_id)` is a `@callback`; deleting an issue that does not exist is not an error [VERIFIED: `v/ir`].
+   - **Issues linked by `config_entry_id` are deleted when the entry is removed**:
+     `ConfigEntries.async_remove` runs `_async_remove` (which calls the integration's `async_remove_entry`) and then
+     `_async_clean_up`, which calls `ir.async_get(hass).async_clear_config_entry(entry_id)`. Such issues are also
+     hidden while the entry is disabled [VERIFIED: `v/ce`, `v/ir`].
+   - A non-persistent issue (`is_persistent=False`) is saved with only its id, domain, entry id, creation time and
+     dismissed version. It does not keep `data`, `is_fixable`, `severity`, the translation key or the placeholders
+     across a restart [VERIFIED: `IssueEntry.to_json`, `v/ir`]. We do not need them to: setup runs again at every
+     start and creates the issue again.
+   - Repairs platform: a module `<domain>/repairs.py` with `async def async_create_fix_flow(hass, issue_id, data) ->
+RepairsFlow` (`RepairsProtocol`) [VERIFIED: `v/rep-m`]. It is loaded lazily by `LazyIntegrationPlatforms`, and
+     only for an integration listed in `hass.config.top_level_components` [VERIFIED: `v/ip`]. `RepairsFlowManager.async_create_flow` refuses an issue that is
+     missing or not fixable (`UnknownStep`), calls `async_create_fix_flow(hass, issue_id, issue.data)`, then sets
+     `flow.data = issue.data`. With no repairs platform it uses `ConfirmRepairFlow` [VERIFIED: `v/rep-ih`].
+     `async_finish_flow` **deletes the issue when the flow ends with anything but an abort** [VERIFIED: `v/rep-ih`].
+   - `ConfirmRepairFlow(RepairsFlow)`: `async_step_init` → `async_step_confirm`; without input it shows the form
+     `step_id="confirm"` with an empty schema and `description_placeholders` = the issue's
+     `translation_placeholders`; with input it returns `self.async_create_entry(data={})` [VERIFIED: `v/rep-ih`].
+     `RepairsFlow.issue_id` reads `context["issue_id"]`; `async_abort(reason=..., description_placeholders=...)` is
+     available [VERIFIED: `v/rep-m`]. `ConfirmRepairFlow`, `RepairsFlow` and `repairs_flow_manager(hass)` are exported by
+     `homeassistant.components.repairs` [VERIFIED: `v/rep`].
+   - Reload of an entry in `SETUP_ERROR`: `async_schedule_reload(entry_id)` runs `async_reload` in a task (the
+     documented choice when an integration reloads itself). Unloading an entry that is recoverable but not loaded
+     only sets `NOT_LOADED` and does not call our `async_unload_entry`; then setup runs again
+     [VERIFIED: `v/ce`, `ConfigEntry.async_unload`, `ConfigEntries.async_reload`].
+   - `Store.async_remove()` cancels pending writes, invalidates the storage cache and deletes the file. A missing
+     file is not an error (`FileNotFoundError` suppressed). It does not read the file, so it works on a file of any
+     version [VERIFIED: `v/storage`].
+   - hassfest translation schema for `issues.<key>`: `title` is required; `description` and `fix_flow` are
+     `Exclusive(..., "fixable")`, and at least one of them is required. `fix_flow` follows the data-entry schema:
+     `step` is required, `abort` and `error` are optional [VERIFIED: `hf/transl`]. hassfest's dependency check lets a
+     file named `repairs.py` import `homeassistant.components.repairs` without `repairs` in the manifest
+     `dependencies` (rule: the file name equals the referenced domain) [VERIFIED: `hf/deps`]. `frontend` depends on
+     `repairs` [VERIFIED: `v/front`], so the Repairs panel exists whenever the UI does.
 
 ## 1. Goal and scope
 
@@ -96,8 +160,9 @@ restarts. Entities, four actions, three bus events, diagnostics, `en` and `fr` t
 - Jinja templates: fixed decision, simple `{marker}` substitution only.
 - A bundled client package: there is no external service; the "boundary" is Home Assistant's own action bus, isolated
   in `calendar_reader.py` and `sender.py`.
-- Repairs issues, reconfigure flow, device triggers, quality-scale file: not needed for the requirements; can come
-  later without changing the core design.
+- Repairs issues other than the one for stored data written by a newer version (14.1, owner decision from the
+  coordinator review). Also out: reconfigure flow, device triggers and the quality-scale file. The requirements do
+  not need them, and they can come later without changing the core design.
 
 ## 2. Module map and dependency direction
 
@@ -123,6 +188,7 @@ custom_components/calendar_nevermiss/
   services.py         HA   action schemas and handlers (registered from async_setup)
   services.yaml
   diagnostics.py      HA
+  repairs.py          HA   fix flow of the "stored data from a newer version" issue: purge the file, reload (14.1)
   strings.json, translations/en.json, translations/fr.json
 ```
 
@@ -147,6 +213,8 @@ Rules:
   pure code receives the resulting `DefaultTexts` as an argument. `catchup` may import `planner` (for `is_start_step`, `event_status`) and `models`; `planner` imports
   `models` and `const`; nothing imports `catchup` except `coordinator`.
 - Platforms, `services.py` and `diagnostics.py` only talk to the coordinator (via `entry.runtime_data`).
+- `repairs.py` imports `const` and `store` only, never the coordinator. An entry in error has no runtime data.
+  `__init__.py` does not import `repairs.py`: it uses `homeassistant.helpers.issue_registry` and the ids in `const`.
 
 ## 3. `const.py`
 
@@ -211,6 +279,11 @@ EVENT_SENT = f"{DOMAIN}_sent"; EVENT_FAILED = f"{DOMAIN}_failed"; EVENT_EXPIRED 
 SERVICE_RUN_NOW = "run_now"; SERVICE_RESEND = "resend"; SERVICE_CLEAR_QUEUE = "clear_queue"
 SERVICE_TEST_NOTIFICATION = "test_notification"
 EXCLUDED_NOTIFY_SERVICES = frozenset({"send_message"})   # entity-targeted, needs entity_id
+
+# Repairs (section 14.1); pure, so __init__.py and repairs.py share them without importing each other
+ISSUE_UNSUPPORTED_STORAGE: Final = "unsupported_storage_version"   # issue translation key and issue id prefix
+ISSUE_DATA_ENTRY_ID: Final = "entry_id"                            # key in the issue's data
+def unsupported_storage_issue_id(entry_id: str) -> str: ...        # f"{ISSUE_UNSUPPORTED_STORAGE}_{entry_id}"
 ```
 
 `notify` service names `notify`, `send_message`, `persistent_notification` exist in `notify/const.py`
@@ -632,6 +705,13 @@ dropped, own and fallback alike (decision F7): turning the option off in the opt
 idempotent, so it also runs harmlessly at every restart. Dropped items and notices get no notice, no ledger entry and
 no bus event; `apply_config` logs at info the number dropped. Turning the option back on does not resurrect them
 (their start steps are already `EXPIRED` in the ledger) [DEDUCED from 10.1 rule 2].
+
+**A file written by a newer version** (major `version` > `STORAGE_VERSION`): `Store.async_load` raises
+`UnsupportedStorageVersionError` (fact 0.1.7), and `NeverMissStore.async_load` lets it propagate. Setup must **not**
+fall back to an empty state. The next save would overwrite a file that the newer version can still read. Setup
+raises `ConfigEntryError` and opens a fixable Repairs issue whose fix deletes the file (section 14.1). A newer
+**minor** version is not an error: Store keeps the data when `_async_migrate_func` raises `NotImplementedError` for
+a minor-only difference (comment in `store.py`, [VERIFIED earlier: `h/storage`]).
 
 ## 6. The one-minute loop (`coordinator.py`)
 
@@ -1230,7 +1310,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: NeverMissConfigEntry) -
 `async_setup_entry`: `defaults = await i18n.async_load_default_texts(hass)` (4.4); `config =
 NotifierConfig.from_entry(entry.data, entry.options, defaults)`; the coordinator keeps `defaults` for
 `test_notification`; `store = NeverMissStore(...)`;
-`state = await store.async_load(tz)`; `catchup.apply_config(state, config)`; build the coordinator,
+`state = await store.async_load(tz)`. If it raises `UnsupportedStorageVersionError`, create the issue, then raise
+`ConfigEntryError` (14.1). If it succeeds, `ir.async_delete_issue(hass, DOMAIN,
+unsupported_storage_issue_id(entry.entry_id))` (a no-op when there is no issue). Then
+`catchup.apply_config(state, config)`; build the coordinator,
 `coordinator.async_set_updated_data(snapshot)` (entities have data before the first pass); `entry.runtime_data =
 coordinator`; `await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)` [VERIFIED signature: `ce`];
 `coordinator.async_start()`. No `ConfigEntryNotReady`: nothing at setup depends on the calendar or notify services —
@@ -1239,7 +1322,115 @@ a missing calendar is a read failure handled by the loop, so the queue keeps ret
 `async_unload_entry`: `ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)` [VERIFIED: `ce`];
 timers are cancelled by `async_on_unload`; then `await coordinator.async_shutdown_save()` (waits for the lock, saves).
 
-`async_remove_entry`: `await async_remove_store(hass, entry.entry_id)`.
+`async_remove_entry`: if the entry is still loaded, `await coordinator.async_shutdown_save()` (as committed). Then
+`await async_remove_store(hass, entry.entry_id)`, then `ir.async_delete_issue(hass, DOMAIN,
+unsupported_storage_issue_id(entry.entry_id))`. The explicit delete does the same as Home Assistant's clean-up of
+linked issues, which runs just after `async_remove_entry` (fact 0.1.7). It keeps the rule visible in our code and
+testable without relying on that link.
+
+### 14.1 Stored data from a newer version: Repairs issue and purge (`__init__.py`, `repairs.py`)
+
+**Why Repairs.** The owner wants a button that purges the stored data (decision "coordinator review"). An entry in
+`SETUP_ERROR` has no entities, so no `button` entity can exist. The `ConfigEntryError` message is only text on the
+integration card. A fixable Repairs issue is the documented way to offer an action for an entry that cannot start
+[VERIFIED mechanism: fact 0.1.7]. This confirms the deduced mechanism of `CLAUDE.md`.
+
+**When.** Only for `UnsupportedStorageVersionError` at setup. A corrupt file is already handled by Store: it renames
+the file, opens its own issue and returns `None`, which gives an empty state (section 19). A newer minor version
+loads normally (5.3).
+
+**Setup (in `async_setup_entry`, replacing the bare re-raise that is committed now):**
+
+```python
+store = NeverMissStore(hass, entry.entry_id)
+try:
+    state = await store.async_load(dt_util.get_default_time_zone())
+except UnsupportedStorageVersionError as err:
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        unsupported_storage_issue_id(entry.entry_id),
+        config_entry_id=entry.entry_id,            # hidden while disabled, cleared on removal (fact 0.1.7)
+        data={ISSUE_DATA_ENTRY_ID: entry.entry_id},
+        is_fixable=True,
+        is_persistent=False,                       # recreated at every setup attempt; nothing to keep across restarts
+        severity=ir.IssueSeverity.ERROR,
+        translation_key=ISSUE_UNSUPPORTED_STORAGE,
+        translation_placeholders={"title": entry.title, "storage_key": storage_key(entry.entry_id)},
+    )
+    raise ConfigEntryError(
+        translation_domain=DOMAIN,
+        translation_key="unsupported_storage_version",
+        translation_placeholders={"storage_key": storage_key(entry.entry_id)},
+    ) from err
+ir.async_delete_issue(hass, DOMAIN, unsupported_storage_issue_id(entry.entry_id))
+```
+
+- The issue is created **before** the raise, because nothing in our code runs after it.
+- One issue per entry. The id contains the `entry_id`, so two notifiers in error give two issues, and the user sees
+  which one from the `{title}` placeholder (the entry title = the calendar name).
+- The issue `data` carries the `entry_id` because `async_create_fix_flow` receives `data` but not the entry
+  (fact 0.1.7). The id prefix is not parsed back. `data` is the single source.
+- `breaks_in_ha_version` and `learn_more_url` are left out: they do not apply.
+- **Deleted** when setup gets past the load (the user installed the newer version again, or purged), in
+  `async_remove_entry`, and by Home Assistant's own clean-up of linked issues. The fix flow also deletes it when it
+  finishes (Repairs does this for any non-abort result, fact 0.1.7).
+
+**`repairs.py`:**
+
+```python
+from homeassistant.components.repairs import ConfirmRepairFlow, RepairsFlow, RepairsFlowResult   # all exported (v/rep)
+from homeassistant.config_entries import ConfigEntryState
+
+class PurgeStorageRepairFlow(ConfirmRepairFlow):
+    """Confirm, then delete the stored data of one notifier and reload it."""
+
+    def __init__(self, entry_id: str | None) -> None: ...
+    async def async_step_confirm(self, user_input: dict[str, str] | None = None) -> RepairsFlowResult: ...
+
+async def async_create_fix_flow(
+    hass: HomeAssistant,
+    issue_id: str,
+    data: dict[str, str | int | float | None] | None,
+) -> RepairsFlow: ...
+```
+
+- `async_create_fix_flow`: if `issue_id` starts with `ISSUE_UNSUPPORTED_STORAGE`, return
+  `PurgeStorageRepairFlow(entry_id)`. Here `entry_id = data.get(ISSUE_DATA_ENTRY_ID)` when it is a `str`, else
+  `None`. Any other id cannot happen (it is the only fixable issue we create). For it, return a plain
+  `ConfirmRepairFlow()`, which just closes the issue, so the function never raises.
+- `async_step_confirm(user_input)`:
+  - `user_input is None`: return `await super().async_step_confirm(None)`. The base class shows the `confirm` form
+    with the issue's placeholders (`{title}`, `{storage_key}`) [VERIFIED: `v/rep-ih`].
+  - With input:
+    1. Check the entry. `entry = self.hass.config_entries.async_get_entry(entry_id)` if `entry_id` is set, else
+       `None`. If `entry is None` or `entry.domain != DOMAIN`, return
+       `self.async_abort(reason="entry_not_found")`.
+    2. If `entry.state is not ConfigEntryState.SETUP_ERROR`, return `self.async_abort(reason="not_in_error")`. A
+       form opened earlier may be confirmed after the entry started again, and then the file holds live data that
+       must not be deleted. An abort keeps the issue, but setup has deleted it already in that case (fact 0.1.7).
+    3. Purge: `await async_remove_store(self.hass, entry.entry_id)`. The entry in error owns no `NeverMissStore`
+       with pending writes, because setup raised before building the coordinator.
+    4. `self.hass.config_entries.async_schedule_reload(entry.entry_id)`.
+    5. `return self.async_create_entry(data={})`. Repairs then deletes the issue (fact 0.1.7).
+  - Log at warning: "Purged the stored data of %s (written by a newer version)" with the entry title.
+- The reload sets the entry up from an empty state. If setup fails again for another reason, Home Assistant shows
+  that error. If the file came back with a newer version (impossible unless something wrote it again), the issue
+  comes back too.
+
+**What the purge loses (said in the confirm text).** The queue, the missed notices and the ledger. After the
+reload there is no `last_scan_at`, so the first pass is a first run (section 7): reminders still due within the
+normal read window are sent again, even if the newer version had already delivered them. There is no outage
+catch-up and there are no missed notices for the gap [DEDUCED from 7 and 10.1: an empty ledger skips nothing].
+Open question R1.
+
+**What the user sees.**
+
+- Integration card: the translated `ConfigEntryError` message (`exceptions.unsupported_storage_version`), updated
+  to point to Repairs.
+- Settings → Repairs: the issue `{title}: stored data from a newer version`, with a Submit button that opens the
+  confirm step.
+- After confirmation: the entry reloads and its entities appear with empty counters.
 
 **Restart behaviour.** Persisted: pending items with their event copies, notices, ledger, `last_scan_at`, last
 error/success. Not persisted: timers, lock, snapshot — recreated at setup and recomputed from the state and the
@@ -1308,7 +1499,28 @@ outcome, `DISMISSED` included, so `resend` can undo a `clear_queue` for a step t
 - `selector.catch_up.options.{latest_only,all}`, `selector.all_day_mode.options.{ignore,notify}`.
 - `entity.sensor.{pending,last_error,last_success}.name`, `entity.binary_sensor.send_problem.name`.
 - `services.{run_now,resend,clear_queue,test_notification}` with `name`, `description`, `fields`.
-- `exceptions.{entry_not_found,entry_not_loaded,nothing_to_resend}.message`.
+- `exceptions.{entry_not_found,entry_not_loaded,nothing_to_resend,unsupported_storage_version}.message`.
+- `issues.unsupported_storage_version`: `title` and `fix_flow`, with **no** top-level `description`. hassfest makes
+  `description` and `fix_flow` exclusive (fact 0.1.7). Placeholders `{title}` and `{storage_key}` come from the
+  issue's `translation_placeholders`. The double quotes are escaped in JSON, and there is no `'{...}'` (fact 0.1.5).
+
+  | key                                 | `en`                                                                                                                                                                                                                                                                                                                                        | `fr`                                                                                                                                                                                                                                                                                                                                                                                      |
+  | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `title`                             | `{title}: stored data from a newer version`                                                                                                                                                                                                                                                                                                 | `{title} : données enregistrées par une version plus récente`                                                                                                                                                                                                                                                                                                                             |
+  | `fix_flow.step.confirm.title`       | `Purge the stored data`                                                                                                                                                                                                                                                                                                                     | `Purger les données enregistrées`                                                                                                                                                                                                                                                                                                                                                         |
+  | `fix_flow.step.confirm.description` | `The notifier "{title}" cannot start: its stored data ({storage_key}) was written by a newer version of Calendar NeverMiss. Install that version again to keep the data, or submit to delete it. The pending reminders, the missed notices and the history of sent reminders are lost, and reminders that are still due may be sent again.` | `Le notificateur « {title} » ne peut pas démarrer : ses données enregistrées ({storage_key}) ont été écrites par une version plus récente de Calendar NeverMiss. Réinstallez cette version pour les conserver, ou validez pour les supprimer. Les rappels en attente, les avis manqués et l'historique des rappels envoyés sont perdus, et des rappels encore dus peuvent être renvoyés.` |
+  | `fix_flow.abort.entry_not_found`    | `This notifier no longer exists.`                                                                                                                                                                                                                                                                                                           | `Ce notificateur n'existe plus.`                                                                                                                                                                                                                                                                                                                                                          |
+  | `fix_flow.abort.not_in_error`       | `This notifier has started since; its data was kept.`                                                                                                                                                                                                                                                                                       | `Ce notificateur a démarré entre-temps ; ses données ont été conservées.`                                                                                                                                                                                                                                                                                                                 |
+
+  The `exceptions.unsupported_storage_version.message` (committed) is reworded to point to Repairs. It keeps the
+  `{storage_key}` placeholder: "The stored data of this notifier ({storage_key}) was written by a newer version of
+  the integration and cannot be read. Install that version again, or purge the data from Settings > Repairs." /
+  "Les données enregistrées de ce notificateur ({storage_key}) ont été écrites par une version plus récente de
+  l'intégration et ne peuvent pas être lues. Réinstallez cette version, ou purgez les données depuis Paramètres >
+  Réparations." Where the abort strings live (`issues.<key>.fix_flow.abort.<reason>`) is [DEDUCED from the hassfest
+  `fix_flow` data-entry schema, `hf/transl`]. Placeholder substitution in the issue `title` is [DEDUCED: frontend
+  behaviour, not read].
+
 - `common.*`: the default notification texts (18.1).
 
 Option field keys follow the option names: `options.step.init.data.expiry_hours` / `missed_expiry_hours` (labels
@@ -1349,11 +1561,14 @@ these strings without any code change.
 | step expires undelivered                            | `catchup`          | removed; start step → notices                               | `_expired` event; notice later                          |
 | notice expires                                      | `catchup`          | removed                                                     | warning log, `_expired` event (kind missed)             |
 | corrupt / unreadable store                          | `Store` / `models` | empty state (Store renames the file) or bad records dropped | warning log (+ Store's own issue)                       |
+| store written by a newer version (major)            | `__init__` (setup) | fixable issue created, then `ConfigEntryError` (14.1)       | translated error on the card; Repairs issue with purge  |
+| purge confirmed but entry gone / no longer in error | `repairs`          | flow aborts, file untouched                                 | translated abort reason                                 |
 | unexpected exception in a pass                      | `coordinator`      | propagates out of `_async_update_data` as `UpdateFailed`    | entities unavailable until the next good pass           |
 | bad options                                         | `config_flow`      | form error                                                  | translated field error                                  |
 | action on unknown/unloaded entry                    | `services`         | `ServiceValidationError` with translation key               | translated error                                        |
 
 No `ConfigEntryNotReady` and no `ConfigEntryAuthFailed` (no authentication, nothing required at setup).
+`ConfigEntryError` only for the newer-version store (14.1): retrying cannot help, and the user has to act.
 
 ## 20. `manifest.json`
 
@@ -1379,8 +1594,9 @@ All tests live in `tests/` and count toward the one `integration` gate (`scripts
 | `test_calendar_reader.py`                 | (hass) a fake `calendar.get_events` handler registered on `hass.services` with `SupportsResponse.ONLY`: happy path through the real `async_call`; missing service, handler raising `HomeAssistantError`, timeout (patched constant), malformed response → `CalendarReadError`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `test_sender.py`                          | (hass) fake `notify.alice` / `notify.bob`; success with `message`/`title`; `ServiceNotFound`; handler raising; timeout; `available_notify_services` excludes `send_message`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `test_i18n.py`                            | (hass, real translation files) `hass.config.language = "fr"` → French defaults, `"en"` → English, `"de"` → English fallback; every `common` key present in `strings.json`, `en.json`, `fr.json`; every default text passes `validate_template` (`MISSED_MARKERS` for `default_missed`) and contains no `'{`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `test_init.py`                            | setup/unload/remove with `MockConfigEntry`; store removed on removal; queue saved at unload and reloaded; options change reloads without losing pending items; entry with no text options → texts in the HA language, change of `hass.config.language` + reload → texts follow, stored text kept                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `test_init.py`                            | setup/unload/remove with `MockConfigEntry`; store removed on removal; queue saved at unload and reloaded; options change reloads without losing pending items; entry with no text options → texts in the HA language, change of `hass.config.language` + reload → texts follow, stored text kept; newer-version store (`hass_storage[storage_key(entry_id)] = {"version": 2, "minor_version": 1, "key": ..., "data": {}}`) → entry `SETUP_ERROR`, file still in `hass_storage`, issue present in the `issue_registry` fixture with `is_fixable`, `severity == ERROR`, `translation_key`, placeholders `title`/`storage_key`, `data == {"entry_id": ...}`, `config_entry_id`; newer **minor** version (`"version": 1, "minor_version": 2`) loads and opens no issue; stale issue (created by hand) deleted by a successful setup; `async_remove_entry` of an entry in error → file and issue gone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `test_coordinator.py`                     | (hass, `freezer`, reader/sender patched at module boundary) pass at second 0; lock skip; one of three recipients failing → only it retried, others never duplicated; retry over minutes then success; retry until expiry then notice; calendar failing for several passes → nothing removed; event deleted/moved → cancelled, deleted then restored while due → sent; options save with `missed_enabled` off → queued notices gone after reload; restart in the middle of a retry with `hass_storage` pre-filled → resumes with stored attempts; multi-hour outage (`last_scan_at` hours ago) → one grouped notice, no stale reminders; first pass waits for `async_at_started`; bus events payloads; unexpected exception → entities unavailable then recover                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `test_repairs.py`                         | (hass, `hass_storage`, `issue_registry`; `await async_setup_component(hass, "repairs", {})`; flows driven with `repairs_flow_manager(hass).async_init(DOMAIN, context={"issue_id": ...})` then `.async_configure(flow_id, {})` [VERIFIED API: `v/rep`, `v/rep-ih`], or with `start_repair_fix_flow` / `process_repair_fix_flow` and `hass_client` [VERIFIED helpers: `v/pt-rep`]) newer-version entry → init shows form `confirm` with placeholders `title`/`storage_key`; submit → `create_entry`, key removed from `hass_storage`, after `async_block_till_done` the entry is `LOADED` with an empty queue and the issue is gone; entry removed while the issue exists (issue recreated by hand without `config_entry_id`) → abort `entry_not_found`, issue kept; entry loaded in the meantime → abort `not_in_error`, file kept; issue `data` missing or not a `str` → abort `entry_not_found`; unknown fixable issue id → plain `ConfirmRepairFlow` that closes it; `issues.unsupported_storage_version` present in `strings.json`, `en.json`, `fr.json` with the same placeholders, and no top-level `description`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `test_config_flow.py`                     | user step: success (data, options holding only `recipients`/`fallback_recipients`, normalised, unique id, title), `no_recipients`, `invalid_service`, `unknown_service`, `fallback_overlap`, duplicate calendar → abort; options flow: three steps, each error code reachable, missed rule errors, hour fields stored as float (`0.5`, `24.0`), forms pre-filled with language defaults, untouched defaults not stored and edited texts stored (`strip_defaults`), values saved and entry reloaded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `test_sensor.py`, `test_binary_sensor.py` | states and attributes from a pre-filled store; items capped at 20; state truncated to 255; problem on/off                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `test_services.py`                        | each action: entry not found / not loaded; `run_now` all entries; `resend` nothing → error, due step re-sent; `clear_queue` writes `DISMISSED` and nothing returns next pass; `test_notification` response per recipient and fallback recipient, text in the HA language                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -1411,50 +1627,64 @@ Production items are for `ha-developer`; after each, `ha-test-writer` adds the m
 10. `sender.py` — notify call, timeout, error mapping, service listing.
 11. `coordinator.py` — snapshot, pass orchestration, timer, lock, bus events, action helpers.
 12. `__init__.py` — setup/unload/remove entry, default texts loaded, runtime data, `CONFIG_SCHEMA` (platform list
-    empty until 14–15).
-13. `config_flow.py` + config/options sections of `strings.json`/translations — user step and three-step options
+    empty until 15–16).
+13. `repairs.py` + the Repairs pieces of `__init__.py`, `const.py` and the translations (14.1, 18):
+    `ISSUE_UNSUPPORTED_STORAGE`, `ISSUE_DATA_ENTRY_ID` and `unsupported_storage_issue_id` in `const.py`. In
+    `async_setup_entry`: create the issue before raising `ConfigEntryError`, and delete it after a successful load.
+    In `async_remove_entry`: delete it. `repairs.py`: `async_create_fix_flow` and `PurgeStorageRepairFlow`.
+    `issues.unsupported_storage_version` in `strings.json`, `en.json`, `fr.json`, plus the reworded
+    `exceptions.unsupported_storage_version` message. No manifest change (fact 0.1.7).
+14. `config_flow.py` + config/options sections of `strings.json`/translations — user step and three-step options
     flow (hour selectors, pre-fill with language defaults, `strip_defaults` on save).
-14. `entity.py` + `sensor.py` + entity translations — three sensors.
-15. `binary_sensor.py` + translation — problem sensor.
-16. `services.py` + `services.yaml` + service/exception translations — four actions registered in `async_setup`.
-17. `diagnostics.py`.
-18. `translations/fr.json` complete review and `README.md` configuration section (hours, `{missed_by}`, default
-    texts following the HA language).
+15. `entity.py` + `sensor.py` + entity translations — three sensors.
+16. `binary_sensor.py` + translation — problem sensor.
+17. `services.py` + `services.yaml` + service/exception translations — four actions registered in `async_setup`.
+18. `diagnostics.py`.
+19. `translations/fr.json` complete review and `README.md` configuration section (hours, `{missed_by}`, default
+    texts following the HA language, the purge through Repairs).
 
 Matching test files, one commit each after their item: `test_const.py` is not needed (constants are covered through
 the others); 2 → `test_models.py`, 3 → `test_templates.py`, 4 → `test_validation.py`, 5 → `test_planner.py`,
 6 → `test_catchup.py`, 7 → covered in `test_init.py`/`test_coordinator.py` (store round trip through `hass_storage`),
 8 → `test_i18n.py`, 9 → `test_calendar_reader.py`, 10 → `test_sender.py`, 11 → `test_coordinator.py`,
-12 → `test_init.py`, 13 → `test_config_flow.py`, 14/15 → `test_sensor.py`/`test_binary_sensor.py`,
-16 → `test_services.py`, 17 → `test_diagnostics.py`.
+12 → `test_init.py`, 13 → `test_repairs.py` plus the newer-version cases added to `test_init.py` (section 21),
+14 → `test_config_flow.py`, 15/16 → `test_sensor.py`/`test_binary_sensor.py`, 17 → `test_services.py`,
+18 → `test_diagnostics.py`.
+
+Item numbers changed in revision 4 (old 13–18 are now 14–19). The committed `__init__.py` still says "items 14
+and 15" (platforms) and "item 16" (actions) in comments. They now mean items 15–16 and 17. The developer updates
+these comments with item 13.
 
 ## 23. Decisions
 
 Owner answers to the questions of revision 1 (recorded in `CLAUDE.md`, section "Owner decisions from the architecture
-review"), and where each one lives in this document.
+review"), and where each one lives in this document. F-rows come from the review of the pure modules, C-rows from
+the coordinator review (both also in `CLAUDE.md`).
 
-| #   | question (revision 1)                                | decision                                                                                                                                     | sections        |
-| --- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| Q1  | no `uid` from `calendar.get_events`                  | Event key = fingerprint including the title; a title edit during a due step may re-send it, accepted. Official action only, no internal API. | 0.1.1, 4.3      |
-| Q2  | `missed_enabled` option                              | Kept, default on; when on, an entry at offset `0` (and at `0` days when all-day events are notified) is required.                            | 9, 13           |
-| Q3  | start missed after an earlier reminder was delivered | A notice is sent when the start step expires undelivered, even if an earlier reminder was delivered.                                         | 10.1, 10.4      |
-| Q4  | held versus superseded                               | In `latest_only`, earlier due steps are held and become superseded only when a later step is delivered.                                      | 10.2, 10.3      |
-| Q5  | drop a queued notice after a later delivery          | Yes, when a later step of the same event reaches that recipient; never for fallback notices.                                                 | 10.3            |
-| Q6  | lifetime of the missed notice                        | Own setting in hours: `missed_expiry_hours`, default 24. Step expiry also in hours: `expiry_hours`, default 0.5. Offsets stay in minutes.    | 3, 4, 9, 13, 18 |
-| Q7  | who missed it                                        | `{missed_by}` marker (service names) for `missed_text` only.                                                                                 | 8, 10.4, 18.1   |
-| Q8  | reminder editing UI                                  | Multi-line text, one `offset \| text` rule per line.                                                                                         | 9, 13           |
-| Q9  | notifiers per calendar                               | One; unique id = the calendar entity id.                                                                                                     | 13              |
-| Q10 | language of the default texts                        | Default texts follow the Home Assistant language (`fr`, `en`; anything else → `en`), loaded from the translation files at setup.             | 4.4, 18.1       |
-| Q11 | length caps                                          | Message 4000, title 250, event fields 500 characters.                                                                                        | 3, 8            |
-| Q12 | read frequency                                       | Read the calendar every minute.                                                                                                              | 6               |
-| Q13 | `CANCELLED` events                                   | Count as absent (pending steps cancelled).                                                                                                   | 4.2             |
-| Q14 | `resend` semantics                                   | Replays only a step that is still due.                                                                                                       | 16              |
-| Q15 | `clear_queue`, `test_notification` scope             | `clear_queue` also clears missed notices; `test_notification` also reaches fallback recipients.                                              | 16              |
-| Q16 | recipient and fallback at once                       | Refused (`fallback_overlap`).                                                                                                                | 9               |
-| Q17 | notify failures HA does not report                   | No entity-based `notify.send_message` for now; the fallback recipients are the answer.                                                       | 0.1.3, 1        |
-| F3  | vanished event comes back                            | Re-queued if the step is still due (`CANCELLED` does not block); `clear_queue` keeps its effect (`DISMISSED` blocks).                        | 3, 10.1, 16     |
-| F7  | `missed_enabled` switched off                        | Queued, unsent missed notices are dropped (at the reload, `apply_config`).                                                                   | 5.3, 13         |
-| F8  | notice for an event already ended                    | Still created (plan rule kept); `{status}` lets the text say so.                                                                             | 10.4, 8         |
+| #   | question (revision 1)                                | decision                                                                                                                                     | sections         |
+| --- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Q1  | no `uid` from `calendar.get_events`                  | Event key = fingerprint including the title; a title edit during a due step may re-send it, accepted. Official action only, no internal API. | 0.1.1, 4.3       |
+| Q2  | `missed_enabled` option                              | Kept, default on; when on, an entry at offset `0` (and at `0` days when all-day events are notified) is required.                            | 9, 13            |
+| Q3  | start missed after an earlier reminder was delivered | A notice is sent when the start step expires undelivered, even if an earlier reminder was delivered.                                         | 10.1, 10.4       |
+| Q4  | held versus superseded                               | In `latest_only`, earlier due steps are held and become superseded only when a later step is delivered.                                      | 10.2, 10.3       |
+| Q5  | drop a queued notice after a later delivery          | Yes, when a later step of the same event reaches that recipient; never for fallback notices.                                                 | 10.3             |
+| Q6  | lifetime of the missed notice                        | Own setting in hours: `missed_expiry_hours`, default 24. Step expiry also in hours: `expiry_hours`, default 0.5. Offsets stay in minutes.    | 3, 4, 9, 13, 18  |
+| Q7  | who missed it                                        | `{missed_by}` marker (service names) for `missed_text` only.                                                                                 | 8, 10.4, 18.1    |
+| Q8  | reminder editing UI                                  | Multi-line text, one `offset \| text` rule per line.                                                                                         | 9, 13            |
+| Q9  | notifiers per calendar                               | One; unique id = the calendar entity id.                                                                                                     | 13               |
+| Q10 | language of the default texts                        | Default texts follow the Home Assistant language (`fr`, `en`; anything else → `en`), loaded from the translation files at setup.             | 4.4, 18.1        |
+| Q11 | length caps                                          | Message 4000, title 250, event fields 500 characters.                                                                                        | 3, 8             |
+| Q12 | read frequency                                       | Read the calendar every minute.                                                                                                              | 6                |
+| Q13 | `CANCELLED` events                                   | Count as absent (pending steps cancelled).                                                                                                   | 4.2              |
+| Q14 | `resend` semantics                                   | Replays only a step that is still due.                                                                                                       | 16               |
+| Q15 | `clear_queue`, `test_notification` scope             | `clear_queue` also clears missed notices; `test_notification` also reaches fallback recipients.                                              | 16               |
+| Q16 | recipient and fallback at once                       | Refused (`fallback_overlap`).                                                                                                                | 9                |
+| Q17 | notify failures HA does not report                   | No entity-based `notify.send_message` for now; the fallback recipients are the answer.                                                       | 0.1.3, 1         |
+| F3  | vanished event comes back                            | Re-queued if the step is still due (`CANCELLED` does not block); `clear_queue` keeps its effect (`DISMISSED` blocks).                        | 3, 10.1, 16      |
+| F7  | `missed_enabled` switched off                        | Queued, unsent missed notices are dropped (at the reload, `apply_config`).                                                                   | 5.3, 13          |
+| F8  | notice for an event already ended                    | Still created (plan rule kept); `{status}` lets the text say so.                                                                             | 10.4, 8          |
+| C1  | store written by a newer version                     | Entry refuses to start (`ConfigEntryError`, translated) and offers a purge: a fixable Repairs issue whose fix deletes the file and reloads.  | 0.1.7, 5.3, 14.1 |
+| C2  | one delayed store write per pass                     | Accepted for now; optimise later if needed.                                                                                                  | 5.2              |
 
 Review outcomes of revision 3 that needed no owner decision: outage read-window formula only widens (7); pure
 functions normalise datetimes to UTC at entry (2); Q5 also applies within one pass (10.2) and only to later steps
@@ -1471,3 +1701,15 @@ functions normalise datetimes to UTC at entry (2); Q5 also applies within one pa
 - **N3 — Bounds of the hour fields:** `0.1` to `168` hours for both `expiry_hours` and `missed_expiry_hours`
   (section 3). The 168 h cap on the missed notice lifetime is our choice; raise it if a notice should wait longer
   than a week.
+
+### 23.2 Open questions (new in revision 4)
+
+- **R1 — Duplicates after a purge.** A purge empties the ledger and `last_scan_at`. The first pass after the reload
+  is a first run, so reminders still due in the normal read window go out again, even if the newer version had
+  already sent them. Nothing is caught up for the gap, and no missed notices are created for it (14.1). The confirm
+  text warns about this. Is that acceptable? Without the ledger, no design can tell which reminders were already
+  sent, so the only way to avoid these duplicates is to not purge.
+- **R2 — Delete or keep a copy.** The design deletes the file (`Store.async_remove`), as the owner's word "purge"
+  says. Renaming it instead (for example `calendar_nevermiss.<entry_id>.newer`) would let a later upgrade recover the
+  queue, but it needs file I/O of our own in the executor and leaves files that nothing cleans up. Keep the plain
+  delete?
