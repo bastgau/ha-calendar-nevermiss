@@ -132,11 +132,12 @@ DEFAULT_TEXT_KEYS: Final = (
 MISSING_TEXT_FALLBACK: Final = "{event_name}"
 
 # Limits.
-# Minutes: 28 days before the start, 7 days after it.
-OFFSET_MIN: Final = -40320
+# Minutes: 7 days before the start, 7 days after it.
+OFFSET_MIN: Final = -10080
 OFFSET_MAX: Final = 10080
+# Days before the start, for all-day events.
 DAYS_MIN: Final = 0
-DAYS_MAX: Final = 60
+DAYS_MAX: Final = 7
 # 6 minutes to 7 days, inclusive; the same bounds apply to missed_expiry_hours.
 EXPIRY_HOURS_MIN: Final = 0.1
 EXPIRY_HOURS_MAX: Final = 168.0

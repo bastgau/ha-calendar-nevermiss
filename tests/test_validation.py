@@ -120,15 +120,15 @@ def test_parse_reminder_lines_invalid_line_placeholder_is_truncated() -> None:
 @pytest.mark.parametrize(
     ("value", "ok", "shown"),
     [
-        (-40321, False, "-28d1min"),
-        (-40320, True, "-28d"),
+        (-10081, False, "-7d1min"),
+        (-10080, True, "-7d"),
         (10080, True, "7d"),
         (10081, False, "7d1min"),
         (99999, False, "69d10h39"),
     ],
 )
 def test_parse_reminder_lines_offset_bounds(value: int, ok: bool, shown: str) -> None:
-    """Offsets run from 28 days before to 7 days after the start, both included; the error shows a readable value."""
+    """Offsets run from 7 days before to 7 days after the start, both included; the error shows a readable value."""
     if ok:
         assert parse_reminder_lines(f"{value} | x")[0].offset == value
         assert parse_reminder_lines(f"{shown} | x")[0].offset == value
@@ -373,9 +373,9 @@ def test_parse_reminder_lines_duplicates_across_notations(text: str, shown: str)
 @pytest.mark.parametrize(
     ("line", "shown"),
     [
-        ("-28d1min | x", "-28d1min"),
+        ("-7d1min | x", "-7d1min"),
         ("7d1min | x", "7d1min"),
-        ("-29d | x", "-29d"),
+        ("-8d | x", "-8d"),
         ("8d | x", "8d"),
         ("10081 | x", "7d1min"),
     ],
@@ -388,10 +388,10 @@ def test_parse_reminder_lines_out_of_bounds_in_any_notation(line: str, shown: st
 
 
 @pytest.mark.parametrize(
-    ("line", "offset"), [("-28d | x", -40320), ("-28 d | x", -40320), ("7d | x", 10080), ("7j | x", 10080)]
+    ("line", "offset"), [("-7d | x", -10080), ("-7 d | x", -10080), ("7d | x", 10080), ("7j | x", 10080)]
 )
 def test_parse_reminder_lines_bounds_in_days_are_included(line: str, offset: int) -> None:
-    """The limits of 28 days before and 7 days after are accepted in days too."""
+    """The limits of 7 days before and 7 days after are accepted in days too."""
     assert parse_reminder_lines(line) == [ReminderRule(offset, "x")]
 
 
@@ -409,7 +409,7 @@ def test_parse_reminder_lines_bounds_in_days_are_included(line: str, offset: int
         (1505, "1d1h05"),
         (1470, "1d30min"),
         (1445, "1d5min"),
-        (-40320, "-28d"),
+        (-10080, "-7d"),
         (30, "30min"),
         (1, "1min"),
         (-1, "-1min"),
@@ -424,7 +424,7 @@ def test_format_duration_minutes_canonical_form(minutes: int, text: str) -> None
     assert format_duration_minutes(minutes) == text
 
 
-@pytest.mark.parametrize(("days", "text"), [(2, "2d"), (0, "0"), (1, "1d"), (60, "60d"), (-1, "-1d")])
+@pytest.mark.parametrize(("days", "text"), [(2, "2d"), (0, "0"), (1, "1d"), (7, "7d"), (60, "60d"), (-1, "-1d")])
 def test_format_days_canonical_form(days: int, text: str) -> None:
     """All-day counts are written ``<n>d``, and ``0`` for zero."""
     assert format_days(days) == text
@@ -444,10 +444,32 @@ def test_format_days_round_trip_on_the_whole_range() -> None:
         assert parse_days(text) == days, text
 
 
+def test_bounds_are_seven_days_on_both_sides() -> None:
+    """The documented limits: timed offsets from -7 to +7 days (in minutes), all-day reminders from 0 to 7 days."""
+    assert (OFFSET_MIN, OFFSET_MAX) == (-7 * 1440, 7 * 1440)
+    assert (DAYS_MIN, DAYS_MAX) == (0, 7)
+
+
+def test_reminder_lines_round_trip_on_the_whole_range() -> None:
+    """One line written by the form is read back to the same stored rule, for every offset the options accept."""
+    for minutes in range(OFFSET_MIN, OFFSET_MAX + 1):
+        stored = [{"offset": minutes, "text": "t"}]
+        rules = parse_reminder_lines(format_reminder_lines(stored))
+        assert [{"offset": rule.offset, "text": rule.text} for rule in rules] == stored, minutes
+
+
+def test_all_day_lines_round_trip_on_the_whole_range() -> None:
+    """One all-day line written by the form is read back to the same stored rule, for every accepted day count."""
+    for days in range(DAYS_MIN, DAYS_MAX + 1):
+        stored = [{"days": days, "text": "t"}]
+        rules = parse_all_day_lines(format_all_day_lines(stored))
+        assert [{"days": rule.days, "text": rule.text} for rule in rules] == stored, days
+
+
 def test_round_trip_through_the_lines_keeps_every_offset() -> None:
     """Writing then parsing a field holding many notations keeps the stored numbers and is stable."""
     stored = [
-        {"offset": minutes, "text": f"t{minutes}"} for minutes in (-40320, -2160, -90, -15, 0, 5, 245, 1470, 10080)
+        {"offset": minutes, "text": f"t{minutes}"} for minutes in (-10080, -2160, -90, -15, 0, 5, 245, 1470, 10080)
     ]
 
     text = format_reminder_lines(stored)
@@ -468,15 +490,30 @@ def test_parse_all_day_lines_sorts_by_days_descending() -> None:
 
 
 @pytest.mark.parametrize(
-    ("value", "ok", "shown"), [(-1, False, "-1d"), (0, True, "0"), (60, True, "60d"), (61, False, "61d")]
+    ("value", "ok", "shown"),
+    [(-1, False, "-1d"), (0, True, "0"), (7, True, "7d"), (8, False, "8d"), (61, False, "61d")],
 )
 def test_parse_all_day_lines_bounds(value: int, ok: bool, shown: str) -> None:
-    """Days run from 0 to 60, both included; the error shows the value in the canonical notation."""
+    """Days run from 0 to 7, both included; the error shows the value in the canonical notation."""
     if ok:
         assert parse_all_day_lines(f"{value} | x")[0].days == value
     else:
         assert _errors_of(f"{value} | x", parse_all_day_lines) == [
             FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS, {"value": shown})
+        ]
+
+
+@pytest.mark.parametrize(
+    ("line", "days", "ok"),
+    [("7d | x", 7, True), ("7j | x", 7, True), ("7 D | x", 7, True), ("8d | x", 8, False), ("8j | x", 8, False)],
+)
+def test_parse_all_day_lines_bounds_in_days_notation(line: str, days: int, ok: bool) -> None:
+    """The limit of 7 days is the same written ``<n>d`` or ``<n>j``; one day more is ``invalid_days``."""
+    if ok:
+        assert parse_all_day_lines(line) == [AllDayRule(days, "x")]
+    else:
+        assert _errors_of(line, parse_all_day_lines) == [
+            FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS, {"value": f"{days}d"})
         ]
 
 
