@@ -18,6 +18,10 @@ from custom_components.calendar_nevermiss.const import (
     CONF_TITLE_TEXT,
     DAYS_MAX,
     DAYS_MIN,
+    FORM_SAME_DAY_REMINDER,
+    FORM_SAME_DAY_TEXT,
+    FORM_START_REMINDER,
+    FORM_START_TEXT,
     OFFSET_MAX,
     OFFSET_MIN,
     TEXT_MAX_LEN,
@@ -42,6 +46,8 @@ from custom_components.calendar_nevermiss.validation import (
     ERROR_NO_RECIPIENTS,
     ERROR_NO_REMINDERS,
     ERROR_NOTHING_TO_NOTIFY,
+    ERROR_SAME_DAY_IN_LIST,
+    ERROR_START_IN_LIST,
     ERROR_TEXT_TOO_LONG,
     ERROR_UNKNOWN_MARKER,
     FieldError,
@@ -52,11 +58,12 @@ from custom_components.calendar_nevermiss.validation import (
     format_duration_minutes,
     format_reminders,
     normalize_service_name,
-    parse_all_day_reminders,
+    parse_all_day_page,
     parse_days,
     parse_duration_minutes,
     parse_expiry_minutes,
-    parse_reminders,
+    parse_timed_page,
+    start_rule_text,
     validate_all_day,
     validate_combination,
     validate_general,
@@ -76,46 +83,56 @@ def _errors_of(items: Any, parser: Any) -> list[FieldError]:
     return raised.value.errors
 
 
+def _timed_list(items: Any) -> list[ReminderRule]:
+    """Parse a page that holds only the list of timed reminders (the start reminder box is not ticked)."""
+    return parse_timed_page({CONF_REMINDERS: items})
+
+
+def _all_day_list(items: Any) -> list[AllDayRule]:
+    """Parse a page that holds only the list of all-day reminders (the same-day reminder box is not ticked)."""
+    return parse_all_day_page({CONF_ALL_DAY_REMINDERS: items})
+
+
 # --- timed reminders -------------------------------------------------------------------------------------------------
 
 
-def test_parse_reminders_sorts_by_offset() -> None:
+def test_timed_page_sorts_by_offset() -> None:
     """Rules come back with offsets ascending, whatever the item order."""
-    rules = parse_reminders(timed_items(("0", "Now {event_name}"), ("-15", "Soon"), ("30", "After")))
+    rules = _timed_list(timed_items(("45", "Late"), ("-15", "Soon"), ("30", "After")))
 
-    assert rules == [ReminderRule(-15, "Soon"), ReminderRule(0, "Now {event_name}"), ReminderRule(30, "After")]
+    assert rules == [ReminderRule(-15, "Soon"), ReminderRule(30, "After"), ReminderRule(45, "Late")]
 
 
-def test_parse_reminders_strips_the_text() -> None:
+def test_timed_page_strips_the_text() -> None:
     """The text of a rule loses the whitespace around it, not the one inside."""
-    assert parse_reminders(timed_items(("0", "  a  b \n"))) == [ReminderRule(0, "a  b")]
+    assert _timed_list(timed_items(("5", "  a  b \n"))) == [ReminderRule(5, "a  b")]
 
 
-def test_parse_reminders_keeps_a_bar_and_newlines_in_the_text() -> None:
+def test_timed_page_keeps_a_bar_and_newlines_in_the_text() -> None:
     """The text is a field of its own: a bar or a line break in it is text, not a separator."""
-    rules = parse_reminders(timed_items(("0", "a | b"), ("-5", "first\nsecond")))
+    rules = _timed_list(timed_items(("5", "a | b"), ("-5", "first\nsecond")))
 
-    assert rules == [ReminderRule(-5, "first\nsecond"), ReminderRule(0, "a | b")]
+    assert rules == [ReminderRule(-5, "first\nsecond"), ReminderRule(5, "a | b")]
 
 
 @pytest.mark.parametrize("left", ["no bar | 0", "0 | 0", "|", "abc", "1.5", "1d30", "0x10", "--5", "--"])
-def test_parse_reminders_invalid_duration_is_an_invalid_line(left: str) -> None:
+def test_timed_page_invalid_duration_is_an_invalid_line(left: str) -> None:
     """A duration that cannot be read is an invalid line, quoted as ``duration | text`` in the placeholder."""
-    errors = _errors_of(timed_items((left, "text")), parse_reminders)
+    errors = _errors_of(timed_items((left, "text")), _timed_list)
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_INVALID_LINE, {"line": f"{left} | text"})]
 
 
-def test_parse_reminders_invalid_line_placeholder_is_stripped_and_on_one_line() -> None:
+def test_timed_page_invalid_line_placeholder_is_stripped_and_on_one_line() -> None:
     """The placeholder shows the duration stripped and the text on one line, whitespace collapsed."""
-    errors = _errors_of(timed_items(("  abc  ", "first \n  second\t\tthird")), parse_reminders)
+    errors = _errors_of(timed_items(("  abc  ", "first \n  second\t\tthird")), _timed_list)
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_INVALID_LINE, {"line": "abc | first second third"})]
 
 
-def test_parse_reminders_invalid_line_placeholder_is_truncated() -> None:
+def test_timed_page_invalid_line_placeholder_is_truncated() -> None:
     """A long invalid item is cut to 60 characters, ending with an ellipsis."""
-    errors = _errors_of(timed_items(("x", "y" * 200)), parse_reminders)
+    errors = _errors_of(timed_items(("x", "y" * 200)), _timed_list)
 
     line = errors[0].placeholders["line"]
     assert len(line) == 60
@@ -123,11 +140,11 @@ def test_parse_reminders_invalid_line_placeholder_is_truncated() -> None:
     assert line.endswith("…")
 
 
-def test_parse_reminders_invalid_line_placeholder_at_the_limit_is_not_cut() -> None:
+def test_timed_page_invalid_line_placeholder_at_the_limit_is_not_cut() -> None:
     """An item of exactly 60 characters is shown whole."""
     shown = "x | " + "y" * 56
 
-    errors = _errors_of(timed_items(("x", "y" * 56)), parse_reminders)
+    errors = _errors_of(timed_items(("x", "y" * 56)), _timed_list)
 
     assert errors[0].placeholders["line"] == shown
     assert len(shown) == 60
@@ -146,30 +163,30 @@ def test_parse_reminders_invalid_line_placeholder_at_the_limit_is_not_cut() -> N
     ],
     ids=["8d_before", "7d1min_before", "7d_before", "7d_after", "7d1min_after", "8d_after", "far_after"],
 )
-def test_parse_reminders_offset_bounds(minutes: int, ok: bool, shown: str) -> None:
+def test_timed_page_offset_bounds(minutes: int, ok: bool, shown: str) -> None:
     """Offsets run from 7 days before to 7 days after, both included, in minutes or in the notation the form shows.
 
     The error shows the value in the notation of the form.
     """
     for left in (str(minutes), shown):
         if ok:
-            assert parse_reminders(timed_items((left, "x"))) == [ReminderRule(minutes, "x")]
+            assert _timed_list(timed_items((left, "x"))) == [ReminderRule(minutes, "x")]
         else:
-            assert _errors_of(timed_items((left, "x")), parse_reminders) == [
+            assert _errors_of(timed_items((left, "x")), _timed_list) == [
                 FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": shown})
             ]
 
 
-def test_parse_reminders_duplicate_offset() -> None:
+def test_timed_page_duplicate_offset() -> None:
     """The same offset twice is a duplicate, even written differently."""
-    errors = _errors_of(timed_items(("0", "a"), ("+0", "b"), ("-5", "c")), parse_reminders)
+    errors = _errors_of(timed_items(("5", "a"), ("+5", "b"), ("-5", "c")), _timed_list)
 
-    assert errors == [FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": "0"})]
+    assert errors == [FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": "5min"})]
 
 
-def test_parse_reminders_out_of_bounds_is_not_a_duplicate() -> None:
+def test_timed_page_out_of_bounds_is_not_a_duplicate() -> None:
     """A repeated out-of-bounds number is reported as out of bounds each time."""
-    errors = _errors_of(timed_items(("99999", "a"), ("99999", "b")), parse_reminders)
+    errors = _errors_of(timed_items(("99999", "a"), ("99999", "b")), _timed_list)
 
     assert [error.code for error in errors] == [ERROR_INVALID_OFFSET, ERROR_INVALID_OFFSET]
 
@@ -179,23 +196,23 @@ def test_parse_reminders_out_of_bounds_is_not_a_duplicate() -> None:
     [[], [{}], [{"offset": "", "text": ""}], [{"offset": "  ", "text": "\n"}, {"offset": None, "text": None}]],
     ids=["empty_list", "empty_item", "empty_strings", "blank_items"],
 )
-def test_parse_reminders_no_reminders(items: list[dict[str, Any]]) -> None:
+def test_timed_page_no_reminders(items: list[dict[str, Any]]) -> None:
     """A field with no item, or only blank items, is an error."""
-    assert _errors_of(items, parse_reminders) == [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
+    assert _errors_of(items, _timed_list) == [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
 
 
-def test_parse_reminders_missed_by_is_unknown_in_a_rule() -> None:
+def test_timed_page_missed_by_is_unknown_in_a_rule() -> None:
     """Only the missed text may use ``{missed_by}``."""
-    errors = _errors_of(timed_items(("0", "{missed_by}")), parse_reminders)
+    errors = _errors_of(timed_items(("5", "{missed_by}")), _timed_list)
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_UNKNOWN_MARKER, {"marker": "missed_by"})]
 
 
-def test_parse_reminders_collects_every_error() -> None:
+def test_timed_page_collects_every_error() -> None:
     """All the errors are reported together, in item order; the valid items do not hide them."""
-    items = timed_items(("garbage", "x"), ("-5", "ok"), ("0", "{nope}"), ("-5", "dup"), ("99999", "far"))
+    items = timed_items(("garbage", "x"), ("-5", "ok"), ("5", "{nope}"), ("-5", "dup"), ("99999", "far"))
 
-    errors = _errors_of(items, parse_reminders)
+    errors = _errors_of(items, _timed_list)
 
     assert [error.code for error in errors] == [
         ERROR_INVALID_LINE,
@@ -208,7 +225,7 @@ def test_parse_reminders_collects_every_error() -> None:
 def test_options_invalid_message() -> None:
     """The exception message lists the field and the code of every error."""
     with pytest.raises(OptionsInvalid, match="reminders: invalid_line, reminders: unknown_marker"):
-        parse_reminders(timed_items(("garbage", "x"), ("0", "{nope}")))
+        _timed_list(timed_items(("garbage", "x"), ("5", "{nope}")))
 
 
 def test_field_error_default_placeholders_are_not_shared() -> None:
@@ -222,14 +239,15 @@ def test_field_error_default_placeholders_are_not_shared() -> None:
 
 # --- what an object selector may submit -------------------------------------------------------------------------------
 
-PARSERS = [(parse_reminders, CONF_REMINDERS, "offset"), (parse_all_day_reminders, CONF_ALL_DAY_REMINDERS, "days")]
+PARSERS = [(_timed_list, CONF_REMINDERS, "offset"), (_all_day_list, CONF_ALL_DAY_REMINDERS, "days")]
+ANY_ITEM = "1"  # a duration that is valid in both lists (a duration of 0 is refused in a list)
 PARSER_IDS = ["timed", "all_day"]
 
 
 @pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
 @pytest.mark.parametrize(
     "value",
-    [None, "", "0 | text", 5, {"offset": "0", "days": "0", "text": "x"}, ("a",), {"a", "b"}],
+    [None, "", "1 | text", 5, {"offset": "1", "days": "1", "text": "x"}, ("a",), {"a", "b"}],
     ids=["none", "empty_string", "string", "number", "single_mapping", "tuple", "set"],
 )
 def test_a_value_that_is_not_a_list_is_no_item(parser: Any, field: str, key: str, value: Any) -> None:
@@ -240,13 +258,13 @@ def test_a_value_that_is_not_a_list_is_no_item(parser: Any, field: str, key: str
 @pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
 @pytest.mark.parametrize(
     "item",
-    ["0 | text", 5, None, ["0", "text"], ("0", "text"), True],
+    ["1 | text", 5, None, ["1", "text"], ("1", "text"), True],
     ids=["string", "number", "none", "list", "tuple", "bool"],
 )
 def test_an_item_that_is_not_a_mapping_is_skipped(parser: Any, field: str, key: str, item: Any) -> None:
     """An item that is not a mapping is left out: alone it leaves the field empty, beside a valid one it is ignored."""
     assert _errors_of([item], parser) == [FieldError(field, ERROR_NO_REMINDERS)]
-    assert len(parser([item, {key: "0", "text": "x"}, item])) == 1
+    assert len(parser([item, {key: ANY_ITEM, "text": "x"}, item])) == 1
 
 
 @pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
@@ -265,13 +283,13 @@ def test_the_text_of_an_item_is_checked_on_the_field_of_its_kind(
     parser: Any, field: str, key: str, text: str, code: str, placeholders: dict[str, str]
 ) -> None:
     """The text of an item must be non-empty, short enough and a valid template, whatever the kind of reminder."""
-    assert _errors_of([{key: "0", "text": text}], parser) == [FieldError(field, code, placeholders)]
+    assert _errors_of([{key: ANY_ITEM, "text": text}], parser) == [FieldError(field, code, placeholders)]
 
 
 @pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
 def test_a_text_at_the_length_limit_is_valid(parser: Any, field: str, key: str) -> None:
     """A text of exactly ``TEXT_MAX_LEN`` characters is accepted."""
-    assert parser([{key: "0", "text": "x" * TEXT_MAX_LEN}])[0].text == "x" * TEXT_MAX_LEN
+    assert parser([{key: ANY_ITEM, "text": "x" * TEXT_MAX_LEN}])[0].text == "x" * TEXT_MAX_LEN
 
 
 @pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
@@ -283,7 +301,7 @@ def test_an_item_with_neither_a_duration_nor_a_text_is_skipped(parser: Any, fiel
         {key: "", "text": ""},
         {key: "  ", "text": " \n "},
         {key: None, "text": None},
-        {key: "0", "text": "b"},
+        {key: "2", "text": "b"},
     ]
 
     assert sorted(rule.text for rule in parser(items)) == ["a", "b"]
@@ -324,7 +342,7 @@ def test_values_that_are_not_strings_are_read_as_their_text(parser: Any, field: 
 @pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
 def test_extra_keys_of_an_item_are_ignored(parser: Any, field: str, key: str) -> None:
     """Only the duration and the text of an item count."""
-    assert len(parser([{key: "0", "text": "x", "other": "y"}])) == 1
+    assert len(parser([{key: ANY_ITEM, "text": "x", "other": "y"}])) == 1
 
 
 @pytest.mark.parametrize(("parser", "field", "key"), PARSERS, ids=PARSER_IDS)
@@ -332,7 +350,9 @@ def test_the_other_kind_of_duration_key_is_not_read(parser: Any, field: str, key
     """An item written for the other field (``days`` in the timed field, ``offset`` in the all-day one) has no duration."""
     other = "days" if key == "offset" else "offset"
 
-    assert _errors_of([{other: "0", "text": "x"}], parser) == [FieldError(field, ERROR_INVALID_LINE, {"line": " | x"})]
+    assert _errors_of([{other: ANY_ITEM, "text": "x"}], parser) == [
+        FieldError(field, ERROR_INVALID_LINE, {"line": " | x"})
+    ]
 
 
 @pytest.mark.parametrize(
@@ -450,22 +470,22 @@ def test_parse_days_refused_forms(left: str) -> None:
     assert parse_days(left) is None
 
 
-def test_parse_reminders_mixed_notations_sorted_by_minutes() -> None:
+def test_timed_page_mixed_notations_sorted_by_minutes() -> None:
     """Items in several notations are sorted on the value in minutes."""
-    items = timed_items(("1d", "a"), ("0", "b"), ("-1d12h", "c"), ("2h", "d"), ("-15 min", "e"), ("4h35", "f"))
+    items = timed_items(("1d", "a"), ("1", "b"), ("-1d12h", "c"), ("2h", "d"), ("-15 min", "e"), ("4h35", "f"))
 
-    rules = parse_reminders(items)
+    rules = _timed_list(items)
 
-    assert [rule.offset for rule in rules] == [-2160, -15, 0, 120, 275, 1440]
+    assert [rule.offset for rule in rules] == [-2160, -15, 1, 120, 275, 1440]
     assert [rule.text for rule in rules] == ["c", "e", "b", "d", "f", "a"]
 
 
-def test_parse_reminders_huge_number_is_unreadable_not_out_of_bounds() -> None:
+def test_timed_page_huge_number_is_unreadable_not_out_of_bounds() -> None:
     """A number of 19 digits is an invalid line (never an exception), unlike 18 digits, which is out of bounds."""
-    assert _errors_of(timed_items(("9" * 19, "x")), parse_reminders) == [
+    assert _errors_of(timed_items(("9" * 19, "x")), _timed_list) == [
         FieldError(CONF_REMINDERS, ERROR_INVALID_LINE, {"line": f"{'9' * 19} | x"})
     ]
-    errors = _errors_of(timed_items(("9" * 18, "x")), parse_reminders)
+    errors = _errors_of(timed_items(("9" * 18, "x")), _timed_list)
     assert [error.code for error in errors] == [ERROR_INVALID_OFFSET]
 
 
@@ -480,11 +500,11 @@ def test_parse_reminders_huge_number_is_unreadable_not_out_of_bounds() -> None:
         (("-15", "- 15 min"), "-15min"),
     ],
 )
-def test_parse_reminders_duplicates_across_notations(lefts: tuple[str, str], shown: str) -> None:
+def test_timed_page_duplicates_across_notations(lefts: tuple[str, str], shown: str) -> None:
     """The same value in minutes written two ways is a duplicate, shown in the canonical notation."""
     items = timed_items((lefts[0], "a"), (lefts[1], "b"))
 
-    assert _errors_of(items, parse_reminders) == [FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": shown})]
+    assert _errors_of(items, _timed_list) == [FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": shown})]
 
 
 @pytest.mark.parametrize(
@@ -545,39 +565,39 @@ def test_bounds_are_seven_days_on_both_sides() -> None:
 # --- all-day reminders -----------------------------------------------------------------------------------------------
 
 
-def test_parse_all_day_reminders_sorts_by_days_descending() -> None:
+def test_all_day_page_sorts_by_days_descending() -> None:
     """The farthest reminder comes first."""
-    rules = parse_all_day_reminders(all_day_items(("0", "today"), ("2", "in two days"), ("1", "tomorrow")))
+    rules = _all_day_list(all_day_items(("3", "in three days"), ("2", "in two days"), ("1", "tomorrow")))
 
-    assert rules == [AllDayRule(2, "in two days"), AllDayRule(1, "tomorrow"), AllDayRule(0, "today")]
+    assert rules == [AllDayRule(3, "in three days"), AllDayRule(2, "in two days"), AllDayRule(1, "tomorrow")]
 
 
 @pytest.mark.parametrize(
     ("days", "ok", "other_notations"),
-    [(-1, False, ()), (0, True, ()), (7, True, ("7j", "7 D")), (8, False, ("8j",)), (61, False, ())],
-    ids=["minus_1d", "0d", "7d", "8d", "61d"],
+    [(-1, False, ()), (1, True, ()), (7, True, ("7j", "7 D")), (8, False, ("8j",)), (61, False, ())],
+    ids=["minus_1d", "1d", "7d", "8d", "61d"],
 )
-def test_parse_all_day_reminders_bounds(days: int, ok: bool, other_notations: tuple[str, ...]) -> None:
-    """Days run from 0 to 7, both included, written as a number, ``<n>d`` or ``<n>j``.
+def test_all_day_page_bounds(days: int, ok: bool, other_notations: tuple[str, ...]) -> None:
+    """Days run from 1 to 7 in the list (0 is the box), both included, written as a number, ``<n>d`` or ``<n>j``.
 
     The error shows the value in the canonical notation.
     """
     for left in (str(days), f"{days}d", *other_notations):
         if ok:
-            assert parse_all_day_reminders(all_day_items((left, "x"))) == [AllDayRule(days, "x")]
+            assert _all_day_list(all_day_items((left, "x"))) == [AllDayRule(days, "x")]
         else:
-            assert _errors_of(all_day_items((left, "x")), parse_all_day_reminders) == [
+            assert _errors_of(all_day_items((left, "x")), _all_day_list) == [
                 FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS, {"value": f"{days}d"})
             ]
 
 
-def test_parse_all_day_reminders_other_errors() -> None:
+def test_all_day_page_other_errors() -> None:
     """Duplicates, an empty field and a bad item carry the code of the all-day field."""
-    assert _errors_of(all_day_items(("1", "a"), ("1", "b")), parse_all_day_reminders) == [
+    assert _errors_of(all_day_items(("1", "a"), ("1", "b")), _all_day_list) == [
         FieldError(CONF_ALL_DAY_REMINDERS, ERROR_DUPLICATE_DAYS, {"value": "1d"})
     ]
-    assert _errors_of([], parse_all_day_reminders) == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
-    assert _errors_of(all_day_items(("tomorrow", "x")), parse_all_day_reminders) == [
+    assert _errors_of([], _all_day_list) == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
+    assert _errors_of(all_day_items(("tomorrow", "x")), _all_day_list) == [
         FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": "tomorrow | x"})
     ]
 
@@ -592,31 +612,29 @@ def test_parse_all_day_reminders_other_errors() -> None:
         ("2 D", 2),
         ("+1", 1),
         ("+1d", 1),
-        ("0d", 0),
-        ("0j", 0),
         ("007d", 7),
         ("  3  d  ", 3),
     ],
 )
-def test_parse_all_day_reminders_accepted_forms(left: str, days: int) -> None:
+def test_all_day_page_accepted_forms(left: str, days: int) -> None:
     """A day count is a bare number or ``<n>d`` (``j`` too), with any spaces and case, and an optional ``+``."""
-    assert parse_all_day_reminders(all_day_items((left, "x"))) == [AllDayRule(days, "x")]
+    assert _all_day_list(all_day_items((left, "x"))) == [AllDayRule(days, "x")]
 
 
 @pytest.mark.parametrize(
     "left", ["2h", "5min", "1d2h", "1d2h30", "4h35", "2h5", "d", "j", "-", "1.5d", "2days", "2 jours"]
 )
-def test_parse_all_day_reminders_refuses_hours_and_minutes(left: str) -> None:
+def test_all_day_page_refuses_hours_and_minutes(left: str) -> None:
     """Hours, minutes and anything else than days make an unreadable item, quoted in the placeholder."""
-    assert _errors_of(all_day_items((left, "x")), parse_all_day_reminders) == [
+    assert _errors_of(all_day_items((left, "x")), _all_day_list) == [
         FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": f"{left} | x"})
     ]
 
 
-@pytest.mark.parametrize("lefts", [("1", "1d"), ("1d", "1j"), ("1j", "+1"), ("0", "0d")])
-def test_parse_all_day_reminders_duplicates_across_notations(lefts: tuple[str, str]) -> None:
+@pytest.mark.parametrize("lefts", [("1", "1d"), ("1d", "1j"), ("1j", "+1"), ("2", "2d")])
+def test_all_day_page_duplicates_across_notations(lefts: tuple[str, str]) -> None:
     """The same number of days in two notations is a duplicate."""
-    errors = _errors_of(all_day_items((lefts[0], "a"), (lefts[1], "b")), parse_all_day_reminders)
+    errors = _errors_of(all_day_items((lefts[0], "a"), (lefts[1], "b")), _all_day_list)
 
     assert [error.code for error in errors] == [ERROR_DUPLICATE_DAYS]
 
@@ -625,7 +643,7 @@ def test_parse_all_day_reminders_duplicates_across_notations(lefts: tuple[str, s
 
 
 def test_format_reminders_canonical_order() -> None:
-    """Stored rules become items ascending by offset, with the compact duration; malformed ones are skipped."""
+    """Stored rules become items ascending by offset, with the compact duration; malformed ones and the start rule are skipped."""
     rules = [
         {"offset": 0, "text": "Now"},
         {"offset": -15, "text": "Soon"},
@@ -639,13 +657,12 @@ def test_format_reminders_canonical_order() -> None:
 
     assert format_reminders(rules) == [
         {"offset": "-15min", "text": "Soon"},
-        {"offset": "0", "text": "Now"},
         {"offset": "4h05", "text": "Later"},
     ]
 
 
 def test_format_all_day_reminders_canonical_order() -> None:
-    """Stored all-day rules become items with the largest number of days first; malformed ones are skipped."""
+    """Stored all-day rules become items with the largest number of days first; malformed ones and day 0 are skipped."""
     rules = [
         {"days": 0, "text": "Today"},
         {"days": 2, "text": "Later"},
@@ -659,7 +676,6 @@ def test_format_all_day_reminders_canonical_order() -> None:
     assert format_all_day_reminders(rules) == [
         {"days": "2d", "text": "Later"},
         {"days": "1d", "text": "Tomorrow"},
-        {"days": "0", "text": "Today"},
     ]
 
 
@@ -689,16 +705,18 @@ def test_format_reminders_reads_any_iterable_of_mappings() -> None:
 def test_reminders_round_trip_on_the_whole_range() -> None:
     """One item written by the form is read back to the same stored rule, for every offset the options accept."""
     for minutes in range(OFFSET_MIN, OFFSET_MAX + 1):
+        if minutes == 0:
+            continue  # the start reminder is set by the box, see the round trip of the whole page below
         stored = [{"offset": minutes, "text": "t"}]
-        rules = parse_reminders(format_reminders(stored))
+        rules = _timed_list(format_reminders(stored))
         assert [{"offset": rule.offset, "text": rule.text} for rule in rules] == stored, minutes
 
 
 def test_all_day_reminders_round_trip_on_the_whole_range() -> None:
     """One all-day item written by the form is read back to the same stored rule, for every accepted day count."""
-    for days in range(DAYS_MIN, DAYS_MAX + 1):
+    for days in range(DAYS_MIN + 1, DAYS_MAX + 1):  # 0 days is set by the box, see the round trip of the page below
         stored = [{"days": days, "text": "t"}]
-        rules = parse_all_day_reminders(format_all_day_reminders(stored))
+        rules = _all_day_list(format_all_day_reminders(stored))
         assert [{"days": rule.days, "text": rule.text} for rule in rules] == stored, days
 
 
@@ -940,40 +958,45 @@ def test_validate_general_expiry_errors_come_after_the_recipient_errors() -> Non
 
 # --- validate_timed and validate_all_day -----------------------------------------------------------------------------
 
-TIMED = timed_items(("-15", "before"), ("0", "start"))
-ALL_DAY = all_day_items(("1", "tomorrow"), ("0", "today"))
+TIMED = timed_items(("-15", "before"))
+ALL_DAY = all_day_items(("1", "tomorrow"))
 NOTIFY = KindMode.NOTIFY
 IGNORE = KindMode.IGNORE
 
 
-def _timed_input(reminders: Any = TIMED, mode: Any = NOTIFY) -> dict[str, Any]:
-    """Return the submitted values of the timed events form."""
-    return {CONF_TIMED_MODE: mode, CONF_REMINDERS: reminders}
+def _timed_input(reminders: Any = TIMED, mode: Any = NOTIFY, *, box: Any = True, text: Any = "start") -> dict[str, Any]:
+    """Return the submitted values of the timed events form (the start reminder box ticked by default)."""
+    return {CONF_TIMED_MODE: mode, CONF_REMINDERS: reminders, FORM_START_REMINDER: box, FORM_START_TEXT: text}
 
 
-def _all_day_input(all_day: Any = ALL_DAY, mode: Any = NOTIFY) -> dict[str, Any]:
-    """Return the submitted values of the all-day events form."""
-    return {CONF_ALL_DAY_MODE: mode, CONF_ALL_DAY_REMINDERS: all_day}
+def _all_day_input(
+    all_day: Any = ALL_DAY, mode: Any = NOTIFY, *, box: Any = True, text: Any = "today"
+) -> dict[str, Any]:
+    """Return the submitted values of the all-day events form (the same-day reminder box ticked by default)."""
+    return {
+        CONF_ALL_DAY_MODE: mode,
+        CONF_ALL_DAY_REMINDERS: all_day,
+        FORM_SAME_DAY_REMINDER: box,
+        FORM_SAME_DAY_TEXT: text,
+    }
 
 
 @pytest.mark.parametrize("missed_enabled", [True, False])
 def test_validate_timed_ok(missed_enabled: bool) -> None:
-    """Rules with a start step are valid whether notices are enabled or not."""
+    """A list and a ticked start box are valid whether notices are enabled or not."""
     assert not validate_timed(_timed_input(), missed_enabled, all_day_mode=NOTIFY)
 
 
-def test_validate_timed_missed_requires_the_start_step() -> None:
-    """With notices enabled, a timed rule at offset 0 is required."""
-    errors = validate_timed(
-        _timed_input(timed_items(("-15", "before"), ("30", "after"))), missed_enabled=True, all_day_mode=NOTIFY
-    )
+def test_validate_timed_missed_requires_the_start_box() -> None:
+    """With notices enabled, the start reminder box must be ticked: the error is on the box."""
+    errors = validate_timed(_timed_input(box=False), missed_enabled=True, all_day_mode=NOTIFY)
 
-    assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
+    assert errors == [FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START)]
 
 
-def test_validate_timed_missed_disabled_needs_no_start_step() -> None:
-    """Without notices, no entry is required at 0."""
-    assert not validate_timed(_timed_input(timed_items(("-15", "x"))), missed_enabled=False, all_day_mode=NOTIFY)
+def test_validate_timed_missed_disabled_needs_no_start_box() -> None:
+    """Without notices, the box may stay unticked."""
+    assert not validate_timed(_timed_input(box=False), missed_enabled=False, all_day_mode=NOTIFY)
 
 
 def test_validate_timed_ignored_without_the_field() -> None:
@@ -984,79 +1007,121 @@ def test_validate_timed_ignored_without_the_field() -> None:
 @pytest.mark.parametrize(
     "reminders", [[], None, "", [{"offset": "", "text": ""}]], ids=["empty", "none", "string", "blank"]
 )
-def test_validate_timed_empty_field_when_notified(reminders: Any) -> None:
-    """An empty or absent timed field is a single ``no_reminders`` error (no missed error on top)."""
-    expected = [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
+def test_validate_timed_empty_list_with_the_box_is_valid(reminders: Any) -> None:
+    """An empty or absent list is fine when the start reminder box is ticked: no ``no_reminders``."""
+    assert not validate_timed(_timed_input(reminders), missed_enabled=True, all_day_mode=NOTIFY)
 
-    assert validate_timed(_timed_input(reminders), missed_enabled=True, all_day_mode=NOTIFY) == expected
-    assert validate_timed({CONF_TIMED_MODE: "notify"}, missed_enabled=True, all_day_mode=NOTIFY) == expected
+
+@pytest.mark.parametrize(
+    "reminders", [[], None, "", [{"offset": "", "text": ""}]], ids=["empty", "none", "string", "blank"]
+)
+def test_validate_timed_empty_list_without_the_box(reminders: Any) -> None:
+    """An empty list and an unticked box: ``no_reminders`` on the list, together with the missed error on the box."""
+    errors = validate_timed(_timed_input(reminders, box=False), missed_enabled=True, all_day_mode=NOTIFY)
+
+    assert errors == [
+        FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS),
+        FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START),
+    ]
+    only = validate_timed({CONF_TIMED_MODE: "notify"}, missed_enabled=False, all_day_mode=NOTIFY)
+    assert only == [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
 
 
 def test_validate_timed_mode_defaults_to_notify() -> None:
-    """Without a mode the default (notify) applies, so the field is checked."""
-    assert validate_timed({CONF_REMINDERS: []}, missed_enabled=True, all_day_mode=NOTIFY) == [
+    """Without a mode the default (notify) applies, so the page is checked."""
+    assert validate_timed({CONF_REMINDERS: []}, missed_enabled=False, all_day_mode=NOTIFY) == [
         FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)
     ]
 
 
 def test_validate_timed_item_errors_come_with_the_missed_rule() -> None:
-    """Item errors are returned alongside the missed rule of the valid items."""
+    """Item errors are returned alongside the missed rule of the unticked box."""
     errors = validate_timed(
-        _timed_input(timed_items(("bad", "x"), ("-5", "x"))), missed_enabled=True, all_day_mode=NOTIFY
+        _timed_input(timed_items(("bad", "x"), ("-5", "x")), box=False), missed_enabled=True, all_day_mode=NOTIFY
     )
 
     assert [(error.field, error.code) for error in errors] == [
         (CONF_REMINDERS, ERROR_INVALID_LINE),
-        (CONF_REMINDERS, ERROR_MISSED_REQUIRES_START),
+        (FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START),
     ]
 
 
-@pytest.mark.parametrize("start", ["0", "0min", "0h", "0d", "+0", "-0", "0j", "0h0", "0 min"])
-def test_validate_timed_missed_start_in_any_notation(start: str) -> None:
-    """The start step is the offset 0, however it is written."""
-    assert not validate_timed(
-        _timed_input(timed_items(("-15min", "before"), (start, "start"))), missed_enabled=True, all_day_mode=NOTIFY
-    )
-
-
 @pytest.mark.parametrize("left", ["15min", "1h", "-1d"])
-def test_validate_timed_missed_requires_start_with_durations(left: str) -> None:
-    """A duration that is not zero does not satisfy the start requirement."""
-    errors = validate_timed(_timed_input(timed_items((left, "x"))), missed_enabled=True, all_day_mode=NOTIFY)
+def test_validate_timed_a_list_item_does_not_satisfy_the_start_rule(left: str) -> None:
+    """Only the box is the start reminder: a duration in the list never satisfies the requirement."""
+    errors = validate_timed(_timed_input(timed_items((left, "x")), box=False), missed_enabled=True, all_day_mode=NOTIFY)
 
-    assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
+    assert errors == [FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START)]
 
 
-def test_validate_timed_a_start_item_without_a_text_does_not_satisfy_the_rule() -> None:
-    """An item at 0 whose text is empty is an error of its own and is not a start step: the missed rule applies too."""
-    errors = validate_timed(
-        _timed_input(timed_items(("-15", "x"), ("0", ""))), missed_enabled=True, all_day_mode=NOTIFY
-    )
+@pytest.mark.parametrize("box", [False, None])
+def test_validate_timed_an_unticked_box_ignores_its_text(box: Any) -> None:
+    """The text of an unticked box is not checked, whatever it holds."""
+    for text in ("", "   ", "x" * (TEXT_MAX_LEN + 1), "{nope}", "{", None):
+        assert not validate_timed(_timed_input(box=box, text=text), missed_enabled=False, all_day_mode=NOTIFY)
 
-    assert [error.code for error in errors] == [ERROR_EMPTY_TEXT, ERROR_MISSED_REQUIRES_START]
+
+def test_validate_timed_an_absent_box_is_unticked() -> None:
+    """A page without the box key reads as unticked: the missed rule applies."""
+    user_input = {CONF_TIMED_MODE: "notify", CONF_REMINDERS: TIMED, FORM_START_TEXT: "start"}
+
+    errors = validate_timed(user_input, missed_enabled=True, all_day_mode=NOTIFY)
+
+    assert errors == [FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START)]
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "placeholders"),
+    [
+        ("   ", ERROR_EMPTY_TEXT, {}),
+        (None, ERROR_EMPTY_TEXT, {}),
+        ("x" * (TEXT_MAX_LEN + 1), ERROR_TEXT_TOO_LONG, {"max": str(TEXT_MAX_LEN)}),
+        ("{nope}", ERROR_UNKNOWN_MARKER, {"marker": "nope"}),
+        ("{missed_by}", ERROR_UNKNOWN_MARKER, {"marker": "missed_by"}),
+        ("{", ERROR_INVALID_TEMPLATE, {}),
+    ],
+    ids=["blank", "none", "too_long", "unknown_marker", "missed_by", "invalid_template"],
+)
+def test_validate_timed_a_wrong_start_text_is_on_the_text_field(
+    text: Any, code: str, placeholders: dict[str, str]
+) -> None:
+    """A ticked box with a wrong text gives the text error on the text field, and no missed error (the box is ticked)."""
+    errors = validate_timed(_timed_input(text=text), missed_enabled=True, all_day_mode=NOTIFY)
+
+    assert errors == [FieldError(FORM_START_TEXT, code, placeholders)]
 
 
 def test_validate_timed_duration_errors_use_the_readable_value() -> None:
     """Out-of-bounds and duplicate offsets are shown in the notation of the form."""
     errors = validate_timed(
-        _timed_input(timed_items(("8d", "a"), ("0", "b"), ("0h", "c"))), missed_enabled=True, all_day_mode=NOTIFY
+        _timed_input(timed_items(("8d", "a"), ("5", "b"), ("5min", "c"))), missed_enabled=True, all_day_mode=NOTIFY
     )
 
     assert errors == [
         FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": "8d"}),
-        FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": "0"}),
+        FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": "5min"}),
     ]
 
 
 def test_validate_timed_text_errors_are_on_the_reminders_field() -> None:
-    """A wrong text is reported on the reminders field, with the placeholders of the error."""
-    errors = validate_timed(_timed_input(timed_items(("0", "{nope}"))), missed_enabled=True, all_day_mode=NOTIFY)
+    """A wrong text in a list item is reported on the reminders field, with the placeholders of the error."""
+    errors = validate_timed(_timed_input(timed_items(("5", "{nope}"))), missed_enabled=True, all_day_mode=NOTIFY)
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_UNKNOWN_MARKER, {"marker": "nope"})]
 
 
+def test_validate_timed_a_zero_in_the_list_is_refused_even_with_the_box() -> None:
+    """The start reminder is not a list item: a 0 in the list is an error whether or not the box is ticked."""
+    for box in (True, False):
+        errors = validate_timed(
+            _timed_input(timed_items(("0", "x")), box=box), missed_enabled=False, all_day_mode=NOTIFY
+        )
+        assert errors == [FieldError(CONF_REMINDERS, ERROR_START_IN_LIST)]
+
+
 @pytest.mark.parametrize("kind", ["timed", "all_day"])
 @pytest.mark.parametrize("mode", [IGNORE, "ignore"])
+@pytest.mark.parametrize("box", [True, False, None], ids=["ticked", "unticked", "none"])
 @pytest.mark.parametrize(
     "reminders",
     [
@@ -1065,41 +1130,45 @@ def test_validate_timed_text_errors_are_on_the_reminders_field() -> None:
         {"timed": None, "all_day": None},
         {"timed": "garbage", "all_day": "garbage"},
         {"timed": timed_items(("-15", "x")), "all_day": all_day_items(("1", "x"))},
+        {"timed": timed_items(("0", "x")), "all_day": all_day_items(("0", "x"))},
         {"timed": timed_items(("bad", "x"), ("-5", "x")), "all_day": all_day_items(("99", "x"))},
         {"timed": [5], "all_day": [5]},
     ],
-    ids=["garbage", "empty", "none", "string", "no_start_step", "invalid_items", "not_a_mapping"],
+    ids=["garbage", "empty", "none", "string", "no_start_step", "zero_in_list", "invalid_items", "not_a_mapping"],
 )
 def test_validate_ignored_kind_skips_parsing_and_the_start_rule(
-    kind: str, mode: Any, reminders: dict[str, Any]
+    kind: str, mode: Any, box: Any, reminders: dict[str, Any]
 ) -> None:
-    """When a kind of event is ignored (the other one notified), its field is neither parsed nor held to the start rule."""
+    """An ignored kind (the other one notified) is neither parsed nor held to the start rule, whatever the box says."""
+    text = "{nope}"
     if kind == "timed":
-        assert not validate_timed(_timed_input(reminders[kind], mode), missed_enabled=True, all_day_mode=NOTIFY)
+        user_input = _timed_input(reminders[kind], mode, box=box, text=text)
+        assert not validate_timed(user_input, missed_enabled=True, all_day_mode=NOTIFY)
     else:
-        assert not validate_all_day(_all_day_input(reminders[kind], mode), missed_enabled=True, timed_mode=NOTIFY)
+        user_input = _all_day_input(reminders[kind], mode, box=box, text=text)
+        assert not validate_all_day(user_input, missed_enabled=True, timed_mode=NOTIFY)
 
 
 @pytest.mark.parametrize("timed_mode", [NOTIFY, IGNORE])
 @pytest.mark.parametrize("missed_enabled", [True, False])
 def test_validate_all_day_ok(timed_mode: KindMode, missed_enabled: bool) -> None:
-    """Rules with a day-zero step are valid, whatever the mode of the timed events."""
+    """A list and a ticked same-day box are valid, whatever the mode of the timed events."""
     assert not validate_all_day(_all_day_input(), missed_enabled, timed_mode)
 
 
 @pytest.mark.parametrize("timed_mode", [NOTIFY, IGNORE])
-def test_validate_all_day_missed_requires_day_zero(timed_mode: KindMode) -> None:
-    """With notices enabled and all-day events notified, a rule at 0 days is required."""
+def test_validate_all_day_missed_requires_the_same_day_box(timed_mode: KindMode) -> None:
+    """With notices enabled and all-day events notified, the same-day box must be ticked: the error is on the box."""
     items = all_day_items(("2", "in two"), ("1", "tomorrow"))
 
-    errors = validate_all_day(_all_day_input(items), missed_enabled=True, timed_mode=timed_mode)
+    errors = validate_all_day(_all_day_input(items, box=False), missed_enabled=True, timed_mode=timed_mode)
 
-    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0)]
+    assert errors == [FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0)]
 
 
-def test_validate_all_day_missed_disabled_needs_no_day_zero() -> None:
-    """Without notices, no entry is required at 0 days."""
-    assert not validate_all_day(_all_day_input(all_day_items(("1", "x"))), missed_enabled=False, timed_mode=NOTIFY)
+def test_validate_all_day_missed_disabled_needs_no_same_day_box() -> None:
+    """Without notices, the box may stay unticked."""
+    assert not validate_all_day(_all_day_input(box=False), missed_enabled=False, timed_mode=NOTIFY)
 
 
 @pytest.mark.parametrize("mode", [IGNORE, "ignore"])
@@ -1107,7 +1176,7 @@ def test_validate_all_day_both_ignored_is_nothing_to_notify(mode: Any) -> None:
     """Ignoring both kinds is refused on the mode field of the all-day page, and only the mode is reported."""
     garbage = all_day_items(("garbage", "x"))
 
-    errors = validate_all_day(_all_day_input(garbage, mode), missed_enabled=True, timed_mode=IGNORE)
+    errors = validate_all_day(_all_day_input(garbage, mode, box=False), missed_enabled=True, timed_mode=IGNORE)
 
     assert errors == [FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)]
 
@@ -1115,15 +1184,28 @@ def test_validate_all_day_both_ignored_is_nothing_to_notify(mode: Any) -> None:
 @pytest.mark.parametrize(
     "all_day", [[], None, "", [{"days": " ", "text": ""}]], ids=["empty", "none", "string", "blank"]
 )
-def test_validate_all_day_empty_field_when_notified(all_day: Any) -> None:
-    """An empty all-day field is a single ``no_reminders`` error when all-day events are notified."""
-    expected = [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
+def test_validate_all_day_empty_list_with_the_box_is_valid(all_day: Any) -> None:
+    """An empty all-day list is fine when the same-day box is ticked."""
+    assert not validate_all_day(_all_day_input(all_day), missed_enabled=True, timed_mode=NOTIFY)
 
-    assert validate_all_day(_all_day_input(all_day), missed_enabled=True, timed_mode=NOTIFY) == expected
+
+@pytest.mark.parametrize(
+    "all_day", [[], None, "", [{"days": " ", "text": ""}]], ids=["empty", "none", "string", "blank"]
+)
+def test_validate_all_day_empty_list_without_the_box(all_day: Any) -> None:
+    """An empty list and an unticked box: ``no_reminders`` on the list, with the missed error on the box."""
+    errors = validate_all_day(_all_day_input(all_day, box=False), missed_enabled=True, timed_mode=NOTIFY)
+
+    assert errors == [
+        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS),
+        FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0),
+    ]
+    only = validate_all_day(_all_day_input(all_day, box=False), missed_enabled=False, timed_mode=NOTIFY)
+    assert only == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
 
 
 def test_validate_all_day_mode_defaults_to_notify() -> None:
-    """Without a mode the default (notify) applies, so the all-day field is checked."""
+    """Without a mode the default (notify) applies, so the all-day page is checked."""
     errors = validate_all_day({CONF_ALL_DAY_REMINDERS: []}, missed_enabled=False, timed_mode=IGNORE)
 
     assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
@@ -1131,34 +1213,71 @@ def test_validate_all_day_mode_defaults_to_notify() -> None:
 
 def test_validate_all_day_string_mode_is_notify() -> None:
     """The mode may be the plain string stored in the entry."""
-    errors = validate_all_day(_all_day_input([], "notify"), missed_enabled=True, timed_mode=NOTIFY)
+    errors = validate_all_day(_all_day_input([], "notify", box=False), missed_enabled=False, timed_mode=NOTIFY)
 
     assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
 
 
 def test_validate_all_day_item_errors_come_with_the_missed_rule() -> None:
-    """Item errors are returned, alongside the missed rule of the valid items."""
+    """Item errors are returned, alongside the missed rule of the unticked box."""
     errors = validate_all_day(
-        _all_day_input(all_day_items(("99", "x"), ("2", "y"))), missed_enabled=True, timed_mode=NOTIFY
+        _all_day_input(all_day_items(("99", "x"), ("2", "y")), box=False), missed_enabled=True, timed_mode=NOTIFY
     )
 
     assert [(error.field, error.code) for error in errors] == [
         (CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS),
-        (CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0),
+        (FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0),
     ]
 
 
-@pytest.mark.parametrize("day_zero", ["0", "0d", "0j", "0 D", "+0"])
-def test_validate_all_day_missed_day_zero_in_any_notation(day_zero: str) -> None:
-    """The all-day start step is 0 days, however it is written."""
-    items = all_day_items(("1d", "tomorrow"), (day_zero, "today"))
+@pytest.mark.parametrize("box", [False, None])
+def test_validate_all_day_an_unticked_box_ignores_its_text(box: Any) -> None:
+    """The text of an unticked box is not checked, whatever it holds."""
+    for text in ("", "   ", "x" * (TEXT_MAX_LEN + 1), "{nope}", "{", None):
+        assert not validate_all_day(_all_day_input(box=box, text=text), missed_enabled=False, timed_mode=NOTIFY)
 
-    assert not validate_all_day(_all_day_input(items), missed_enabled=True, timed_mode=NOTIFY)
+
+def test_validate_all_day_an_absent_box_is_unticked() -> None:
+    """A page without the box key reads as unticked: the missed rule applies."""
+    user_input = {CONF_ALL_DAY_MODE: "notify", CONF_ALL_DAY_REMINDERS: ALL_DAY, FORM_SAME_DAY_TEXT: "today"}
+
+    errors = validate_all_day(user_input, missed_enabled=True, timed_mode=NOTIFY)
+
+    assert errors == [FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0)]
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "placeholders"),
+    [
+        ("   ", ERROR_EMPTY_TEXT, {}),
+        ("x" * (TEXT_MAX_LEN + 1), ERROR_TEXT_TOO_LONG, {"max": str(TEXT_MAX_LEN)}),
+        ("{nope}", ERROR_UNKNOWN_MARKER, {"marker": "nope"}),
+        ("{", ERROR_INVALID_TEMPLATE, {}),
+    ],
+    ids=["blank", "too_long", "unknown_marker", "invalid_template"],
+)
+def test_validate_all_day_a_wrong_same_day_text_is_on_the_text_field(
+    text: Any, code: str, placeholders: dict[str, str]
+) -> None:
+    """A ticked box with a wrong text gives the text error on the text field, and no missed error."""
+    errors = validate_all_day(_all_day_input(text=text), missed_enabled=True, timed_mode=NOTIFY)
+
+    assert errors == [FieldError(FORM_SAME_DAY_TEXT, code, placeholders)]
+
+
+@pytest.mark.parametrize("left", ["0", "0d", "0j", "-0"])
+def test_validate_all_day_a_zero_in_the_list_is_refused_even_with_the_box(left: str) -> None:
+    """A 0 in the all-day list is an error whether or not the box is ticked (never ``invalid_days``)."""
+    for box in (True, False):
+        errors = validate_all_day(
+            _all_day_input(all_day_items((left, "x")), box=box), missed_enabled=False, timed_mode=NOTIFY
+        )
+        assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_SAME_DAY_IN_LIST)]
 
 
 @pytest.mark.parametrize("left", ["2h", "5min", "1d2h"])
 def test_validate_all_day_refuses_hours_and_minutes(left: str) -> None:
-    """Hours and minutes are an invalid line in the all-day field, and they do not count as the day-zero rule."""
+    """Hours and minutes are an invalid line in the all-day list."""
     errors = validate_all_day(_all_day_input(all_day_items((left, "x"))), missed_enabled=True, timed_mode=NOTIFY)
 
     assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": f"{left} | x"})]
@@ -1230,15 +1349,15 @@ def test_validate_timed_ignored_with_all_day_ignored_is_nothing_to_notify(missed
 @pytest.mark.parametrize("missed_enabled", [True, False])
 def test_validate_timed_ignored_with_all_day_notified_is_valid(missed_enabled: bool) -> None:
     """Timed events ignored while all-day events are notified: nothing to say, whatever the field holds."""
-    assert not validate_timed(_timed_input("garbage", IGNORE), missed_enabled, all_day_mode=NOTIFY)
+    assert not validate_timed(_timed_input("garbage", IGNORE, box=False), missed_enabled, all_day_mode=NOTIFY)
 
 
 @pytest.mark.parametrize("all_day_mode", [NOTIFY, IGNORE])
 def test_validate_timed_notified_does_not_depend_on_the_all_day_mode(all_day_mode: KindMode) -> None:
     """Notified timed events keep their own checks, whatever the mode of the all-day events."""
     assert not validate_timed(_timed_input(), missed_enabled=True, all_day_mode=all_day_mode)
-    errors = validate_timed(_timed_input(timed_items(("-15", "x"))), missed_enabled=True, all_day_mode=all_day_mode)
-    assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
+    errors = validate_timed(_timed_input(box=False), missed_enabled=True, all_day_mode=all_day_mode)
+    assert errors == [FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START)]
 
 
 # --- the cross-page rules on stored options --------------------------------------------------------------------------
@@ -1267,7 +1386,8 @@ def _stored(**overrides: Any) -> dict[str, Any]:
     [
         ([{"offset": 0, "text": "x"}], True),
         ([{"offset": -15, "text": "x"}, {"offset": 0, "text": "y"}], True),
-        ([{"offset": 0}], True),
+        ([{"offset": 0}], False),
+        ([{"offset": 0, "text": 5}], False),
         ([{"offset": -15, "text": "x"}], False),
         ([], False),
         ([{"offset": False, "text": "x"}], False),
@@ -1276,7 +1396,7 @@ def _stored(**overrides: Any) -> dict[str, Any]:
         ([{"offset": None}], False),
         ([{"days": 0, "text": "x"}], False),
         ([5, "0", None, ["offset", 0]], False),
-        ([5, {"offset": 0}], True),
+        ([5, {"offset": 0, "text": "x"}], True),
         ({"offset": 0}, False),
         ("offset 0", False),
         (None, False),
@@ -1285,6 +1405,7 @@ def _stored(**overrides: Any) -> dict[str, Any]:
         "single",
         "among_others",
         "no_text",
+        "text_not_a_string",
         "no_zero",
         "empty",
         "bool_is_not_zero",
@@ -1300,8 +1421,9 @@ def _stored(**overrides: Any) -> dict[str, Any]:
     ],
 )
 def test_has_start_entry(rules: Any, expected: bool) -> None:
-    """Only a list holding a mapping whose key is the integer 0 has a start entry; anything malformed does not."""
+    """Only a list holding a mapping with the integer 0 and a text has a start entry; anything malformed does not."""
     assert _has_start_entry(rules, "offset") is expected
+    assert (start_rule_text(rules, "offset") is not None) is expected
 
 
 def test_has_start_entry_reads_the_given_key() -> None:
@@ -1383,8 +1505,8 @@ def test_validate_combination_ok(options: dict[str, Any]) -> None:
 def test_validate_combination_defaults_are_valid_only_with_their_rules() -> None:
     """Nothing stored: both kinds notified and notices on, so both start entries are missing."""
     assert validate_combination({}) == [
-        FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START),
-        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0),
+        FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START),
+        FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0),
     ]
 
 
@@ -1399,13 +1521,13 @@ def test_validate_combination_both_ignored(missed_enabled: bool) -> None:
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
-        ({"reminders": NO_START_TIMED}, [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]),
-        ({"all_day_reminders": NO_START_ALL_DAY}, [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0)]),
+        ({"reminders": NO_START_TIMED}, [FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START)]),
+        ({"all_day_reminders": NO_START_ALL_DAY}, [FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0)]),
         (
             {"reminders": NO_START_TIMED, "all_day_reminders": NO_START_ALL_DAY},
             [
-                FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START),
-                FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0),
+                FieldError(FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START),
+                FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0),
             ],
         ),
         ({"reminders": NO_START_TIMED, "missed_enabled": False}, []),
@@ -1421,4 +1543,275 @@ def test_validate_combination_an_ignored_kind_reports_only_the_other() -> None:
     """With one kind ignored the missed rule is held for the notified kind alone (the three errors never come together)."""
     options = _stored(reminders=NO_START_TIMED, all_day_reminders=NO_START_ALL_DAY, timed_mode="ignore")
 
-    assert validate_combination(options) == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0)]
+    assert validate_combination(options) == [FieldError(FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0)]
+
+
+# --- the start reminder box outside the list (revision 14) -------------------------------------------------------------
+
+
+def _timed_page(items: Any = None, *, box: Any = True, text: Any = "start") -> dict[str, Any]:
+    """Return a timed events page: the list, the start reminder box and its text."""
+    return {CONF_REMINDERS: items, FORM_START_REMINDER: box, FORM_START_TEXT: text}
+
+
+def _all_day_page(items: Any = None, *, box: Any = True, text: Any = "today") -> dict[str, Any]:
+    """Return an all-day events page: the list, the same-day reminder box and its text."""
+    return {CONF_ALL_DAY_REMINDERS: items, FORM_SAME_DAY_REMINDER: box, FORM_SAME_DAY_TEXT: text}
+
+
+@pytest.mark.parametrize("left", ["0", "-0", "+0", "0min", "0h", "0h0", "0d", "0j", "0 h 0", "-0min", " 0 "])
+def test_a_zero_in_the_timed_list_is_start_in_list(left: str) -> None:
+    """Every spelling of 0 in the timed list is refused with ``start_in_list`` (no placeholder), on the list."""
+    errors = _errors_of(timed_items((left, "x")), _timed_list)
+
+    assert errors == [FieldError(CONF_REMINDERS, ERROR_START_IN_LIST)]
+    assert errors[0].placeholders == {}
+
+
+@pytest.mark.parametrize("left", ["0", "0d", "0j", "-0", "+0", "0 D", " 0 "])
+def test_a_zero_in_the_all_day_list_is_same_day_in_list_never_invalid_days(left: str) -> None:
+    """Every spelling of 0 in the all-day list is ``same_day_in_list``: the bounds check never sees it."""
+    errors = _errors_of(all_day_items((left, "x")), _all_day_list)
+
+    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_SAME_DAY_IN_LIST)]
+    assert errors[0].code != ERROR_INVALID_DAYS
+
+
+@pytest.mark.parametrize(
+    ("parser", "field", "key", "code"),
+    [
+        (_timed_list, CONF_REMINDERS, "offset", ERROR_START_IN_LIST),
+        (_all_day_list, CONF_ALL_DAY_REMINDERS, "days", ERROR_SAME_DAY_IN_LIST),
+    ],
+    ids=["timed", "all_day"],
+)
+def test_a_zero_item_is_refused_without_checking_its_text_or_counting_as_seen(
+    parser: Any, field: str, key: str, code: str
+) -> None:
+    """A 0 item with an invalid text still gives the in-list error only; two 0 items give two; none is a duplicate."""
+    assert _errors_of([{key: "0", "text": "{nope}"}], parser) == [FieldError(field, code)]
+    assert _errors_of([{key: "0", "text": ""}], parser) == [FieldError(field, code)]
+    assert _errors_of([{key: "0", "text": "a"}, {key: "0d", "text": "b"}], parser) == [
+        FieldError(field, code),
+        FieldError(field, code),
+    ]
+    errors = _errors_of([{key: "0", "text": "a"}, {key: "1", "text": "b"}, {key: "0", "text": "c"}], parser)
+    assert [error.code for error in errors] == [code, code]
+
+
+def test_a_zero_item_does_not_hide_the_other_errors_nor_the_valid_items() -> None:
+    """The other items of the list are still checked beside a 0 item, in item order."""
+    items = timed_items(("0", "a"), ("garbage", "b"), ("5", "c"), ("5", "d"))
+
+    errors = _errors_of(items, _timed_list)
+
+    assert [error.code for error in errors] == [ERROR_START_IN_LIST, ERROR_INVALID_LINE, ERROR_DUPLICATE_OFFSET]
+
+
+def test_a_ticked_start_box_adds_the_zero_rule_between_the_other_offsets() -> None:
+    """The box gives the rule at offset 0 with the stripped text, sorted between the negative and positive offsets."""
+    page = _timed_page(timed_items(("30", "after"), ("-15", "before")), text="  Now {event_name}\n ")
+
+    assert parse_timed_page(page) == [
+        ReminderRule(-15, "before"),
+        ReminderRule(0, "Now {event_name}"),
+        ReminderRule(30, "after"),
+    ]
+
+
+def test_a_ticked_same_day_box_adds_the_zero_rule_last() -> None:
+    """The box gives the rule at 0 days with the stripped text, after the days before."""
+    page = _all_day_page(all_day_items(("1", "tomorrow"), ("3", "in three")), text="  today \n")
+
+    assert parse_all_day_page(page) == [AllDayRule(3, "in three"), AllDayRule(1, "tomorrow"), AllDayRule(0, "today")]
+
+
+@pytest.mark.parametrize(
+    "items", [None, [], "garbage", [{"offset": "", "text": ""}]], ids=["none", "empty", "str", "blank"]
+)
+def test_a_ticked_box_alone_is_one_rule_and_no_no_reminders(items: Any) -> None:
+    """A ticked box with an empty list is a page with one reminder."""
+    assert parse_timed_page(_timed_page(items)) == [ReminderRule(0, "start")]
+    assert parse_all_day_page(_all_day_page(items)) == [AllDayRule(0, "today")]
+
+
+@pytest.mark.parametrize("box", [None, False], ids=["none", "false"])
+def test_an_unticked_box_leaves_the_list_alone(box: Any) -> None:
+    """An unticked box adds nothing and its text, blank or not, is ignored."""
+    for text in ("", "{nope}", "x" * (TEXT_MAX_LEN + 1), None, "fine"):
+        assert parse_timed_page(_timed_page(timed_items(("-5", "a")), box=box, text=text)) == [ReminderRule(-5, "a")]
+        assert parse_all_day_page(_all_day_page(all_day_items(("2", "a")), box=box, text=text)) == [AllDayRule(2, "a")]
+
+
+def test_an_absent_box_is_unticked_and_an_absent_text_is_empty() -> None:
+    """A page without the box key is unticked; a ticked box without a text is an empty text."""
+    assert parse_timed_page({CONF_REMINDERS: timed_items(("-5", "a")), FORM_START_TEXT: "x"}) == [ReminderRule(-5, "a")]
+    assert _errors_of_page(parse_timed_page, {FORM_START_REMINDER: True}) == [
+        FieldError(FORM_START_TEXT, ERROR_EMPTY_TEXT)
+    ]
+    assert _errors_of_page(parse_all_day_page, {FORM_SAME_DAY_REMINDER: True}) == [
+        FieldError(FORM_SAME_DAY_TEXT, ERROR_EMPTY_TEXT)
+    ]
+
+
+def _errors_of_page(parser: Any, page: dict[str, Any]) -> list[FieldError]:
+    """Return the errors a page parser raises."""
+    return _errors_of(page, parser)
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "placeholders"),
+    [
+        ("   ", ERROR_EMPTY_TEXT, {}),
+        ("", ERROR_EMPTY_TEXT, {}),
+        (None, ERROR_EMPTY_TEXT, {}),
+        ("x" * (TEXT_MAX_LEN + 1), ERROR_TEXT_TOO_LONG, {"max": "1000"}),
+        ("{missed_by}", ERROR_UNKNOWN_MARKER, {"marker": "missed_by"}),
+        ("{nope}", ERROR_UNKNOWN_MARKER, {"marker": "nope"}),
+        ("{", ERROR_INVALID_TEMPLATE, {}),
+    ],
+    ids=["blank", "empty", "none", "too_long", "missed_by", "unknown_marker", "invalid_template"],
+)
+def test_the_text_of_a_ticked_box_is_checked_on_the_text_field(
+    text: Any, code: str, placeholders: dict[str, str]
+) -> None:
+    """A wrong start text is an error of the text field, and the page has no rule from the box."""
+    timed = _errors_of_page(parse_timed_page, _timed_page(timed_items(("-5", "a")), text=text))
+    all_day = _errors_of_page(parse_all_day_page, _all_day_page(all_day_items(("1", "a")), text=text))
+
+    assert timed == [FieldError(FORM_START_TEXT, code, placeholders)]
+    assert all_day == [FieldError(FORM_SAME_DAY_TEXT, code, placeholders)]
+
+
+def test_a_start_text_at_the_length_limit_is_valid() -> None:
+    """A start text of exactly ``TEXT_MAX_LEN`` characters is accepted."""
+    text = "x" * TEXT_MAX_LEN
+
+    assert parse_timed_page(_timed_page(text=text)) == [ReminderRule(0, text)]
+    assert parse_all_day_page(_all_day_page(text=text)) == [AllDayRule(0, text)]
+
+
+def test_the_box_text_error_comes_after_the_list_errors() -> None:
+    """The errors of the list come first, then those of the text of the box."""
+    errors = _errors_of_page(parse_timed_page, _timed_page(timed_items(("bad", "x")), text="{nope}"))
+
+    assert [error.field for error in errors] == [CONF_REMINDERS, FORM_START_TEXT]
+
+
+def test_no_reminders_needs_an_unticked_box_and_no_other_error() -> None:
+    """``no_reminders`` is raised only for an unticked box, an empty list and no other error on the page."""
+    assert _errors_of_page(parse_timed_page, _timed_page([], box=False)) == [
+        FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)
+    ]
+    assert _errors_of_page(parse_all_day_page, _all_day_page([], box=False)) == [
+        FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)
+    ]
+    # An error elsewhere on the page (here a bad item, or a 0 item) replaces it.
+    assert [e.code for e in _errors_of_page(parse_timed_page, _timed_page(timed_items(("0", "x")), box=False))] == [
+        ERROR_START_IN_LIST
+    ]
+    # A ticked box with a bad text: only the text error, the page is not "empty".
+    errors = _errors_of_page(parse_timed_page, _timed_page([], text="{nope}"))
+    assert [error.code for error in errors] == [ERROR_UNKNOWN_MARKER]
+
+
+def test_format_reminders_leaves_out_the_start_rule() -> None:
+    """The list of the form shows no 0 rule: defaults give one item, a list of only the 0 rule gives none."""
+    assert format_reminders([{"offset": -15, "text": "before"}, {"offset": 0, "text": "start"}]) == [
+        {"offset": "-15min", "text": "before"}
+    ]
+    assert format_reminders([{"offset": 0, "text": "start"}]) == []
+    assert format_all_day_reminders([{"days": 1, "text": "tomorrow"}, {"days": 0, "text": "today"}]) == [
+        {"days": "1d", "text": "tomorrow"}
+    ]
+    assert format_all_day_reminders([{"days": 0, "text": "today"}]) == []
+
+
+@pytest.mark.parametrize(
+    ("rules", "item_key", "expected"),
+    [
+        ([{"offset": -15, "text": "a"}, {"offset": 0, "text": "start"}], "offset", "start"),
+        ([{"days": 1, "text": "a"}, {"days": 0, "text": "today"}], "days", "today"),
+        ([{"offset": 0, "text": ""}], "offset", ""),
+        ([{"offset": 0, "text": "first"}, {"offset": 0, "text": "second"}], "offset", "first"),
+        ([{"offset": -15, "text": "a"}], "offset", None),
+        ([{"days": 1, "text": "a"}], "days", None),
+        ([{"offset": 0, "text": "x"}], "days", None),
+        ([{"offset": False, "text": "x"}], "offset", None),
+        ([{"offset": 0.0, "text": "x"}], "offset", None),
+        ([{"offset": "0", "text": "x"}], "offset", None),
+        ([{"offset": 0, "text": 5}], "offset", None),
+        ([{"offset": 0}], "offset", None),
+        ([5, "x", None, ["offset", 0]], "offset", None),
+        ({"offset": 0, "text": "x"}, "offset", None),
+        ("offset", "offset", None),
+        (None, "offset", None),
+        ([], "offset", None),
+    ],
+    ids=[
+        "timed",
+        "all_day",
+        "empty_text",
+        "first_wins",
+        "no_zero",
+        "no_day_zero",
+        "other_key",
+        "bool",
+        "float",
+        "string",
+        "text_not_str",
+        "no_text",
+        "not_mappings",
+        "mapping_not_list",
+        "string_rules",
+        "none",
+        "empty_list",
+    ],
+)
+def test_start_rule_text(rules: Any, item_key: str, expected: str | None) -> None:
+    """The text of the stored start rule; ``None`` for anything that is not a list holding the integer 0 and a text."""
+    assert start_rule_text(rules, item_key) == expected
+
+
+STORED_PAGES = [
+    (
+        [{"offset": -15, "text": "a"}, {"offset": 0, "text": "start"}],
+        [{"days": 1, "text": "a"}, {"days": 0, "text": "day"}],
+    ),
+    ([{"offset": -15, "text": "a"}], [{"days": 2, "text": "a"}]),
+    ([{"offset": 0, "text": "start"}], [{"days": 0, "text": "day"}]),
+    (
+        [{"offset": -10080, "text": "a"}, {"offset": 0, "text": "s"}, {"offset": 10080, "text": "b"}],
+        [{"days": 7, "text": "a"}, {"days": 0, "text": "d"}],
+    ),
+]
+
+
+@pytest.mark.parametrize(("timed", "all_day"), STORED_PAGES, ids=["defaults", "no_start", "only_start", "extremes"])
+def test_the_page_round_trip_through_the_form(timed: list[dict[str, Any]], all_day: list[dict[str, Any]]) -> None:
+    """Showing stored rules (list without 0, box from the 0 rule) and submitting them untouched gives the same rules."""
+    start = start_rule_text(timed, "offset")
+    page = {
+        CONF_REMINDERS: format_reminders(timed),
+        FORM_START_REMINDER: start is not None,
+        FORM_START_TEXT: start or "default",
+    }
+    day = start_rule_text(all_day, "days")
+    all_day_page = {
+        CONF_ALL_DAY_REMINDERS: format_all_day_reminders(all_day),
+        FORM_SAME_DAY_REMINDER: day is not None,
+        FORM_SAME_DAY_TEXT: day or "default",
+    }
+
+    assert [{"offset": r.offset, "text": r.text} for r in parse_timed_page(page)] == timed
+    assert [{"days": r.days, "text": r.text} for r in parse_all_day_page(all_day_page)] == all_day
+
+
+def test_validate_combination_reports_the_missed_errors_on_the_boxes_in_order() -> None:
+    """With nothing stored both start rules are missing: the timed error first, each on its box."""
+    errors = validate_combination({})
+
+    assert [(error.field, error.code) for error in errors] == [
+        (FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START),
+        (FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0),
+    ]
