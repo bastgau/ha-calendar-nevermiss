@@ -8,6 +8,18 @@ entry title from the calendar state name (13), read-window guard (7), coordinato
 per-delivery error handling: 5.2, 6, 6.1, 19), options flow checking only newly added recipients (13), helpers that
 were designed but not built (`as_utc`, `is_later_step`: 2, 4, 7); points not settled in 23.3.
 
+Revision 15 (2026-12-06): owner decisions on recipients and catch-up (`CLAUDE.md`, "Owner decisions on recipients
+and catch-up"; rows P1 and K1 of section 23.9). Owner, verbatim: "1 et 2 ... Je veux une liste de selection
+uniquement, on choisit un notify puis add pour le suivant, etc, etc pas de champ libre. On reformule les descriptions
+en fonction de cela. / oui on conserve que le lastest. / On nettoie le code en conséquence, on ne conserve pas de code
+mort." **Specification, not yet built.** (P1) Recipients and fallback recipients are chosen from a selection list
+only: `custom_value` is removed from the selector, which then refuses by itself any name that is not offered
+[VERIFIED: installed `helpers/selector.py`, `SelectSelector.__call__`]; the checks that only served typed names
+(`invalid_service`, `unknown_service`, the slug, the name normalisation) are removed, the stored names stay listed and
+selectable, `no_recipients` and `fallback_overlap` stay. (K1) The `catch_up` option and the `all` mode are removed:
+"latest reminder only" becomes the only behaviour, with no option. Spec: 13.4 (recipients), 10.2 and 10.6 (catch-up);
+every affected section carries a "Revision 15" note: 1, 3, 4, 9, 10, 13, 13.2, 14, 18, 21, 22, 23.
+
 Revision 14 (2026-12-06): owner request on the reminder pages, "Le 0 dans le rappel n'est pas très clair, pourrait-on
 le remplacer par autre chose." Owner choice (decision card): "Case dédiée hors de la liste — Chaque page a une case
 'Rappel au début' (ou 'le jour même') avec son texte. La liste ne garde que les autres rappels et 0 n'y est plus
@@ -240,8 +252,8 @@ RepairsFlow` (`RepairsProtocol`) [VERIFIED: `v/rep-m`]. It is loaded lazily by `
 
 **In.** One config entry = one "notifier": one `calendar.*` entity, a list of `notify.*` services (recipients),
 optional fallback recipients, reminder rules for timed and all-day events. Every minute: read the calendar, plan the
-reminder steps, retry undelivered ones per recipient until they expire, catch up after an outage (`latest_only` or
-`all`), and send a "missed" notice when the **start** step of an event expired undelivered. State persists across
+reminder steps, retry undelivered ones per recipient until they expire, catch up after an outage (only the latest due
+reminder of an event is sent; no option since revision 15, K1), and send a "missed" notice when the **start** step of an event expired undelivered. State persists across
 restarts. Entities, four actions, three bus events, diagnostics, `en` and `fr` translations. HACS distribution.
 
 **Out (and why).**
@@ -249,7 +261,10 @@ restarts. Entities, four actions, three bus events, diagnostics, `en` and `fr` t
 - Creating or editing calendar events (plan: out of scope).
 - A Lovelace card (`has_card: false`).
 - Entity-based `notify.send_message` targets and `person` entities as recipients: the owner fixed "recipients are
-  `notify.*` services typed by name" (`CLAUDE.md`).
+  `notify.*` services" (`CLAUDE.md`); since revision 15 (P1) they are chosen from a selection list of the existing
+  services, never typed.
+- A catch-up option (revision 15, K1): the owner kept only "latest reminder only"; the former `all` mode ("every due
+  reminder") is removed with its option, as rarely useful.
 - Jinja templates: fixed decision, simple `{marker}` substitution only.
 - A bundled client package: there is no external service; the "boundary" is Home Assistant's own action bus, isolated
   in `calendar_reader.py` and `sender.py`.
@@ -332,13 +347,13 @@ CONF_ALL_DAY_MODE = "all_day_mode"; CONF_ALL_DAY_IGNORED_LOG = "all_day_ignored_
 CONF_ALL_DAY_TIME = "all_day_time"; CONF_ALL_DAY_REMINDERS = "all_day_reminders"
 CONF_EXPIRY_MINUTES = "expiry_minutes"; CONF_MISSED_EXPIRY_MINUTES = "missed_expiry_minutes"
     # stored as int minutes; the options form edits them as a text duration under the same keys (no FIELD_* names)
-CONF_MISSED_ENABLED = "missed_enabled"; CONF_GROUP = "group"; CONF_CATCH_UP = "catch_up"
+CONF_MISSED_ENABLED = "missed_enabled"; CONF_GROUP = "group"
+    # revision 15 (K1): CONF_CATCH_UP removed, with the CatchUp enum and DEFAULT_CATCH_UP
 CONF_TITLE_TEXT = "title_text"; CONF_ONGOING_TEXT = "ongoing_text"; CONF_PAST_TEXT = "past_text"
 CONF_MISSED_TEXT = "missed_text"
 # no OPTION_KEYS constant: the stored option keys are the keys of models.default_options (section 4)
 
 class KindMode(StrEnum): IGNORE = "ignore"; NOTIFY = "notify"   # one enum for timed_mode and all_day_mode
-class CatchUp(StrEnum): LATEST_ONLY = "latest_only"; ALL = "all"
 class EventStatus(StrEnum): FUTURE = "future"; ONGOING = "ongoing"; PAST = "past"
 class Outcome(StrEnum):
     SENT = "sent"; SUPERSEDED = "superseded"; EXPIRED = "expired"
@@ -352,7 +367,6 @@ DEFAULT_TIMED_MODE = KindMode.NOTIFY
 DEFAULT_ALL_DAY_MODE = KindMode.NOTIFY
 DEFAULT_TIMED_IGNORED_LOG = False
 DEFAULT_ALL_DAY_IGNORED_LOG = False
-DEFAULT_CATCH_UP = CatchUp.LATEST_ONLY
 DEFAULT_GROUP = False
 DEFAULT_MISSED_ENABLED = True
 DEFAULT_REMINDER_OFFSETS = (-15, 0)           # texts come from DefaultTexts (section 4.4)
@@ -385,7 +399,7 @@ ATTR_ITEMS_MAX = 20
 EVENT_SENT = f"{DOMAIN}_sent"; EVENT_FAILED = f"{DOMAIN}_failed"; EVENT_EXPIRED = f"{DOMAIN}_expired"
 SERVICE_RUN_NOW = "run_now"; SERVICE_RESEND = "resend"; SERVICE_CLEAR_QUEUE = "clear_queue"
 SERVICE_TEST_NOTIFICATION = "test_notification"
-EXCLUDED_NOTIFY_SERVICES = frozenset({"send_message"})   # entity-targeted, needs entity_id
+EXCLUDED_NOTIFY_SERVICES = frozenset({"send_message"})   # entity-targeted, needs entity_id; never offered in the list
 
 # Repairs (section 14.1); pure, so __init__.py and repairs.py share them without importing each other
 ISSUE_UNSUPPORTED_STORAGE: Final = "unsupported_storage_version"   # issue translation key and issue id prefix
@@ -449,8 +463,7 @@ class NotifierConfig:
     expiry_minutes: int                      # EXPIRY_MINUTES_MIN..EXPIRY_MINUTES_MAX (checked by the form only)
     missed_expiry_minutes: int               # idem
     missed_enabled: bool
-    group: bool
-    catch_up: CatchUp
+    group: bool                          # revision 15 (K1): the field catch_up is removed
     title_text: str
     ongoing_text: str
     past_text: str
@@ -466,15 +479,18 @@ class NotifierConfig:
         # section 4.4); unknown keys are ignored; a value of the wrong type takes the default (_as_minutes: not an
         # int, or a bool -> default, so an old float `expiry_hours`-style value is never read; _as_mode: not a
         # KindMode value -> default; _as_flag: not a bool -> default); recipients go through
-        # normalize_service_names (defined here in models, section 9) when read, so a stored list is cleaned the
-        # same way the flows clean it; a missing calendar_entity raises ModelError.
+        # service_names (revision 15, below) when read; a missing calendar_entity raises ModelError. A stored
+        # `catch_up` key (revision 14 and before) is an unknown key: ignored, dropped at the next options save (O6).
     def rule_for(self, step_id: str) -> ReminderRule | AllDayRule | None: ...
         # the rule producing the step, whatever the mode of its kind; None when no rule produces it (used by
         # planner.choose_text). The modes are read directly (config.timed_mode == KindMode.NOTIFY): there are no
         # notifies_* helper properties.
 
-def normalize_service_name(value: str) -> str: ...      # section 9, "Recipient names"
-def normalize_service_names(raw: Any) -> list[str]: ... # [] when raw is not a list or tuple
+def service_names(raw: Any) -> list[str]: ...
+    # revision 15 (P1), replaces normalize_service_name / normalize_service_names (both removed, no alias):
+    # [] when raw is not a list or tuple; else the items that are a non-empty `str`, kept as they are (no strip, no
+    # lower case, no `notify.` prefix removal), duplicates dropped keeping the first occurrence. Used by
+    # _as_names (stored recipients, stored `missed_by`), validate_general and config_flow (section 13.4).
 
 @dataclass(frozen=True, slots=True)
 class DefaultTexts:          # the default texts of one language, see 4.4
@@ -584,8 +600,8 @@ class ModelError(Exception): ...           # raised by from_dict on a structural
 **Stored options (revisions 9 and 10).** The options flow writes only keys of `default_options(defaults)` (the
 table below); an absent key means "default". `from_entry` reads only these keys, so any other key is ignored, and
 the next options save drops it. There is no migration of entries, options or store content before a first release
-(owner rule O6): a renamed or removed key (such as the former `expiry_hours`) is simply dropped and its default
-applies.
+(owner rule O6): a renamed or removed key (such as the former `expiry_hours`, or `catch_up` since revision 15) is
+simply dropped and its default applies. Since revision 13 the general page is step `general`, not `init` (13.2).
 
 | key                                                      | type                            | default                     | set on options step |
 | -------------------------------------------------------- | ------------------------------- | --------------------------- | ------------------- |
@@ -595,7 +611,6 @@ applies.
 | `missed_enabled`                                         | `bool`                          | `True`                      | `init`              |
 | `missed_expiry_minutes`                                  | `int`, 6..10080                 | 1440 (`1d`)                 | `init`              |
 | `group`                                                  | `bool`                          | `False`                     | `init`              |
-| `catch_up`                                               | `"latest_only"` / `"all"`       | `latest_only`               | `init`              |
 | `timed_mode`                                             | `"notify"` / `"ignore"`         | `notify`                    | `reminders`         |
 | `timed_ignored_log`                                      | `bool`                          | `False`                     | `reminders`         |
 | `reminders`                                              | `list[{"offset": int, "text"}]` | `-15`, `0` (language texts) | `reminders`         |
@@ -1232,11 +1247,11 @@ def parse_expiry_minutes(text: object) -> int | None: ... # minutes; None = not 
 # _parse_items(items, syntax) -> (list[tuple[int, str]], list[FieldError])              # whole field
 # _timed_rules / _all_day_rules (sorted rules + errors, used by parse_* and validate_*); _format_items(rules,
 # syntax, *, reverse) behind format_reminders / format_all_day_reminders
-_SERVICE_SLUG: Final = re.compile(r"[a-z0-9_]+")   # private, used with fullmatch
-# normalize_service_name / normalize_service_names live in models (section 4) and are re-exported here (__all__)
+# revision 15 (P1): _SERVICE_SLUG, ERROR_INVALID_SERVICE and the re-export of normalize_service_name(s) are removed
 def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]: ...
-    # recipients (config and options flow); in the options flow also the text fields `expiry_minutes` and
-    # `missed_expiry_minutes` when present: invalid_duration (no placeholder), else invalid_expiry {min} {max}
+    # recipients (config and options flow), read with models.service_names: no_recipients, fallback_overlap; in the
+    # options flow also the text fields `expiry_minutes` and `missed_expiry_minutes` when present:
+    # invalid_duration (no placeholder), else invalid_expiry {min} {max}
 def validate_timed(user_input: Mapping[str, Any], missed_enabled: bool) -> list[FieldError]: ...
     # step `reminders`; returns [] at once when timed_mode (default notify) is not KindMode.NOTIFY
 def validate_all_day(user_input: Mapping[str, Any], missed_enabled: bool,
@@ -1247,8 +1262,8 @@ def validate_texts(user_input: Mapping[str, Any]) -> list[FieldError]: ...   # m
 ```
 
 Error codes are public constants of `validation.py` (`ERROR_INVALID_LINE`, ..., `ERROR_INVALID_DURATION`,
-`ERROR_INVALID_EXPIRY`, `ERROR_NOTHING_TO_NOTIFY`, ...; `ERROR_UNKNOWN_SERVICE` lives in `config_flow.py`, the only
-HA-side code). `validate_timed` and `validate_all_day` replace the former single `validate_rules` (one per options
+`ERROR_INVALID_EXPIRY`, `ERROR_NOTHING_TO_NOTIFY`, ...; revision 15 removes `ERROR_INVALID_SERVICE` here and
+`ERROR_UNKNOWN_SERVICE` in `config_flow.py`, 13.4). `validate_timed` and `validate_all_day` replace the former single `validate_rules` (one per options
 page); both go through `_timed_rules` / `_all_day_rules` and `_parse_items` (the same code as `parse_reminders` /
 `parse_all_day_reminders`, which raise instead of returning the errors).
 
@@ -1282,24 +1297,25 @@ ascending, days descending), whatever the order of the list in the form; that is
 compares (4.4) and the order in which the form is pre-filled the next time (so the list is shown sorted after a
 save, see 13). Errors (field, code, placeholders):
 
-| check                                                                         | field                                | code                                             |
-| ----------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------ |
-| empty duration, or a duration that matches no pattern (non-mapping: skipped)  | `reminders` / `all_day_reminders`    | `invalid_line` `{line}`                          |
-| offset (value in minutes) outside `OFFSET_MIN..OFFSET_MAX`                    | `reminders`                          | `invalid_offset` `{value}`                       |
-| days outside `DAYS_MIN..DAYS_MAX`                                             | `all_day_reminders`                  | `invalid_days` `{value}`                         |
-| duplicate offset (value in minutes) / days                                    | same                                 | `duplicate_offset` / `duplicate_days` `{value}`  |
-| no rule while `timed_mode == notify`                                          | `reminders`                          | `no_reminders`                                   |
-| no all-day rule while `all_day_mode == notify`                                | `all_day_reminders`                  | `no_reminders`                                   |
-| text empty or longer than `TEXT_MAX_LEN`                                      | the field                            | `empty_text` / `text_too_long`                   |
-| template error (`{missed_by}` outside `missed_text` is `unknown_marker`)      | the field                            | `unknown_marker` `{marker}` / `invalid_template` |
-| **`missed_enabled`, `timed_mode == notify` and no rule with offset `0`**      | `reminders`                          | `missed_requires_start_reminder`                 |
-| **`missed_enabled`, `all_day_mode == notify` and no rule with `0` days**      | `all_day_reminders`                  | `missed_requires_day0_reminder`                  |
-| **`timed_mode == ignore` and `all_day_mode == ignore`** (`all_day` step only) | `all_day_mode`                       | `nothing_to_notify`                              |
-| expiry text unreadable, empty, a bare number, or signed (9.2)                 | the expiry field                     | `invalid_duration` (no placeholder)              |
-| expiry value outside `EXPIRY_MINUTES_MIN..EXPIRY_MINUTES_MAX`                 | the expiry field                     | `invalid_expiry` `{min}` `{max}`                 |
-| `recipients` empty (after normalisation)                                      | `recipients`                         | `no_recipients`                                  |
-| a normalised name that is not a slug (`_SERVICE_SLUG`)                        | `recipients` / `fallback_recipients` | `invalid_service` `{service}`                    |
-| a name in both `recipients` and `fallback_recipients`                         | `fallback_recipients`                | `fallback_overlap` `{service}`                   |
+| check                                                                         | field                             | code                                             |
+| ----------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------ |
+| empty duration, or a duration that matches no pattern (non-mapping: skipped)  | `reminders` / `all_day_reminders` | `invalid_line` `{line}`                          |
+| offset (value in minutes) outside `OFFSET_MIN..OFFSET_MAX`                    | `reminders`                       | `invalid_offset` `{value}`                       |
+| days outside `DAYS_MIN..DAYS_MAX`                                             | `all_day_reminders`               | `invalid_days` `{value}`                         |
+| duplicate offset (value in minutes) / days                                    | same                              | `duplicate_offset` / `duplicate_days` `{value}`  |
+| no rule while `timed_mode == notify`                                          | `reminders`                       | `no_reminders`                                   |
+| no all-day rule while `all_day_mode == notify`                                | `all_day_reminders`               | `no_reminders`                                   |
+| text empty or longer than `TEXT_MAX_LEN`                                      | the field                         | `empty_text` / `text_too_long`                   |
+| template error (`{missed_by}` outside `missed_text` is `unknown_marker`)      | the field                         | `unknown_marker` `{marker}` / `invalid_template` |
+| **`missed_enabled`, `timed_mode == notify` and no rule with offset `0`**      | `reminders`                       | `missed_requires_start_reminder`                 |
+| **`missed_enabled`, `all_day_mode == notify` and no rule with `0` days**      | `all_day_reminders`               | `missed_requires_day0_reminder`                  |
+| **`timed_mode == ignore` and `all_day_mode == ignore`** (`all_day` step only) | `all_day_mode`                    | `nothing_to_notify`                              |
+| expiry text unreadable, empty, a bare number, or signed (9.2)                 | the expiry field                  | `invalid_duration` (no placeholder)              |
+| expiry value outside `EXPIRY_MINUTES_MIN..EXPIRY_MINUTES_MAX`                 | the expiry field                  | `invalid_expiry` `{min}` `{max}`                 |
+| `recipients` empty (after `service_names`, revision 15)                       | `recipients`                      | `no_recipients`                                  |
+| a name in both `recipients` and `fallback_recipients`                         | `fallback_recipients`             | `fallback_overlap` `{service}`                   |
+
+Revision 15 (P1): the row `invalid_service` (a name that is not a slug) is removed with its code; see 13.4.
 
 "The expiry field" is `expiry_minutes` or `missed_expiry_minutes` (form field names equal the stored keys). The
 expiry fields are free text (no selector bound), so these two checks are the only ones. Placeholders of
@@ -1308,7 +1324,12 @@ expiry fields are free text (no selector bound), so these two checks are the onl
 message explains the format instead. A signed value such as `-1h` or `+1h` gives `invalid_duration`, never
 `invalid_expiry`. The two codes are exclusive for one field: a text that cannot be read has no value to bound.
 
-**Recipient names (as built).** `models.normalize_service_name(value)` does `value.strip().lower()` then
+**Revision 15 (P1) supersedes the two paragraphs below** ("Recipient names" and "The existence check"): the names
+come only from a selection list, so they are not normalised nor checked as slugs nor checked for existence at
+submit; `validate_general` keeps `no_recipients` and `fallback_overlap` (exact names compared); the whole recipient
+spec is in 13.4. The paragraphs describe the code of revisions 5 to 14, to be removed by the build.
+
+**Recipient names (as built up to revision 14).** `models.normalize_service_name(value)` does `value.strip().lower()` then
 `removeprefix("notify.")` (once). The name is **not** stripped again after the prefix is removed (the design said it
 would be). `models.normalize_service_names(raw)` returns `[]` when `raw` is not a list or tuple, applies
 `normalize_service_name` to `str(item)` of each item, drops blank results and duplicates (first occurrence kept,
@@ -1329,7 +1350,7 @@ against every notify platform]; a name with a space, a dot, a dash or an accent 
 rather than producing an `unknown_service` that would be harder to understand. Order of checks per field:
 `no_recipients`, `invalid_service`, `fallback_overlap`, then (HA side) `unknown_service`.
 
-The existence check is HA-side, in `config_flow.py` (`_general_errors`). As built it does **not** use
+The existence check (up to revision 14) is HA-side, in `config_flow.py` (`_general_errors`). As built it does **not** use
 `hass.services.has_service`: a name exists when it is in `sender.available_notify_services(hass)`, the sorted
 `notify` services minus `EXCLUDED_NOTIFY_SERVICES`. So `send_message` typed by hand is refused as `unknown_service`
 even though the service exists (it needs an entity target, section 3). Error `unknown_service` `{service}` on the
@@ -1756,7 +1777,9 @@ def reconcile(state: NotifierState, steps: Sequence[Step] | None, window: ReadWi
               config: NotifierConfig, now: datetime) -> list[Transition]: ...
 def select_deliveries(state: NotifierState, config: NotifierConfig, now: datetime) -> list[Delivery]: ...
 def apply_result(state: NotifierState, delivery: Delivery, result: SendResult,
-                 config: NotifierConfig, now: datetime) -> list[Transition]: ...
+                 now: datetime) -> list[Transition]: ...
+    # revision 15 (K1): the `config` parameter is removed (it served only the catch-up mode); same for the private
+    # _apply_success(state, delivery, now) and _after_step_sent(state, sent, now)
 def purge_ledger(state: NotifierState, now: datetime) -> None: ...
 def clear_queue(state: NotifierState, config: NotifierConfig, now: datetime) -> int: ...
 def forget(state: NotifierState, event_key: str, step_id: str, recipient: str | None) -> int: ...
@@ -1766,7 +1789,8 @@ Definitions, per recipient `R` and event `E`:
 
 - _due_: `notify_at <= now < expire_at`.
 - _delivered later_: the ledger has `SENT` for `(E, s', R)` with `notify_at(s') > notify_at(s)`.
-- _held_ (only `latest_only`): a pending item that is due but not the latest due pending item of `(E, R)`.
+- _held_: a pending item that is due but not the latest due pending item of `(E, R)` (always, since revision 15;
+  before, only in the `latest_only` mode).
 
 ### 10.1 `reconcile` (called every pass)
 
@@ -1783,7 +1807,7 @@ With `steps` (read succeeded), for every step `s` of every event, for every `R` 
    - any other outcome (`SENT`, `SUPERSEDED`, `EXPIRED`, `DISMISSED`) → continue. `DISMISSED` is what `clear_queue`
      writes (16), so a step cleared on purpose is never re-queued by a later read (decision F3).
 3. If `s` is due:
-   - `latest_only` and _delivered later_ → ledger `SUPERSEDED`, transition `SUPERSEDED`, not added.
+   - _delivered later_ → ledger `SUPERSEDED`, transition `SUPERSEDED`, not added (unconditional since revision 15).
    - else add a `PendingItem(created_at=now)`, transition `ADDED`.
 4. If `now >= expire_at(s)` (expired, never seen) and `state.last_scan_at is not None` and
    `notify_at(s) > state.last_scan_at` (it became due while no successful pass could see it: an HA outage or a
@@ -1809,12 +1833,12 @@ Always (also when `steps is None`):
 
 ### 10.2 Catch-up (`select_deliveries`)
 
-- `latest_only` (default): for each `(E, R)`, among due pending items only the one with the greatest `notify_at` is
-  attempted; the earlier due ones are _held_ (not sent, kept). A held item becomes `SUPERSEDED` only when a later step
+- The only behaviour since revision 15 (K1; it was the default mode `latest_only`): for each `(E, R)`, among due
+  pending items only the one with the greatest `notify_at` is attempted; the earlier due ones are _held_ (not sent, kept). A held item becomes `SUPERSEDED` only when a later step
   of `(E, R)` is actually delivered (10.3). This is a refinement of the plan's "superseded when a later step is due":
   marking `o0` superseded as soon as `o30` is due, then failing `o30` until it expires, would lose the event without any
   notice, which breaks the owner's start-step rule. Confirmed by the owner (decision Q4).
-- `all`: every due pending item is attempted, in `notify_at` order.
+- (removed in revision 15: the mode `all`, which attempted every due pending item in `notify_at` order.)
 - Due missed notices of `R` (`created_at <= now < expire_at`) are attempted at every pass, **except** a non-fallback
   notice `(E, s, R)` when this pass also selects a pending step `(E, s', R)` later than `s` (`_step_order`, 7): the notice
   is skipped (not attempted, not counted as a failure, stays queued). Reason: decision Q5 must hold also when the
@@ -1831,8 +1855,8 @@ Always (also when `steps is None`):
 Success, for every item of the delivery:
 
 - step item → removed from `pending`, ledger `SENT` (`purge_after = expire_at + LEDGER_RETENTION`), transition `SENT`,
-  `state.last_success` updated. In `latest_only`, every pending item of `(E, R)` with an earlier `notify_at` → removed,
-  ledger `SUPERSEDED`, transition `SUPERSEDED`. A **non-fallback** notice `(E, s_n, R)` still queued is dropped,
+  `state.last_success` updated. Every pending item of `(E, R)` with an earlier `notify_at` → removed, ledger
+  `SUPERSEDED`, transition `SUPERSEDED` (unconditional since revision 15). A **non-fallback** notice `(E, s_n, R)` still queued is dropped,
   transition `NOTICE_DROPPED`, **only** when the delivered step is later than the notice's step
   (by `_step_order`, section 7; the recipient has now heard about the event; decision Q5). An earlier or
   unrelated step (e.g. an `o-15` re-sent by `resend`) never drops a notice. Fallback notices are kept. In practice only
@@ -1872,6 +1896,38 @@ start step (default `30min` + `1d`); after that only the fallback recipients may
 
 `purge_ledger` removes entries with `now >= purge_after`. The retention (`expire_at + 8 days`) exceeds the longest
 possible look-back (7-day outage cap), so a purged step can never be re-planned as new.
+
+### 10.6 Catch-up without an option (revision 15, specification)
+
+Owner decision K1 (23.9): "oui on conserve que le lastest" (answer to "if two reminders of one event were missed
+during an outage, does `all` send two messages?": yes, and only "latest" is kept). The behaviour of the former
+default `latest_only` becomes the only one; nothing about it changes (10.1 rule 3, 10.2, 10.3, decisions Q4 / Q5).
+
+Code changes (`catchup.py`, pure; `coordinator.py`), the developer removes every branch on the mode, leaving the
+latest-only code unconditional:
+
+- `_Reconciler._plan_one`: `if self.config.catch_up == CatchUp.LATEST_ONLY and _delivered_later(self.sent, key):`
+  becomes `if _delivered_later(self.sent, key):`.
+- `select_deliveries`: the `if config.catch_up == CatchUp.LATEST_ONLY:` block (keep, per `(event_key, recipient)`,
+  the item with the greatest `_sort_key`) runs always; `config` stays a parameter (it still serves `recipients`,
+  `fallback_recipients` and `group`). Docstring: drop the sentence about `all`.
+- `_after_step_sent(state, sent, now)`: the superseding loop runs always; the parameter `config` is removed (it was
+  used only for the mode). `_apply_success(state, delivery, now)` and the public `apply_result(state, delivery,
+result, now)` lose `config` too, since they only passed it on. The one caller, `coordinator._async_send_all`,
+  calls `apply_result(self._state, delivery, result, now)`.
+- Docstrings of `reconcile`, `apply_result` and `_after_step_sent`: drop "(`latest_only`)" / "With `latest_only`".
+- Imports: `CatchUp` leaves `catchup.py`, `models.py`, `config_flow.py`; `CONF_CATCH_UP` and `DEFAULT_CATCH_UP`
+  leave `models.py` and `config_flow.py`. `models._as_enum` stays (it reads `KindMode`).
+
+Stored data: an entry saved before revision 15 may hold `catch_up` (`"latest_only"` or `"all"`) in its options.
+`NotifierConfig.from_entry` ignores it (unknown key) and the next options save drops it (only the keys of
+`default_options` are saved); no migration (O6). An entry that held `"all"` therefore switches to latest-only at
+its next setup [DEDUCED from `from_entry`, no code needed]. Diagnostics show the raw options, so such a stale key may
+appear there until the next save; nothing else exposes the mode (no entity attribute, no bus event field) [VERIFIED
+by reading `diagnostics.py`, `coordinator.py` (`snapshot`, `_fire_events`)].
+
+Left out: `clear_queue(state, config, now)` keeps its unused `config` parameter (`noqa: ARG001`, "kept for symmetry"),
+which predates and is unrelated to this decision; removing it is a separate clean-up (23.9, K-b).
 
 ## 11. HA adapters
 
@@ -1945,7 +2001,7 @@ Facts: `ConfigFlow.async_create_entry(..., title, data, ..., options=...)` keywo
 [VERIFIED: `ce`]. Selectors: `EntitySelector(EntitySelectorConfig(domain="calendar"))`, `SelectSelector` with
 `options`, `multiple`, `custom_value`, `mode`, `translation_key`, `sort`; `TimeSelector`; `BooleanSelector`; `TextSelector` (`multiline`, `multiple`, ...)
 [VERIFIED: `h/selector`]. No dedicated notify-service selector exists [VERIFIED: `h/selector`] → `SelectSelector`
-with `custom_value=True`.
+(with `custom_value=True` up to revision 14; without it since revision 15, 13.4).
 
 `ObjectSelector` facts (revision 11) [VERIFIED: installed `homeassistant/helpers/selector.py` lines 1802-1892,
 read, not run]: `ObjectSelectorConfig` keys `fields` (`dict[str, ObjectSelectorField]`), `multiple` (default
@@ -1986,16 +2042,15 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):   # revision 13 (13.2): init 
 
 **Config flow, step `user`** (one step, the rest takes defaults so a notifier works after one form):
 
-| field                 | selector                                                                                   | required |
-| --------------------- | ------------------------------------------------------------------------------------------ | -------- |
-| `calendar_entity`     | `EntitySelector(domain="calendar")`                                                        | yes      |
-| `recipients`          | `SelectSelector(options=available_notify_services, multiple, custom_value, mode=dropdown)` | yes      |
-| `fallback_recipients` | same                                                                                       | no       |
+| field                 | selector                                                                            | required |
+| --------------------- | ----------------------------------------------------------------------------------- | -------- |
+| `calendar_entity`     | `EntitySelector(domain="calendar")`                                                 | yes      |
+| `recipients`          | `SelectSelector(options=available_notify_services, multiple, mode=dropdown)` (13.4) | yes      |
+| `fallback_recipients` | same                                                                                | no       |
 
-On submit: normalise names (`normalize_service_names`, section 9), `validate_general` (`no_recipients`,
-`invalid_service`, `fallback_overlap`), existence check per service against `available_notify_services`
-(`unknown_service`, section 9). The normalised lists are
-what is stored. Then `await self.async_set_unique_id(calendar_entity)`; `self._abort_if_unique_id_configured()`
+On submit (revision 15, 13.4): the selector has already refused any name that is not offered; the lists are read
+with `service_names` and checked by `validate_general` (`no_recipients`, `fallback_overlap`); they are stored as
+submitted. No service offered at all → abort `no_notify_services` (13.4). Then `await self.async_set_unique_id(calendar_entity)`; `self._abort_if_unique_id_configured()`
 (abort reason `already_configured`) — one notifier per calendar (decision Q9). Title (as built): `State.name` of the
 calendar's current state, i.e. its `friendly_name`, else its object id with `_` replaced by spaces [VERIFIED:
 `State.name`, `core.py`, installed]; the entity id only when the calendar has no state at all. The title is fixed at
@@ -2019,8 +2074,9 @@ migration code).
 
 1. `init` (title "General" / "Général"): `recipients`, `fallback_recipients`, `expiry_minutes` (`TextSelector`,
    single line, pre-filled by `_expiry_texts`, e.g. `30min`), `missed_enabled` (`BooleanSelector`),
-   `missed_expiry_minutes` (same, e.g. `1d`), `group` (`BooleanSelector`), `catch_up` (`SelectSelector` options
-   `latest_only`/`all`, `translation_key="catch_up"`). The form fields carry the stored key names: the text typed
+   `missed_expiry_minutes` (same, e.g. `1d`), `group` (`BooleanSelector`); `catch_up` is removed in revision 15
+   (10.6). Revision 15 (13.4) also replaces everything below about recipient normalisation, `invalid_service`,
+   `unknown_service` and the existence check of newly added names. The form fields carry the stored key names: the text typed
    under `expiry_minutes` is parsed with `parse_expiry_minutes` (9.2) by `_general_options` and replaced by the
    integer under the same key. Recipients go through `normalize_service_names` as in the config step. Errors
    (`_general_errors`): as in the config step (`no_recipients`, `invalid_service`, `fallback_overlap`,
@@ -2243,7 +2299,9 @@ step_id=_STEP_INIT, menu_options=list(_MENU_OPTIONS))`. A list, not a dict: the 
   - **Exception, recipients (owner decision H1):** the set of names exempt from the existence check stays the
     names **stored in the entry** (`self._current`, both lists). The dropdown offers `available_notify_services`
     ∪ stored names ∪ pending names, so a name accepted earlier in the flow is still listed when the page is
-    reopened (it is checked again on that submit; it existed a moment ago).
+    reopened (it is checked again on that submit; it existed a moment ago). **Revision 15 (13.4):** the existence
+    check is removed; the dropdown keeps exactly this union, which is now what makes stored and pending names
+    selectable.
   - `last_step=False` on every page form (a page never ends the flow). The button label this gives is a frontend
     matter [DEDUCED, not verified], see 23.7 M-b.
   - Each page's form building moves to a private method, so `save` can show it with errors:
@@ -2399,6 +2457,117 @@ change the stored shape, the planner input and `strip_defaults` for no gain, sin
 exists" carry the same information; decided by the main session (stored rules unchanged). Keeping the unticked
 text: needs a stored key (same reason). A `section` around the box and its text: rendering not verified (Z-c).
 
+### 13.4 Recipients chosen from a selection list only (revision 15, specification)
+
+Owner decision P1 (23.9): "Je veux une liste de selection uniquement, on choisit un notify puis add pour le suivant,
+etc, etc pas de champ libre. On reformule les descriptions en fonction de cela. [...] On nettoie le code en
+conséquence, on ne conserve pas de code mort." Applies to `recipients` and `fallback_recipients`, in the config step
+`user` and on the options page `general`.
+
+**Facts.**
+
+- **The selector itself refuses a value that is not offered once `custom_value` is off** [VERIFIED: installed
+  `.venv/lib/python3.14/site-packages/homeassistant/helpers/selector.py` (2026.11.2), `SelectSelector`, lines
+  1980-2019, read, not run]. `custom_value` defaults to `False` in `CONFIG_SCHEMA`. `__call__` builds `parent_schema =
+probatio.In(options)` (the option strings, or the `value` of option dicts) and only widens it to
+  `probatio.Any(parent_schema, str)` when `custom_value` is true. With `multiple`, the value must be a `list` (else
+  `Invalid("Value should be a list")`) and **each item** goes through `probatio.Schema(str)` then `parent_schema`. So
+  every submitted name is exactly one of the offered strings; an empty list passes (no item to check).
+- **The check runs before our step, against the options of the form that was shown** [VERIFIED: installed
+  `data_entry_flow.py`, `FlowManager._async_configure`, lines 392-422]: `user_input` is validated with
+  `cur_step["data_schema"]`, the schema of the last form shown; a `probatio.Invalid` becomes `InvalidData` with
+  untranslated `schema_errors` and the step method is **not** called. The offered names are therefore frozen when
+  the form is shown.
+- **Rendering** [VERIFIED for the frontend `dev` branch: `src/components/ha-selector/ha-selector-select.ts`, read
+  through a fetch summary (stored copy of 2026-11-23); DEDUCED for the frontend shipped with 2026.11.2, not read]:
+  the mode is the configured `mode`, else `list` below 6 options and `dropdown` from 6. `list` with `multiple`
+  renders **checkboxes**. Any other `multiple` select renders the chosen values as **chips** (each removable) and an
+  **add** button that opens a picker; the picker hides the options already chosen and ignores duplicates; typing a
+  free value is allowed only with `custom_value`. A value that is not among the options is still shown as a chip
+  with its raw value. This chips-plus-add form is the owner's "on choisit un notify puis add pour le suivant".
+- Consequence: `mode=SelectSelectorMode.DROPDOWN` stays **explicit**. `LIST` would be wrong (checkboxes, not "add
+  the next"), and leaving `mode` out would give checkboxes whenever fewer than 6 notify services exist [VERIFIED
+  rule above].
+
+**Selector** (`config_flow.py`):
+
+```python
+def _service_selector(options: list[str]) -> Selector[Any]:
+    """Build the pick list of notify services: choose one, then add the next; no free typing."""
+    return SelectSelector(SelectSelectorConfig(options=options, multiple=True, mode=SelectSelectorMode.DROPDOWN))
+```
+
+No `custom_value` (default `False`), no `translation_key` (the options are service names, shown as they are, e.g.
+`mobile_app_pixel`), no `sort` (the lists are built sorted). Options offered, unchanged from revision 14:
+
+- step `user`: `available_notify_services(hass)` (sorted `notify` services minus `EXCLUDED_NOTIFY_SERVICES`, so
+  `send_message` is never offered);
+- page `general` (`_general_form`): `sorted(available ∪ stored lists ∪ effective lists)`, i.e. the services that
+  exist, the names stored in the entry (both lists) and the names accepted earlier in this flow. This union is what
+  keeps a stored name whose service is not registered right now **listed, pre-filled as a chip and selectable**:
+  without it, the selector would refuse the pre-filled value at submit. It also lets the user re-add a stored name
+  removed on an earlier visit of the page.
+
+**Checks: kept and removed.**
+
+| check (code)                                    | revision 14                                     | revision 15                                                                           | why                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_recipients` on `recipients`                 | pure, after normalisation                       | **kept** (`validate_general`, list read with `service_names`)                         | an empty list passes the selector (fact above)                                                                                                                                                                                                                                                                                                                            |
+| `fallback_overlap` `{service}`                  | pure, on normalised names                       | **kept**, on the exact names                                                          | the same name may be picked in both lists                                                                                                                                                                                                                                                                                                                                 |
+| `invalid_service` `{service}` (slug)            | pure, `_SERVICE_SLUG`                           | **removed**: code, regex, translations, tests                                         | unreachable: every value is an offered string, i.e. a registered service name or a name already stored (itself validated when it was stored). Worse, it could refuse a real service whose name is not `[a-z0-9_]+`.                                                                                                                                                       |
+| `unknown_service` `{service}` (existence)       | HA side, `_general_errors`, newly added only    | **removed**: `ERROR_UNKNOWN_SERVICE`, `_general_errors`, translations, tests          | a new name can only be an offered service, which existed when the form was shown. Left reachable only by a race (a service unregistered between showing and submitting, seconds), which ends like a service removed after saving: sends fail with "Service notify.<name> not found", retried until expiry (section 19). Kept as dead weight otherwise; open question P-b. |
+| H1 exemption of stored names                    | the `stored` set passed to `_general_errors`    | **removed** with the existence check                                                  | nothing is checked for existence any more; H1's effect (a stored, unregistered name is accepted) now comes from the union of offered names                                                                                                                                                                                                                                |
+| D2 name normalisation (strip, lower, `notify.`) | `normalize_service_name(s)`, twice in the flows | **removed**: both functions, `_NOTIFY_PREFIX`, the `NOTIFY_DOMAIN` import of `models` | the values are exact service names; nothing typed remains to clean. D2 (`"notify. foo"`) can no longer happen (23.3 closed).                                                                                                                                                                                                                                              |
+| a name not offered (typed, `send_message`, ...) | `invalid_service` / `unknown_service`           | refused by the selector, `InvalidData` (untranslated), step not run                   | only reachable by a client that does not use the picker (the frontend offers no free typing without `custom_value`) or by the race above                                                                                                                                                                                                                                  |
+| no notify service at all (step `user`)          | form shown, every typed name `unknown_service`  | **new**: abort `no_notify_services` before the form                                   | an empty picker cannot be filled; the abort says what to do. Open question P-a.                                                                                                                                                                                                                                                                                           |
+
+**Pure side** (`models.py`, `validation.py`):
+
+- `models.service_names(raw: Any) -> list[str]` replaces `normalize_service_name` and `normalize_service_names`
+  (removed, no alias, O6): `[]` when `raw` is not a `list` or `tuple`; otherwise the items that are a non-empty
+  `str`, unchanged, duplicates dropped keeping the first occurrence and the order. It never raises. Callers:
+  `_as_names` (stored `recipients` / `fallback_recipients` in `from_entry`, stored `missed_by` in `_missed_from_dict`),
+  `validate_general`, `config_flow`. Why keep the duplicate drop: the frontend never sends a duplicate, but the
+  selector does not refuse one (each item is checked alone), so a direct API call could; one cheap line keeps the
+  stored lists clean [DEDUCED reachability]. Why no type coercion (`str(item)`) any more: the selector only lets
+  strings through, and stored lists are written by our flows only (O6: no tolerance code for other writers beyond
+  dropping what is not a string).
+- `models`: `_NOTIFY_PREFIX` and the `NOTIFY_DOMAIN` import go (their only use was the prefix removal).
+- `validation.py`: `ERROR_INVALID_SERVICE`, `_SERVICE_SLUG`, the slug loop of `validate_general`, the imports and
+  `__all__` entries `normalize_service_name` / `normalize_service_names` / `ERROR_INVALID_SERVICE` go;
+  `validate_general` reads both lists with `service_names`; its other checks (expiry fields) are unchanged. Order of
+  the recipient errors: `no_recipients`, then `fallback_overlap` (one per overlapping name, the form shows the
+  first).
+
+**Flow side** (`config_flow.py`):
+
+- Removed: `ERROR_UNKNOWN_SERVICE`, `_general_errors`, the `stored` set computed in `async_step_general`, the import
+  of `normalize_service_names`.
+- `_normalised(user_input)` becomes `_with_recipient_lists(user_input: Mapping[str, Any]) -> dict[str, Any]`: a copy
+  of the submitted values where `recipients` and `fallback_recipients` are `service_names(...)` lists (an absent
+  optional `fallback_recipients` becomes `[]`). Same role as before (the stored shape), new name since nothing is
+  normalised.
+- `async_step_user`: first `services = available_notify_services(self.hass)`; when it is empty, `return
+self.async_abort(reason="no_notify_services")` (before reading `user_input`, so the form is never shown empty).
+  On submit: `values = _with_recipient_lists(user_input)`, `found = validate_general(values)`, then unique id, title
+  and entry as before; the form uses `_service_selector(services)`.
+- `async_step_general`: `found = validate_general(values)` (no existence check, no `stored` set), then
+  `validate_missed_enabled` as before; `_general_form` unchanged apart from the selector and the removal of the
+  `catch_up` field (10.6). Docstring of `async_step_general`: "... the grouping" (no "catch-up mode").
+- `_service_selector` docstring: a pick list of the services that exist, no free typing.
+
+**What the user sees.** A field with the chosen services as chips and an add button; the add button opens the list
+of the services not yet chosen; nothing can be typed [DEDUCED for the owner's frontend version, see facts]. A
+stored name whose service is currently missing still shows as a chip and can be kept or removed. Errors:
+`no_recipients` ("Choose at least one recipient." / "Choisissez au moins un destinataire.", unchanged) and
+`fallback_overlap` (unchanged). Adding a notifier when no notify service exists: abort `no_notify_services` (18).
+
+**Left out, and why.** Friendly labels for the options (e.g. the device name of a `mobile_app_*` service): a
+`notify` service has no friendly name [DEDUCED, as in section 8], and building one would need the device registry
+for one platform only; the raw service name is what `{missed_by}`, the bus events and the entities already show.
+`sort=True` on the selector: the lists are already sorted. A separate translation key for the picker: the values
+are service names, not words to translate.
+
 ## 14. Setup, unload, removal, restart (`__init__.py`)
 
 ```python
@@ -2546,7 +2715,8 @@ Open question R1.
 **Restart behaviour.** Persisted: pending items with their event copies, notices, ledger, `last_scan_at`, last
 error/success. Not persisted: timers, lock, snapshot — recreated at setup and recomputed from the state and the
 current time. After a restart the first pass (on `async_at_started`) reads with the look-back extended to
-`last_scan_at` (capped at 7 days): still-due steps are sent (latest only by default), start steps that expired during
+`last_scan_at` (capped at 7 days): still-due steps are sent (only the latest per event and recipient; no option since
+revision 15), start steps that expired during
 the outage become notices, other expired steps are dropped without messages. Retries resume from the stored
 `attempts`. There is no "fresh data, skip the call" logic: the data source is a local action and freshness matters
 every minute; the template's freshness rule does not fit a notifier (deliberate deviation). Entities show stored
@@ -2609,6 +2779,8 @@ outcome, `DISMISSED` included, so `resend` can undo a `clear_queue` for a step t
 - `options.step.init|reminders|all_day|texts` with `title`, `data` and `data_description` (the reminder fields
   explain the list of reminders (revision 11; was the `duration | text` line format) and the list of markers), `options.error` (every code of section 9,
   including `invalid_service`, `unknown_service`, `invalid_duration` and `nothing_to_notify`).
+- (Revision 15 removes `selector.catch_up`, `invalid_service`, `unknown_service` and the `catch_up` field keys, and
+  adds `config.abort.no_notify_services`; see "Recipients and catch-up" at the end of this section.)
 - `selector.catch_up.options.{latest_only,all}`, `selector.timed_mode.options.{ignore,notify}` and
   `selector.all_day_mode.options.{ignore,notify}` (one selector translation key per field, equal to the option
   key: `config_flow._mode_selector(key)` passes `translation_key=key`; there is no shared `event_mode` key).
@@ -2859,6 +3031,54 @@ Unchanged: `invalid_offset` (bounds `-7d` / `7d`, no `0`), `duplicate_*`, the te
 `common` default texts (18.1), the `services.resend.fields.step_id` description (it names the ids `o-15` / `d0`,
 which are unchanged ids, not form input).
 
+**Recipients and catch-up (revision 15, spec).** Changes in `strings.json`, `translations/en.json`,
+`translations/fr.json` (same keys in the three; `strings.json` = English). The descriptions of the two recipient
+fields describe a pick list ("choose one, then add the next"); none says "type", "by name" or "prefix" any more.
+The label of the frontend's add button is the frontend's own; the texts say "the add button" / "le bouton d'ajout",
+as the reminder pages already do. Wording is a proposal; the owner may edit it without code change. No placeholder
+is added; the existing `{service}` stays only in `fallback_overlap`.
+
+Removed keys:
+
+- `config.error.invalid_service`, `config.error.unknown_service`, `options.error.invalid_service`,
+  `options.error.unknown_service`.
+- `options.step.general.data.catch_up`, `options.step.general.data_description.catch_up`, the whole
+  `selector.catch_up` block.
+
+New key:
+
+- `config.abort.no_notify_services`: "No notify service is available. Set up an integration that provides one (for
+  example the mobile app), then add the notifier again." / "Aucun service notify n'est disponible. Configurez d'abord
+  une intégration qui en fournit un (par exemple l'application mobile), puis ajoutez de nouveau le notificateur."
+
+Reworded keys:
+
+- `config.step.user.data_description.recipients`: "Notify services that receive the reminders. Choose one in the
+  list, then use the add button for the next one. Only the notify services that exist are listed." / "Services
+  notify qui reçoivent les rappels. Choisissez-en un dans la liste, puis utilisez le bouton d'ajout pour le suivant.
+  Seuls les services notify existants sont proposés."
+- `config.step.user.data_description.fallback_recipients`: "Optional. Notify services told at once when a recipient
+  could not be notified of the start of an event, chosen in the list like the recipients. A service cannot be both a
+  recipient and a fallback." / "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu
+  être notifié du début d'un événement, choisis dans la liste comme les destinataires. Un service ne peut pas être à
+  la fois destinataire et de secours."
+- `options.step.general.data_description.recipients`: "Notify services that receive the reminders. Choose one in
+  the list, then use the add button for the next one. The list shows the notify services that exist and the ones
+  already saved, even when their service is not registered right now." / "Services notify qui reçoivent les rappels.
+  Choisissez-en un dans la liste, puis utilisez le bouton d'ajout pour le suivant. La liste propose les services
+  notify existants et ceux déjà enregistrés, même si leur service n'est pas disponible en ce moment."
+- `options.step.general.data_description.fallback_recipients`: the same text as
+  `config.step.user.data_description.fallback_recipients` (en and fr).
+- `options.step.general.description`: "Recipients, how long a reminder and a missed notice are retried, and how the
+  messages are grouped." / "Les destinataires, la durée pendant laquelle un rappel et un avis manqué sont réessayés,
+  et le regroupement des messages." (the former text announced "how several due reminders are sent", i.e. the
+  catch-up option.)
+
+Unchanged: `config.step.user.description` ("Choose the calendar to watch and the notify services that receive its
+reminders. ..."), the `data` labels "Recipients" / "Destinataires" and "Fallback recipients" / "Destinataires de
+secours", `no_recipients`, `fallback_overlap`, `services.resend.fields.recipient` (an action field typed in YAML,
+not the form: "The notify service, without the notify. prefix" stays true).
+
 ### 18.1 Default notification texts (`common`)
 
 Read at setup through `async_get_translations` (4.4); never shown by the frontend. Constraints from hassfest (fact
@@ -2900,6 +3120,8 @@ these strings without any code change.
 | unexpected exception in one delivery                | `coordinator`      | logged; other deliveries go on; pass saved, then re-raised | `UpdateFailed`: entities unavailable until a good pass  |
 | other unexpected exception in a pass                | `coordinator`      | propagates out of `_async_update_data` as `UpdateFailed`   | entities unavailable until the next good pass           |
 | bad options                                         | `config_flow`      | form error                                                 | translated field error                                  |
+| recipient name not offered (rev. 15, API or race)   | `SelectSelector`   | `InvalidData` before the step runs (13.4)                  | untranslated schema error; not reachable with the UI    |
+| no notify service when adding a notifier (rev. 15)  | `config_flow`      | abort `no_notify_services` (13.4)                          | translated abort message                                |
 | action on unknown/unloaded entry                    | `services`         | `ServiceValidationError` with translation key              | translated error                                        |
 
 No `ConfigEntryAuthFailed` (no authentication). `ConfigEntryNotReady` only for a store file that exists but cannot
@@ -3093,6 +3315,56 @@ package).
 - Manual (owner): on both pages, in French and English, the box and its text appear before the list with their
   labels; ticking / unticking works; the list no longer shows `0`; typing `0` in the list shows the new message.
 
+**Recipients and catch-up (revision 15, spec): changes to the plan above.** Single `integration` scope (no client
+package, so no client tests); the pure modules are still tested without `hass`. Every test of a removed behaviour is
+deleted, not skipped (no dead code, owner).
+
+- `test_models.py` (pure):
+  - `service_names`: `None`, a string, a dict → `[]`; a list and a tuple → the names; non-`str` items (`1`, `None`,
+    a dict) and `""` dropped; duplicates dropped keeping first occurrence and order; names kept as given
+    (`" Alice"`, `"Notify.Alice"`, `"notify.alice"` unchanged and distinct: no normalisation any more).
+  - `from_entry`: recipients read through `service_names`; an entry whose options hold `catch_up: "all"` builds a
+    config (key ignored) and `NotifierConfig` has no `catch_up` attribute; `default_options` has no `catch_up` key.
+  - Deleted: the `normalize_service_name(s)` cases (`" Notify.Alice "` → `alice`, prefix removed once).
+- `test_validation.py` (pure): `validate_general` → `no_recipients` for an empty or absent list and for a list of
+  non-strings; `fallback_overlap` `{service}` for a name in both lists (exact names: `alice` and `Alice` do **not**
+  collide); a name with a space, dot, dash or accent → **no** error (the slug check is gone); the expiry cases
+  unchanged. Deleted: every `invalid_service` case, the check-order case that included it.
+- `test_catchup.py` (pure):
+  - The latest-only cases run with a config that has no mode: three due steps of one event → only the latest
+    attempted, held ones `SUPERSEDED` after its success; held `o0` expiring with no later delivery → notice; a due
+    step whose later step was already `SENT` → `SUPERSEDED` at `reconcile` without being queued.
+  - `apply_result(state, delivery, result, now)` (no `config`): success supersedes the earlier queued steps of the
+    same event and recipient, drops the recipient's own earlier notice, keeps fallback notices; failure unchanged.
+  - Deleted: the `all` order case and every parametrisation over the mode.
+- `test_coordinator.py` (hass): unchanged scenarios; it passes through the new `apply_result` signature (a multi-step
+  catch-up after an outage sends only the latest reminder per event and recipient).
+- `test_config_flow.py` (hass):
+  - Step `user`: no notify service registered → abort `no_notify_services` at the first call (no form). With
+    `notify.alice` and `notify.bob` registered: the schema of `recipients` / `fallback_recipients` serialises as a
+    `select` with `multiple: True`, `mode: "dropdown"`, `options == ["alice", "bob"]` and `custom_value: False` (or
+    absent); `send_message` registered too is not among the options. Submit `["alice"]` → entry with
+    `options == {"recipients": ["alice"], "fallback_recipients": []}`. Submit `["carol"]` (not offered),
+    `["notify.alice"]`, `["send_message"]` or `["Alice"]` → `InvalidData` raised by `async_configure` (the selector,
+    proving `custom_value` is off), no entry. Submit `[]` → `errors == {"recipients": "no_recipients"}`. Same name in
+    both lists → `fallback_overlap`.
+  - Page `general`: a stored name whose service is not registered (`MockConfigEntry` options `recipients:
+["gone"]`) is among the options and pre-filled; submitting it unchanged → menu (accepted, no error); removing it
+    then re-adding it on a second visit → accepted. A name accepted on a first visit, then its service removed, is
+    still offered on the second visit. A name never stored and not registered → `InvalidData`. The schema has no
+    `catch_up` field; an entry storing `catch_up` → after `save`, `entry.options` has no `catch_up` key.
+  - Deleted: `invalid_service`, `unknown_service` (config and options), `send_message` typed by hand →
+    `unknown_service`, the H1 cases "new unregistered name → `unknown_service`", every `catch_up` case.
+- `test_translations.py`: `config.abort.no_notify_services` present in the three files; `invalid_service`,
+  `unknown_service` absent from `config.error` and `options.error`; `selector.catch_up`,
+  `options.step.general.data.catch_up` and `data_description.catch_up` absent; in the three files, the
+  `data_description` of `recipients` and `fallback_recipients` (config `user` and options `general`) contain none of
+  `type`, `typed`, `prefix`, `saisi`, `tapez`, `préfixe` (case-insensitive), so the free-typing wording cannot come
+  back.
+- Manual (owner, French and English): adding a notifier shows the recipients as a pick list with an add button and
+  no free typing; the add list hides services already chosen; the options page shows a stored name whose service is
+  missing as a chip; the general page has no catch-up field.
+
 As built (revision 5), the suite also has `test_store.py` (the store wrapper through `hass_storage`),
 `test_translations.py` (keys and placeholders of `strings.json`, `en.json`, `fr.json`, including
 `exceptions.storage_unreadable`) and `test_integration_loads.py`. `test_init.py` covers the unreadable store
@@ -3202,6 +3474,34 @@ Production items are for `ha-developer`; after each, `ha-test-writer` adds the m
     reminder on the day"; the compact display examples drop `0`. The `step_id` explanation in "Entities" keeps `o0`
     / `d0` (ids, unchanged) and says `o0` is the reminder at the start, `d0` the reminder on the day. No test file.
 
+**Recipients and catch-up (revision 15, owner decisions P1 and K1; spec, not built).** One commit each, test file
+after its item:
+
+32. `const.py` + `models.py` + `catchup.py` + `coordinator.py` — remove `CatchUp`, `CONF_CATCH_UP`,
+    `DEFAULT_CATCH_UP`, `NotifierConfig.catch_up`, the `catch_up` entry of `default_options` and its read in
+    `from_entry`; latest-only code unconditional in `_plan_one`, `select_deliveries`, `_after_step_sent`; `config`
+    removed from `_after_step_sent`, `_apply_success`, `apply_result` and the coordinator call (10.6)
+    (→ `test_models.py`, `test_catchup.py`).
+33. `models.py` + `validation.py` — `service_names` replacing `normalize_service_name(s)`, `_NOTIFY_PREFIX` and the
+    `NOTIFY_DOMAIN` import removed; `ERROR_INVALID_SERVICE`, `_SERVICE_SLUG`, the slug loop and the re-exports
+    removed from `validation.py` (13.4) (→ `test_models.py`, `test_validation.py`).
+34. `config_flow.py` + `strings.json` / `en.json` / `fr.json` — `_service_selector` without `custom_value`,
+    `ERROR_UNKNOWN_SERVICE` and `_general_errors` removed, `_with_recipient_lists`, abort `no_notify_services`, the
+    `catch_up` field removed from `_general_form`; the keys of 18 (revision 15) (→ `test_config_flow.py`,
+    `test_translations.py`).
+35. `README.md` — "Add a notifier": **Recipients** "chosen from a list: pick one, then use the add button for the
+    next; only the notify services that exist are listed, by their name without `notify.` (for example
+    `mobile_app_pixel`); nothing can be typed; `notify.send_message` is not offered (it needs an entity target); with
+    no notify service the notifier cannot be added: set one up first"; **Fallback recipients** "chosen from the same
+    list". "1. General": **Recipients** and **Fallback recipients** "chosen from the list as above; names already
+    saved stay in the list and selected even when their service is not registered right now (for example while the
+    mobile app integration is still loading)"; the **Catch-up** bullet removed. "Default values": the Catch-up row
+    removed. "Retry and catch-up": the bullet on the two modes becomes "When several reminders of the same event are
+    due at once for a recipient (for example after an outage), only the latest one is sent. The earlier ones are
+    held, and dropped once the later one is delivered; if the later one never gets through, the earlier ones expire
+    normally."; the outage bullet loses "(subject to the catch-up mode)" and says "(only the latest one per event, as
+    above)". The tagline "retry and catch-up" stays (catch-up still happens). No test file.
+
 Matching test files, one commit each after their item: `test_const.py` is not needed (constants are covered through
 the others); 2 → `test_models.py`, 3 → `test_templates.py`, 4 → `test_validation.py`, 5 → `test_planner.py`,
 6 → `test_catchup.py`, 7 → covered in `test_init.py`/`test_coordinator.py` (store round trip through `hass_storage`),
@@ -3284,7 +3584,9 @@ options flow"):
 Owner decisions from the review of the Home Assistant side (also in `CLAUDE.md`):
 
 - H1: the options flow checks the existence of a `notify.*` service only for recipients newly added; stored ones
-  are accepted even if not registered right now (section 13).
+  are accepted even if not registered right now (section 13). **Revision 15 (P1):** the existence check is gone (a
+  new name can only be picked among existing services); "stored ones are accepted" still holds, through the list of
+  offered names (13.4).
 - H2: the read frequency stays every minute. Hypothesis to check on the owner's real Google or local calendar
   [DEDUCED from the HA source, not run]: every `calendar.get_events` also forces an update of the calendar entity at
   its provider (`should_poll`), which may be costly for polling providers such as CalDAV.
@@ -3330,7 +3632,9 @@ document above describes the code; these need an owner or developer decision, no
 - **D2 — `"notify. foo"` (section 9).** The name is not stripped again after `notify.` is removed, and the flows
   normalise twice (once in the flow, once in `validate_general`). Through the forms the user sees `unknown_service`
   for `" foo"` rather than `invalid_service`. Nothing invalid is stored, but the message is less clear. Either strip
-  after the prefix (design) or validate the flow's normalised list without re-normalising it.
+  after the prefix (design) or validate the flow's normalised list without re-normalising it. **Closed by revision
+  15 (P1):** names are no longer typed nor normalised (13.4), so the case cannot occur; the owner's answer D2 ("leave
+  as is") is superseded.
 - **D3 — Naive datetimes (section 2).** `as_utc` was not built, so pure functions do not reject a naive `datetime`;
   `astimezone` would read it as the system's local time. No caller passes one today. The test plan line "`as_utc`
   rejects naive" (section 21, `test_planner.py`) has no matching code.
@@ -3446,3 +3750,45 @@ Open questions (the spec takes the option marked "proposed"; each is cheap to ch
   (and `0` days for all-day)" still holds for the stored rules; the form now expresses it as the ticked box. The
   owner decision section proposed for `CLAUDE.md` (returned to the main session, not written by the architect) says
   so.
+
+### 23.9 Recipients and catch-up (revision 15)
+
+Owner questions (relayed): "pourquoi pas une liste sur les notify ??" for the recipients and the fallback recipients,
+and "Je pense que l'option : "Catch-up" est peu utilise, cela signifie que si on a raté 2 rappels pour un même
+evenement durant une interruption on recevra deux messages quand HA reviendra avec l'option : "Every due reminder"
+??". Owner answer, verbatim: "1 et 2 ... Je veux une liste de selection uniquement, on choisit un notify puis add pour
+le suivant, etc, etc pas de champ libre. On reformule les descriptions en fonction de cela. / oui on conserve que le
+lastest. / On nettoie le code en conséquence, on ne conserve pas de code mort." Recorded in `CLAUDE.md`, "Owner
+decisions on recipients and catch-up".
+
+| #   | question                   | decision                                                                                                                                                                                                                                                                                                                                                             | sections                          |
+| --- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| P1  | how recipients are entered | A selection list only (pick one, then add the next), no free typing, for `recipients` and `fallback_recipients` in the config step and the general page. Descriptions reworded for a pick list. Checks that served typed names removed (`invalid_service`, `unknown_service`, normalisation); `no_recipients` and `fallback_overlap` kept; stored names stay listed. | 4, 9, 13, 13.4, 18, 19, 21, 22    |
+| K1  | catch-up option            | Removed: only "latest reminder only" is kept, with no option; the `all` mode and every branch on the mode are deleted.                                                                                                                                                                                                                                               | 1, 3, 4, 10, 10.6, 14, 18, 21, 22 |
+| K0  | dead code                  | No dead code is kept: every symbol, key, translation and test that only served the removed behaviours goes.                                                                                                                                                                                                                                                          | 10.6, 13.4, 21, 22                |
+
+Superseded by P1: D2 (23.3, closed) and the mechanism of H1 (its effect is kept, 13.4). Superseded by K1: the
+"`latest_only` by default (`all` optional)" fixed decision (now "latest only, no option") and the `all` parts of Q4.
+
+Open questions (the spec takes the option marked "proposed"; each is cheap to change):
+
+- **P-a — No notify service when adding a notifier.** Proposed: abort `no_notify_services` before the form, with a
+  message saying to set up a notify integration first. Alternative: show the form with an empty picker; the user can
+  then only submit nothing and gets `no_recipients`, which does not say why. Acceptable as proposed?
+- **P-b — The race on `unknown_service`.** Proposed: remove `unknown_service` entirely. It would only catch a service
+  unregistered in the seconds between showing the form and submitting it, which then behaves like a service that
+  disappears after saving (sends fail with "not found", retried until expiry, missed notice for the start step, the
+  `send_problem` sensor). Keeping it means keeping `_general_errors`, a translated code and its tests for that race
+  alone. Agree to remove?
+- **P-c — Rendering in your Home Assistant** [DEDUCED for your frontend version; VERIFIED on the frontend `dev`
+  branch]: chips plus an add button, the add list without the services already chosen, no typing. To check by
+  opening "Add integration" and the general page, in French and English. If your version shows something else
+  (for example checkboxes), tell us: the selector mode is the only knob.
+- **P-d — Labels of the list.** Proposed: the raw service name (`mobile_app_pixel`), as `{missed_by}`, the entities
+  and the bus events show it. Alternative: a friendlier label (for example the phone's device name) built from the
+  device registry, for `mobile_app_*` only (13.4, "Left out"). Keep the raw names?
+- **K-a — Stored `catch_up: "all"`.** Proposed: no code; an entry that stored `all` switches to latest-only at its
+  next setup and the key is dropped at the next options save (O6). Nothing is released, so no user is affected.
+- **K-b — `clear_queue`'s unused `config` parameter** (`noqa: ARG001`, predates this revision). Not part of the
+  decision; proposed: remove it in the same clean-up spirit (one signature, one caller in the coordinator, its
+  tests), as a separate commit. Or leave it?
