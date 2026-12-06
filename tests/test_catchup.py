@@ -28,97 +28,34 @@ from custom_components.calendar_nevermiss.models import (
     AllDayRule,
     CalendarEventData,
     LedgerEntry,
-    MissedNotice,
     NotifierConfig,
     NotifierState,
-    PendingItem,
     ReminderRule,
     event_key,
 )
 from custom_components.calendar_nevermiss.planner import ReadWindow, build_steps
 import pytest
 
-from .helpers import CALENDAR, TZ, make_config, make_event
+from .helpers import (
+    CALENDAR,
+    EVENT,
+    KEY,
+    MISSED_EXPIRY,
+    START,
+    TZ,
+    after_start as at,
+    ledger,
+    make_config,
+    make_event,
+    notice,
+    pending,
+    state_with,
+)
 
-START = datetime(2027, 3, 10, 8, 0, tzinfo=UTC)  # 09:00 in Paris
-EVENT = make_event(datetime(2027, 3, 10, 9, 0, tzinfo=TZ), summary="Dentist")
-KEY = event_key(CALENDAR, EVENT)
 OTHER = make_event(datetime(2027, 3, 10, 14, 0, tzinfo=TZ), summary="Lunch")
 OTHER_KEY = event_key(CALENDAR, OTHER)
 WIDE = ReadWindow(start=START - timedelta(days=1), end=START + timedelta(days=1))
 OK = SendResult(ok=True)
-MISSED_EXPIRY = timedelta(hours=24)
-
-
-def at(minutes: float) -> datetime:
-    """Return the instant ``minutes`` after the start of the event."""
-    return START + timedelta(minutes=minutes)
-
-
-def pending(
-    step_id: str,
-    notify_minutes: float,
-    recipient: str = "alice",
-    *,
-    event: CalendarEventData = EVENT,
-    expiry: float = 30,
-    **fields: Any,
-) -> PendingItem:
-    """Return a queued item of an event, due at a number of minutes from the start."""
-    return PendingItem(
-        event_key=event_key(CALENDAR, event),
-        step_id=step_id,
-        recipient=recipient,
-        notify_at=at(notify_minutes),
-        expire_at=at(notify_minutes + expiry),
-        event=event,
-        created_at=at(notify_minutes),
-        **fields,
-    )
-
-
-def notice(
-    recipient: str = "alice",
-    *,
-    step_id: str = "o0",
-    is_fallback: bool = False,
-    created: float = 30,
-    event: CalendarEventData = EVENT,
-    missed_by: tuple[str, ...] = (),
-) -> MissedNotice:
-    """Return a queued "missed" notice."""
-    return MissedNotice(
-        event_key=event_key(CALENDAR, event),
-        step_id=step_id,
-        recipient=recipient,
-        event=event,
-        created_at=at(created),
-        expire_at=at(created) + MISSED_EXPIRY,
-        is_fallback=is_fallback,
-        missed_by=missed_by or (recipient,),
-    )
-
-
-def ledger(step_id: str, outcome: Outcome, recipient: str = "alice", *, event_key_: str = KEY) -> LedgerEntry:
-    """Return a ledger entry."""
-    return LedgerEntry(event_key_, step_id, recipient, outcome, at(0), at(0) + timedelta(days=9))
-
-
-def state_with(
-    *items: PendingItem | MissedNotice | LedgerEntry,
-    last_scan_at: datetime | None = None,
-) -> NotifierState:
-    """Return a state holding the given items."""
-    state = NotifierState.empty()
-    state.last_scan_at = last_scan_at
-    for item in items:
-        if isinstance(item, PendingItem):
-            state.pending[item.key] = item
-        elif isinstance(item, MissedNotice):
-            state.missed[item.key] = item
-        else:
-            state.ledger[(item.event_key, item.step_id, item.recipient)] = item
-    return state
 
 
 def run(
