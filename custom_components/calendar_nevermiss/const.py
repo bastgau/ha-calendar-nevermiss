@@ -165,3 +165,23 @@ SERVICE_CLEAR_QUEUE: Final = "clear_queue"
 SERVICE_TEST_NOTIFICATION: Final = "test_notification"
 # Entity-targeted, needs an entity_id: not a recipient typed by name.
 EXCLUDED_NOTIFY_SERVICES: Final = frozenset({"send_message"})
+
+# Repairs: the issue opened when the stored data was written by a newer version. Pure, so that __init__.py and
+# repairs.py share them without importing each other.
+# Translation key of the issue, and prefix of its id.
+ISSUE_UNSUPPORTED_STORAGE: Final = "unsupported_storage_version"
+# Key, in the data of the issue, of the id of the config entry concerned.
+ISSUE_DATA_ENTRY_ID: Final = "entry_id"
+
+
+def unsupported_storage_issue_id(entry_id: str) -> str:
+    """Return the id of the "stored data from a newer version" issue of a config entry.
+
+    Args:
+        entry_id (str): The id of the config entry.
+
+    Returns:
+        str: The issue id, ``unsupported_storage_version_<entry_id>``.
+
+    """
+    return f"{ISSUE_UNSUPPORTED_STORAGE}_{entry_id}"
