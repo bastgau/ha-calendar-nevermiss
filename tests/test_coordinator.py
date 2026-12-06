@@ -1523,3 +1523,133 @@ async def test_switching_a_kind_to_ignore_drops_its_queued_steps_and_notices_at_
     assert second is not first
     assert not second.state.pending
     assert not second.state.missed
+
+
+# --- a failure of the ignored-events logging ---------------------------------------------------------------------------
+
+LOGGING_ERROR = "Unexpected error while logging the ignored events of calendar.test"
+
+
+async def _run_two_steps(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    notify: FakeNotify,
+    target: str | None,
+) -> dict[str, Any]:
+    """Run a notifier through its two steps, with ``target`` (a name in the coordinator module) raising when given.
+
+    Returns what the run left behind: the ledger, the bus events, the messages, the scan time and the read flag.
+    """
+    notify.messages.clear()
+    sent = record_events(hass, EVENT_SENT)
+    failed = record_events(hass, EVENT_FAILED)
+    if target is None:
+        entry, coordinator = await setup_notifier(hass, freezer, T_EARLY)
+        await advance(hass, freezer, T_BEFORE)
+        await advance(hass, freezer, T_START)
+    else:
+        with patch(f"{COORDINATOR_LOGGER}.{target}", side_effect=RuntimeError("logging boom")):
+            entry, coordinator = await setup_notifier(hass, freezer, T_EARLY)
+            await advance(hass, freezer, T_BEFORE)
+            await advance(hass, freezer, T_START)
+    result = {
+        "ledger": {key: (item.outcome, item.at) for key, item in coordinator.state.ledger.items()},
+        "pending": list(coordinator.state.pending),
+        "sent": [_data(event) for event in sent],
+        "failed": [_data(event) for event in failed],
+        "messages": [(message.service, message.message) for message in notify.messages],
+        "last_scan_at": coordinator.state.last_scan_at,
+        "last_read_ok": coordinator.data.last_read_ok,
+        "update_ok": coordinator.last_update_success,
+    }
+    assert await hass.config_entries.async_remove(entry.entry_id) == {"require_restart": False}
+    return result
+
+
+@pytest.mark.parametrize("target", ["ignored_events", "NeverMissCoordinator._log_ignored"])
+async def test_a_failing_ignored_logging_changes_nothing_of_the_pass(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    target: str,
+) -> None:
+    """The logging raising leaves the pass as it is: the steps are sent, the scan time moves, the read is good."""
+    baseline = await _run_two_steps(hass, freezer, notify, None)
+    assert baseline["messages"] == [("alice", "before Meeting"), ("alice", "start Meeting")]
+
+    broken = await _run_two_steps(hass, freezer, notify, target)
+
+    assert broken == baseline
+    assert broken["last_scan_at"] == _at(T_START)
+    assert broken["last_read_ok"]
+    assert broken["update_ok"]
+    assert [event["step_id"] for event in broken["sent"]] == ["o-15", "o0"]
+
+
+async def test_a_failing_ignored_logging_is_logged_once_per_streak(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Two failing passes log the error once, a good pass ends the streak, the next failure is logged again."""
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
+
+    with patch(f"{COORDINATOR_LOGGER}.ignored_events", side_effect=RuntimeError("logging boom")):
+        await advance(hass, freezer, "2027-03-10 07:31:00+00:00")
+        await advance(hass, freezer, "2027-03-10 07:32:00+00:00")
+
+    assert coordinator._log_ignored_failing
+    assert len(_pass_errors(caplog, LOGGING_ERROR)) == 1
+
+    await advance(hass, freezer, "2027-03-10 07:33:00+00:00")
+
+    assert not coordinator._log_ignored_failing
+    assert len(_pass_errors(caplog, LOGGING_ERROR)) == 1
+
+    with patch(f"{COORDINATOR_LOGGER}.ignored_events", side_effect=RuntimeError("logging boom again")):
+        await advance(hass, freezer, "2027-03-10 07:34:00+00:00")
+        await advance(hass, freezer, "2027-03-10 07:35:00+00:00")
+
+    assert len(_pass_errors(caplog, LOGGING_ERROR)) == 2
+    assert coordinator.last_update_success
+
+
+async def test_a_cancelled_ignored_logging_propagates_and_sets_no_flag(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """``CancelledError`` is not swallowed by the safety net, and it is not a logging failure."""
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
+
+    with (
+        patch(f"{COORDINATOR_LOGGER}.ignored_events", side_effect=asyncio.CancelledError),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await coordinator._async_plan(_at(T_BEFORE), TZ)
+
+    assert not coordinator._log_ignored_failing
+
+
+async def test_a_failing_ignored_logging_is_neither_a_failed_read_nor_a_failed_plan(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only its own flag is set: the read and plan flags stay down and the planned steps are returned."""
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
+
+    with patch(f"{COORDINATOR_LOGGER}.ignored_events", side_effect=RuntimeError("logging boom")):
+        planned = await coordinator._async_plan(_at(T_BEFORE), TZ)
+
+    assert planned is not None
+    steps, _ = planned
+    assert [step.step_id for step in steps] == ["o-15", "o0"]
+    assert coordinator._log_ignored_failing
+    assert not coordinator._read_failing
+    assert not coordinator._plan_failing
+    assert not _warnings(caplog, "Cannot read the calendar")
+    assert not _pass_errors(caplog, "Unexpected error while planning the steps of calendar.test")
