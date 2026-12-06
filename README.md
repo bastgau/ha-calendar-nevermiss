@@ -43,8 +43,8 @@ Calendar NeverMiss watches a Home Assistant calendar and sends reminders about i
 Go to Settings > Devices & services > Add integration > Calendar NeverMiss. One form asks for:
 
 - **Calendar**: the calendar entity to watch. Adding a calendar that already has a notifier is refused.
-- **Recipients** (required): the notify services that receive the reminders, by name without the `notify.` prefix, for example `mobile_app_pixel` for `notify.mobile_app_pixel`. The list shows the notify services that exist; you can also type a name that is not listed. Names are put in lower case and a typed `notify.` prefix is removed. A name may contain only letters, digits and `_`, and the service must exist. `notify.send_message` is not offered: it needs an entity target.
-- **Fallback recipients** (optional): notify services that are told at once when a recipient could not be notified of the start of an event. A service cannot be both a recipient and a fallback recipient.
+- **Recipients** (required): the notify services that receive the reminders, chosen from a list: pick one, then use the add button for the next. Only the notify services that exist are listed, by their name without `notify.` (for example `mobile_app_pixel` for `notify.mobile_app_pixel`); nothing can be typed. `notify.send_message` is not offered: it needs an entity target. With no notify service at all the notifier cannot be added: set one up first (for example the mobile app).
+- **Fallback recipients** (optional): notify services that are told at once when a recipient could not be notified of the start of an event, chosen from the same list. A service cannot be both a recipient and a fallback recipient.
 
 Every other setting takes its default value (see [Default values](#default-values)), so the notifier works as soon as it is created. It is named after the calendar.
 
@@ -56,12 +56,11 @@ Some rules span two pages, so the order of the edits matters in two cases. To tu
 
 #### 1. General
 
-- **Recipients** and **Fallback recipients**: as above. Only the names you add are checked against the notify services that exist; names already saved are kept even if their service is not registered right now (for example while the mobile app integration is still loading).
+- **Recipients** and **Fallback recipients**: chosen from the list as above. Names already saved stay in the list and selected even when their service is not registered right now (for example while the mobile app integration is still loading).
 - **Expiry**: how long a reminder is retried after its time. Write a number with a unit: `15min`, `2h`, `1h30`, `1d` (`1j` works too). A number without a unit is refused, and so is a sign (`-1h`, `+1h`): both are reported as a duration that cannot be read. From `6min` to `7d`; outside these limits the form says so.
 - **Missed notices**: send a notice when the start of an event could not be notified (see [Missed notices](#missed-notices)). When it is on, each kind of event that is notified needs its **Reminder at the start** (timed events) or **Reminder on the day** (all-day events) ticked on its reminders page. Turning it off drops the notices that are queued and not yet sent.
 - **Missed notice lifetime**: how long a missed notice is retried, counted from the moment it is created. Same format and limits as **Expiry** (`1d` by default). It is separate from the expiry of the reminders.
 - **Group the messages**: off, each reminder is sent as its own message (and the missed notices of a recipient are gathered in one message). On, each recipient gets one message per minute that lists all its due reminders and notices.
-- **Catch-up**: what to send when several reminders of the same event are due at once, for example after an outage. **Latest reminder only** (default) or **Every due reminder** (see [Retry and catch-up](#retry-and-catch-up)).
 
 #### 2. Reminders - Timed events
 
@@ -160,22 +159,21 @@ Write `{{` and `}}` for a literal brace. An unknown marker or an unbalanced brac
 
 #### Default values
 
-| Setting                        | Default                                | Accepted values                            |
-| ------------------------------ | -------------------------------------- | ------------------------------------------ |
-| Expiry                         | `30min`                                | `6min` to `7d`, with a unit                |
-| Missed notices                 | On                                     | On or off                                  |
-| Missed notice lifetime         | `1d`                                   | `6min` to `7d`, with a unit                |
-| Group the messages             | Off                                    | On or off                                  |
-| Catch-up                       | Latest reminder only                   | Latest reminder only or every due reminder |
-| Timed events                   | Notify                                 | Notify or ignore                           |
-| Log ignored timed events       | Off                                    | On or off                                  |
-| Reminders of timed events      | `-15min` and the reminder at the start | `-7d` to `7d` (-10080 to 10080 minutes)    |
-| All-day events                 | Notify                                 | Notify or ignore (not both kinds ignored)  |
-| Log ignored all-day events     | Off                                    | On or off                                  |
-| Time of the all-day reminders  | 08:00                                  | Any time of day                            |
-| Reminders of all-day events    | `1d` and the reminder on the day       | `1d` to `7d` in the list                   |
-| Title                          | `{calendar_name}`                      | Up to 1000 characters                      |
-| Ongoing, past and missed texts | In the Home Assistant language         | Up to 1000 characters                      |
+| Setting                        | Default                                | Accepted values                           |
+| ------------------------------ | -------------------------------------- | ----------------------------------------- |
+| Expiry                         | `30min`                                | `6min` to `7d`, with a unit               |
+| Missed notices                 | On                                     | On or off                                 |
+| Missed notice lifetime         | `1d`                                   | `6min` to `7d`, with a unit               |
+| Group the messages             | Off                                    | On or off                                 |
+| Timed events                   | Notify                                 | Notify or ignore                          |
+| Log ignored timed events       | Off                                    | On or off                                 |
+| Reminders of timed events      | `-15min` and the reminder at the start | `-7d` to `7d` (-10080 to 10080 minutes)   |
+| All-day events                 | Notify                                 | Notify or ignore (not both kinds ignored) |
+| Log ignored all-day events     | Off                                    | On or off                                 |
+| Time of the all-day reminders  | 08:00                                  | Any time of day                           |
+| Reminders of all-day events    | `1d` and the reminder on the day       | `1d` to `7d` in the list                  |
+| Title                          | `{calendar_name}`                      | Up to 1000 characters                     |
+| Ongoing, past and missed texts | In the Home Assistant language         | Up to 1000 characters                     |
 
 The default reminder texts are in the language of Home Assistant too, for example `Event "{event_name}" starts in {event_date}.` and `Event "{event_name}" is starting.`; the default missed text is `Event "{event_name}" could not be notified to {missed_by}.`
 
@@ -183,8 +181,8 @@ The default reminder texts are in the language of Home Assistant too, for exampl
 
 - The calendar is read every minute, once Home Assistant has finished starting. Each reminder of each event is tracked separately for each recipient: a failure for one recipient never sends the message again to the others.
 - A reminder is due from its time until its expiry (its time plus **Expiry**). While it is due, a failed send is retried every minute. A send fails when the notify service does not exist, raises an error, or does not answer within 20 seconds. A reminder that expires without being delivered is dropped (and, for the start reminder, gives a missed notice).
-- **Latest reminder only**: when several reminders of the same event are due at once for a recipient, only the latest one is sent. The earlier ones are held, and dropped once the later one is delivered; if the later one never gets through, the earlier ones expire normally. **Every due reminder** sends all of them, oldest first.
-- After an outage of Home Assistant or of the calendar, the first successful read looks back to the last successful read, at most 7 days. Reminders that are still due are sent (subject to the catch-up mode). Reminders that became due and expired during the outage are not sent, except that an expired start reminder gives a missed notice.
+- When several reminders of the same event are due at once for a recipient (for example after an outage), only the latest one is sent. The earlier ones are held, and dropped once the later one is delivered; if the later one never gets through, the earlier ones expire normally.
+- After an outage of Home Assistant or of the calendar, the first successful read looks back to the last successful read, at most 7 days. Reminders that are still due are sent (only the latest one per event, as above). Reminders that became due and expired during the outage are not sent, except that an expired start reminder gives a missed notice.
 - A reminder whose expiry had already passed when the notifier first saw the event (an event added late, or a new notifier) is not sent.
 - When an event is deleted, moved or cancelled (status `CANCELLED`), its pending reminders are cancelled, but only after a read of the calendar that succeeded: a calendar that cannot be read cancels nothing and the queue keeps being retried. If the event comes back while a reminder is still due, the reminder is queued again.
 - The queue, the history of sent reminders and the time of the last read are saved on disk, so a restart neither loses nor repeats them. In the rare case of a restart right after a send, that message may be sent twice, never lost.
