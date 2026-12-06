@@ -63,25 +63,51 @@ Open the notifier in Settings > Devices & services > Calendar NeverMiss and choo
 
 #### 2. Reminders
 
-Reminders are edited as text, one rule per line, written `number | text`:
+Reminders are edited as text, one rule per line, written `duration | text`:
 
 ```text
--15 | Event "{event_name}" starts in {event_date}.
+-1d | Event "{event_name}" is tomorrow at this time.
+-15min | Event "{event_name}" starts in {event_date}.
 0 | Event "{event_name}" is starting.
-30 | "{event_name}" started half an hour ago.
+30min | "{event_name}" started half an hour ago.
 ```
 
-- **Reminders of timed events**: the number is in minutes from the start of the event: negative before the start, `0` at the start, positive after it. From `-40320` (28 days before) to `10080` (7 days after).
+- **Reminders of timed events**: the duration is counted from the start of the event: with `-` before the start, `0` at the start, without a sign after it. From `-28d` (28 days before) to `7d` (7 days after).
 - **All-day events**: **Notify** or **Ignore**. When they are ignored, the all-day field below is not checked.
 - **Time of the all-day reminders**: the local time at which all-day reminders are sent.
-- **Reminders of all-day events**: the number is in days before the first day of the event, from `0` (the day itself) to `60`. A multi-day event is reminded for its first day only, so the `0` reminder is sent once.
+- **Reminders of all-day events**: the number of days before the first day of the event, written `2`, `2d` or `2j`, from `0` (the day itself) to `60`. Hours and minutes are refused here. A multi-day event is reminded for its first day only, so the `0` reminder is sent once.
 
 ```text
-1 | Event "{event_name}" is tomorrow.
+1d | Event "{event_name}" is tomorrow.
 0 | Event "{event_name}" is today.
 ```
 
-Rules for the lines: blank lines are ignored; the line is split on its first `|`; the number is a whole number (`+30` is accepted); each number may appear once; at least one rule is needed; the text must not be empty and may use the markers listed below. The form shows the rules back sorted. When **Missed notices** is on, a rule at `0` is required for timed events, and a rule at `0` days for all-day events when they are notified.
+How a duration is written:
+
+- Units: `d` (days; `j` for "jour" is accepted too), `h` (hours) and `min` (minutes), in this order, each at most once, and combined freely: `15min`, `2h`, `6d`, `6j`, `1d2h`, `1j2h`, `1d30min`, `-1d12h`.
+- A number without a unit is minutes: `-15` is the same as `-15min` (lines written for earlier versions keep working).
+- After `h`, the minutes can be written without `min`: `4h35`, `4h5`, `1d2h30`. Anywhere else, minutes need `min`: write `1d30min`, not `1d30`.
+- Spaces and upper case do not matter: `4 h 35`, `- 15 min`, `2H` and `6 J` are accepted.
+- The sign applies to the whole duration: `-1d12h` is 36 hours before the start. No sign (or `+`) means after the start.
+- Other units (`m`, `mn`, `s`) and decimals (`1.5h`) are refused.
+
+| You type                    | Minutes | The form shows |
+| --------------------------- | ------- | -------------- |
+| `-15`, `-15 min`            | -15     | `-15min`       |
+| `0`                         | 0       | `0`            |
+| `90`, `1h30`                | 90      | `1h30`         |
+| `2h`, `2 h`, `120`          | 120     | `2h`           |
+| `4h35`, `4 h 35`, `4h35min` | 275     | `4h35`         |
+| `4h5`, `4h05`, `4h5min`     | 245     | `4h05`         |
+| `6d`, `6 d`, `6j`           | 8640    | `6d`           |
+| `25h`, `1d1h`, `1j1h`       | 1500    | `1d1h`         |
+| `1d30min`                   | 1470    | `1d30min`      |
+| `1d2h30`, `1 d 2 h 30`      | 1590    | `1d2h30`       |
+| `-1d12h`                    | -2160   | `-1d12h`       |
+
+The limits and the duplicate check apply to the total in minutes: `15min` and `0h15` are the same reminder and cannot both be listed, nor can `6d` and `6j`. The form shows the rules back sorted, each written in the shortest form with the largest whole units, the minutes after hours on two digits, and always `d` for days (`-15min`, `0`, `2h`, `4h05`, `4h35`, `6d`, `1d1h`, `1d30min`; for all-day events `2d` and `0`). The saved value does not depend on how it was typed.
+
+Other rules for the lines: blank lines are ignored; the line is split on its first `|`; at least one rule is needed; the text must not be empty and may use the markers listed below. When **Missed notices** is on, a rule at `0` is required for timed events, and a rule at `0` days for all-day events when they are notified.
 
 The text actually sent depends on where the event stands at the moment of sending:
 
@@ -122,10 +148,10 @@ Write `{{` and `}}` for a literal brace. An unknown marker or an unbalanced brac
 | Missed notice lifetime (hours) | 24                             | 0.1 to 168                                 |
 | Group the messages             | Off                            | On or off                                  |
 | Catch-up                       | Latest reminder only           | Latest reminder only or every due reminder |
-| Reminders of timed events      | `-15` and `0`                  | -40320 to 10080 minutes                    |
+| Reminders of timed events      | `-15min` and `0`               | `-28d` to `7d` (-40320 to 10080 minutes)   |
 | All-day events                 | Notify                         | Notify or ignore                           |
 | Time of the all-day reminders  | 08:00                          | Any time of day                            |
-| Reminders of all-day events    | `1` and `0`                    | 0 to 60 days                               |
+| Reminders of all-day events    | `1d` and `0`                   | `0` to `60d`                               |
 | Title                          | `{calendar_name}`              | Up to 1000 characters                      |
 | Ongoing, past and missed texts | In the Home Assistant language | Up to 1000 characters                      |
 
@@ -158,7 +184,7 @@ Each notifier is a device named after the calendar, with four entities:
 - **Last reminder sent** (timestamp sensor): when the last reminder was delivered (missed notices are not counted). Attributes: `recipient`, `step_id`, `event_key`, `event_name`.
 - **Send problem** (problem binary sensor): on while at least one queued reminder or notice has failed and is still being retried. Attribute: `failing_count`.
 
-A `step_id` names a reminder: `o` and the offset in minutes for a timed event (`o-15`, `o0`, `o30`), `d` and the number of days for an all-day event (`d1`, `d0`). An `event_key` is a short code that identifies an event within the notifier.
+A `step_id` names a reminder: `o` and the offset in minutes for a timed event, however it was typed (`o-15`, `o0`, `o30`; `2h` gives `o120`), `d` and the number of days for an all-day event (`d1`, `d0`). An `event_key` is a short code that identifies an event within the notifier.
 
 ### Actions
 
