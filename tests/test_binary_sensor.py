@@ -2,10 +2,10 @@
 
 # pylint: disable=too-many-arguments,too-many-positional-arguments
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
-from custom_components.calendar_nevermiss.models import MissedNotice, NotifierState, PendingItem
+from custom_components.calendar_nevermiss.models import MissedNotice, NotifierState
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 
@@ -13,7 +13,6 @@ from homeassistant.core import HomeAssistant
 
 from .ha_helpers import (
     EVENT,
-    EXPIRE_AT,
     KEY,
     NOTIFY_AT,
     T_BEFORE,
@@ -25,18 +24,17 @@ from .ha_helpers import (
     setup_entry,
     setup_notifier,
 )
+from .helpers import at, pending
 
 PROBLEM = "binary_sensor.family_send_problem"
-LATER = datetime.fromisoformat("2027-03-11 08:00:00+00:00")
+LATER = at("2027-03-11 08:00:00+00:00")
 
 
 def _state_with(*, step: tuple[int, str | None] | None, notice: tuple[int, str | None] | None) -> NotifierState:
     """Return a state holding a queued step and/or a queued notice, each with its attempts and last error."""
     state = NotifierState.empty()
     if step is not None:
-        item = PendingItem(
-            KEY, "o-15", "alice", NOTIFY_AT, EXPIRE_AT, EVENT, NOTIFY_AT, attempts=step[0], last_error=step[1]
-        )
+        item = pending("o-15", -15, event=EVENT, attempts=step[0], last_error=step[1])
         state.pending[item.key] = item
     if notice is not None:
         missed = MissedNotice(
