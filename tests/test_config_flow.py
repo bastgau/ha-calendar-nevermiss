@@ -20,8 +20,10 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import config_validation as cv
 
 from .ha_helpers import (
+    BASE_OPTIONS,
     ENTRY_ID,
     EVENT,
+    NOTIFY_NAMES,
     T_BEFORE,
     T_EARLY,
     FakeCalendar,
@@ -70,11 +72,24 @@ def _suggested(result: Any) -> dict[str, Any]:
     }
 
 
-async def _options(hass: HomeAssistant, entry_id: str = ENTRY_ID) -> Any:
-    """Open the options flow of an entry."""
+async def _menu(hass: HomeAssistant, entry_id: str = ENTRY_ID) -> Any:
+    """Open the options flow of an entry: the menu."""
     result = await hass.config_entries.options.async_init(entry_id)
-    assert result["type"] is FlowResultType.FORM
+    assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "init"
+    return result
+
+
+async def _pick(hass: HomeAssistant, menu: Any, page: str) -> Any:
+    """Choose one option of the menu."""
+    return await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": page})
+
+
+async def _options(hass: HomeAssistant, entry_id: str = ENTRY_ID) -> Any:
+    """Open the options flow of an entry and choose the general page: its form."""
+    result = await _pick(hass, await _menu(hass, entry_id), "general")
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "general"
     return result
 
 
@@ -83,22 +98,27 @@ async def _step(hass: HomeAssistant, result: Any, values: dict[str, Any]) -> Any
     return await hass.config_entries.options.async_configure(result["flow_id"], values)
 
 
-async def _to_timed(hass: HomeAssistant, general: dict[str, Any] | None = None) -> Any:
-    """Open the options flow and submit the general step; return the timed events form."""
-    result = await _step(hass, await _options(hass), {**GENERAL, **(general or {})})
+async def _advance(hass: HomeAssistant, form: Any, values: dict[str, Any], page: str) -> Any:
+    """Submit a valid page, check that the menu is back, choose the next page and return its form."""
+    menu = await _step(hass, form, values)
+    assert menu["type"] is FlowResultType.MENU
+    assert menu["step_id"] == "init"
+    result = await _pick(hass, menu, page)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "reminders"
+    assert result["step_id"] == page
     return result
+
+
+async def _to_timed(hass: HomeAssistant, general: dict[str, Any] | None = None) -> Any:
+    """Open the options flow and submit the general page; return the timed events form."""
+    return await _advance(hass, await _options(hass), {**GENERAL, **(general or {})}, "reminders")
 
 
 async def _to_all_day(
     hass: HomeAssistant, timed: dict[str, Any] | None = None, general: dict[str, Any] | None = None
 ) -> Any:
-    """Open the options flow up to the all-day events form."""
-    result = await _step(hass, await _to_timed(hass, general), {**TIMED, **(timed or {})})
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "all_day"
-    return result
+    """Open the options flow, submit the general and timed pages; return the all-day events form."""
+    return await _advance(hass, await _to_timed(hass, general), {**TIMED, **(timed or {})}, "all_day")
 
 
 async def _to_texts(
@@ -107,24 +127,44 @@ async def _to_texts(
     timed: dict[str, Any] | None = None,
     **general: Any,
 ) -> Any:
-    """Open the options flow up to the texts form."""
-    result = await _step(hass, await _to_all_day(hass, timed, general), {**ALL_DAY, **(all_day or {})})
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "texts"
+    """Open the options flow, submit the three first pages; return the texts form."""
+    return await _advance(hass, await _to_all_day(hass, timed, general), {**ALL_DAY, **(all_day or {})}, "texts")
+
+
+async def _visit(hass: HomeAssistant, menu: Any, page: str) -> tuple[dict[str, Any], Any]:
+    """Open a page only to read what it shows, then submit it as shown: its suggested values and the menu back."""
+    form = await _pick(hass, menu, page)
+    shown = _suggested(form)
+    back = await _step(hass, form, shown)
+    assert back["type"] is FlowResultType.MENU
+    return shown, back
+
+
+async def _save(hass: HomeAssistant, menu: Any) -> Any:
+    """Choose ``save`` in the menu and wait for the reload that may follow."""
+    result = await _pick(hass, menu, "save")
+    await hass.async_block_till_done(wait_background_tasks=True)
     return result
 
 
 async def _finish(hass: HomeAssistant, entry_id: str = ENTRY_ID, **steps: dict[str, Any]) -> dict[str, Any]:
-    """Run the four steps with the given values over the defaults above, wait for the reload, return the options.
+    """Submit the four pages with the given values over the defaults above, save, wait for the reload, return the options.
 
     ``steps`` may hold ``general``, ``timed``, ``all_day`` and ``texts``.
     """
-    result = await _step(hass, await _options(hass, entry_id), {**GENERAL, **steps.get("general", {})})
-    result = await _step(hass, result, {**TIMED, **steps.get("timed", {})})
-    result = await _step(hass, result, {**ALL_DAY, **steps.get("all_day", {})})
-    result = await _step(hass, result, {**TEXTS, **steps.get("texts", {})})
+    menu = await _menu(hass, entry_id)
+    pages = (
+        ("general", {**GENERAL, **steps.get("general", {})}),
+        ("reminders", {**TIMED, **steps.get("timed", {})}),
+        ("all_day", {**ALL_DAY, **steps.get("all_day", {})}),
+        ("texts", {**TEXTS, **steps.get("texts", {})}),
+    )
+    for page, values in pages:
+        form = await _pick(hass, menu, page)
+        menu = await _step(hass, form, values)
+        assert menu["type"] is FlowResultType.MENU
+    result = await _save(hass, menu)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.async_block_till_done(wait_background_tasks=True)
     return dict(hass.config_entries.async_get_entry(entry_id).options)  # type: ignore[union-attr]
 
 
@@ -277,28 +317,30 @@ async def test_user_step_validates_before_it_aborts_for_a_duplicate(
 # --- the options flow -----------------------------------------------------------------------------------------------
 
 
-async def test_options_flow_has_four_steps_and_saves_the_entry(
+async def test_options_flow_has_four_pages_and_saves_the_entry(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """General, timed events, all-day events, texts: the entry is written after the last step only."""
+    """General, timed events, all-day events, texts: each returns to the menu; the entry is written by ``save`` only."""
     freezer.move_to(T_EARLY)
     entry = make_entry({"recipients": ["alice"]})
     await setup_entry(hass, entry)
 
-    init = await _options(hass)
-    assert init["last_step"] is False
-    timed = await _step(hass, init, {**GENERAL, "recipients": ["alice", "bob"], "group": True})
-    assert (timed["step_id"], timed["last_step"]) == ("reminders", False)
+    general = await _options(hass)
+    assert general["last_step"] is False
+    timed = await _advance(hass, general, {**GENERAL, "recipients": ["alice", "bob"], "group": True}, "reminders")
+    assert timed["last_step"] is False
     assert entry.options["recipients"] == ["alice"]
-    all_day = await _step(hass, timed, TIMED)
-    assert (all_day["step_id"], all_day["last_step"]) == ("all_day", False)
+    all_day = await _advance(hass, timed, TIMED, "all_day")
+    assert all_day["last_step"] is False
     assert entry.options["recipients"] == ["alice"]
-    texts = await _step(hass, all_day, {**ALL_DAY, "all_day_time": "09:15:00"})
-    assert (texts["step_id"], texts["last_step"]) == ("texts", True)
+    texts = await _advance(hass, all_day, {**ALL_DAY, "all_day_time": "09:15:00"}, "texts")
+    assert texts["last_step"] is False
     assert entry.options["recipients"] == ["alice"]
     assert "all_day_time" not in entry.options
-    done = await _step(hass, texts, {**TEXTS, "ongoing_text": "already going: {event_name}"})
-    await hass.async_block_till_done(wait_background_tasks=True)
+    menu = await _step(hass, texts, {**TEXTS, "ongoing_text": "already going: {event_name}"})
+    assert menu["type"] is FlowResultType.MENU
+    assert entry.options["recipients"] == ["alice"]
+    done = await _save(hass, menu)
 
     assert done["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["recipients"] == ["alice", "bob"]
@@ -318,9 +360,9 @@ async def test_options_flow_pages_have_their_own_fields(
     await setup_entry(hass, make_entry())
 
     init = await _options(hass)
-    timed = await _step(hass, init, GENERAL)
-    all_day = await _step(hass, timed, TIMED)
-    texts = await _step(hass, all_day, ALL_DAY)
+    timed = await _advance(hass, init, GENERAL, "reminders")
+    all_day = await _advance(hass, timed, TIMED, "all_day")
+    texts = await _advance(hass, all_day, ALL_DAY, "texts")
 
     def fields(result: Any) -> set[str]:
         return {str(marker) for marker in result["data_schema"].schema}
@@ -366,14 +408,14 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
         "group": False,
         "catch_up": "latest_only",
     }
-    timed = await _step(hass, init, GENERAL)
+    timed = await _advance(hass, init, GENERAL, "reminders")
     assert _suggested(timed) == {
         "timed_mode": "notify",
         "timed_ignored_log": False,
         "reminders": timed_items(("-15min", texts["default_reminder_before"]), ("0", texts["default_reminder_start"])),
     }
     assert "{calendar_name}" in timed["description_placeholders"]["markers"]
-    all_day = await _step(hass, timed, TIMED)
+    all_day = await _advance(hass, timed, TIMED, "all_day")
     assert _suggested(all_day) == {
         "all_day_mode": "notify",
         "all_day_ignored_log": False,
@@ -383,7 +425,7 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
         ),
     }
     assert "{calendar_name}" in all_day["description_placeholders"]["markers"]
-    form = await _step(hass, all_day, ALL_DAY)
+    form = await _advance(hass, all_day, ALL_DAY, "texts")
     assert _suggested(form) == {
         "title_text": "{calendar_name}",
         "ongoing_text": texts["default_ongoing"],
@@ -419,14 +461,14 @@ async def test_options_general_step_errors(
     result = await _step(hass, await _options(hass), {**GENERAL, **general})
 
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "general"
     assert result["errors"] == {field: code}
     assert placeholders.items() <= result["description_placeholders"].items()
     assert _suggested(result)["recipients"] == general.get("recipients", ["alice"])
 
     result = await _step(hass, result, GENERAL)
 
-    assert result["step_id"] == "reminders"
+    assert result["type"] is FlowResultType.MENU
 
 
 @pytest.mark.parametrize(
@@ -453,14 +495,14 @@ async def test_options_general_step_expiry_errors(
     result = await _step(hass, await _options(hass), {**GENERAL, field: value})
 
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "general"
     assert result["errors"] == {field: code}
     assert placeholders.items() <= result["description_placeholders"].items()
     assert _suggested(result)[field] == value
 
     result = await _step(hass, result, GENERAL)
 
-    assert result["step_id"] == "reminders"
+    assert result["type"] is FlowResultType.MENU
 
 
 async def test_options_general_step_expiry_bounds_are_accepted(
@@ -472,7 +514,7 @@ async def test_options_general_step_expiry_bounds_are_accepted(
 
     result = await _step(hass, await _options(hass), {**GENERAL, "expiry_minutes": "6min"})
 
-    assert result["step_id"] == "reminders"
+    assert result["type"] is FlowResultType.MENU
     assert not result.get("errors")
 
 
@@ -509,8 +551,7 @@ async def test_options_general_step_accepts_stored_recipients_whose_service_is_g
         },
     )
 
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "reminders"
+    assert result["type"] is FlowResultType.MENU
     assert not result.get("errors")
 
 
@@ -538,7 +579,7 @@ async def test_options_general_step_checks_only_the_services_newly_added(
     result = await _step(hass, await _options(hass), {**GENERAL, **general})
 
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "general"
     assert result["errors"] == {field: "unknown_service"}
     if service is not None:
         assert result["description_placeholders"]["service"] == service
@@ -582,7 +623,7 @@ async def test_options_timed_step_errors(
 
     result = await _step(hass, result, TIMED)
 
-    assert result["step_id"] == "all_day"
+    assert result["type"] is FlowResultType.MENU
 
 
 @pytest.mark.parametrize(
@@ -621,7 +662,7 @@ async def test_options_all_day_step_errors(
 
     result = await _step(hass, result, ALL_DAY)
 
-    assert result["step_id"] == "texts"
+    assert result["type"] is FlowResultType.MENU
 
 
 # --- the reminder lists are object selectors ---------------------------------------------------------------------------
@@ -631,8 +672,8 @@ LIST_STEP_IDS = ["timed", "all_day"]
 
 
 async def _to_list_step(hass: HomeAssistant, step: str) -> Any:
-    """Open the options flow up to the timed or the all-day form."""
-    return await (_to_timed(hass) if step == "reminders" else _to_all_day(hass))
+    """Open the options flow and go straight to the timed or the all-day form."""
+    return await _pick(hass, await _menu(hass), step)
 
 
 def _serialised(result: Any) -> dict[str, dict[str, Any]]:
@@ -780,9 +821,9 @@ async def test_options_prefilled_items_submitted_unchanged_keep_the_stored_numbe
     }
     await setup_entry(hass, make_entry(stored))
     timed = await _to_timed(hass)
-    all_day = await _step(hass, timed, {**TIMED, **_suggested(timed)})
-    texts = await _step(hass, all_day, {**ALL_DAY, **_suggested(all_day)})
-    done = await _step(hass, texts, TEXTS)
+    all_day = await _advance(hass, timed, {**TIMED, **_suggested(timed)}, "all_day")
+    texts = await _advance(hass, all_day, {**ALL_DAY, **_suggested(all_day)}, "texts")
+    done = await _save(hass, await _step(hass, texts, TEXTS))
 
     assert done["type"] is FlowResultType.CREATE_ENTRY
     assert done["data"]["reminders"] == [
@@ -833,8 +874,7 @@ async def test_options_reminders_field_refuses_a_value_that_is_not_a_list_of_ite
 
     result = await _step(hass, form, base)
 
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == ("all_day" if step == "reminders" else "texts")
+    assert result["type"] is FlowResultType.MENU
 
 
 @pytest.mark.parametrize("page", PAGES, ids=PAGE_IDS)
@@ -908,10 +948,15 @@ async def test_options_ignored_events_keep_the_stored_rules_when_the_field_is_ab
     absent = {key: value for key, value in page.base.items() if key != page.field}
     steps = {"timed": TIMED, "all_day": ALL_DAY, page.key: {**absent, page.mode: "ignore"}}
 
-    result = await _options(hass)
-    for values in (GENERAL, steps["timed"], steps["all_day"], TEXTS):
-        result = await _step(hass, result, values)
-    await hass.async_block_till_done(wait_background_tasks=True)
+    menu = await _menu(hass)
+    for step, values in (
+        ("general", GENERAL),
+        ("reminders", steps["timed"]),
+        ("all_day", steps["all_day"]),
+        ("texts", TEXTS),
+    ):
+        menu = await _step(hass, await _pick(hass, menu, step), values)
+    result = await _save(hass, menu)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][page.mode] == "ignore"
@@ -950,7 +995,7 @@ async def test_options_both_kinds_ignored_is_refused_on_the_all_day_page(
 
     result = await _step(hass, result, ALL_DAY)
 
-    assert result["step_id"] == "texts"
+    assert result["type"] is FlowResultType.MENU
 
 
 async def test_options_timed_ignored_all_day_notified_is_saved(
@@ -997,7 +1042,7 @@ async def test_options_missed_start_rule_only_applies_to_a_notified_kind(
     accepted = await _step(hass, form, {**TIMED, "timed_mode": "ignore", "reminders": timed_items(("-15", "soon"))})
 
     assert refused["errors"] == {"reminders": "missed_requires_start_reminder"}
-    assert accepted["step_id"] == "all_day"
+    assert accepted["type"] is FlowResultType.MENU
 
 
 @pytest.mark.parametrize(
@@ -1036,7 +1081,8 @@ async def test_options_texts_step_errors(
 
     result = await _step(hass, result, TEXTS)
 
-    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["type"] is FlowResultType.MENU
+    assert (await _save(hass, result))["type"] is FlowResultType.CREATE_ENTRY
 
 
 @pytest.mark.parametrize(
@@ -1153,11 +1199,10 @@ async def test_options_log_flag_left_out_of_the_form_is_stored_off(
     timed = {k: v for k, v in TIMED.items() if k != "timed_ignored_log"}
     all_day = {k: v for k, v in ALL_DAY.items() if k != "all_day_ignored_log"}
 
-    result = await _step(hass, await _options(hass), GENERAL)
-    result = await _step(hass, result, timed)
-    result = await _step(hass, result, all_day)
-    result = await _step(hass, result, TEXTS)
-    await hass.async_block_till_done(wait_background_tasks=True)
+    menu = await _menu(hass)
+    for page, values in (("general", GENERAL), ("reminders", timed), ("all_day", all_day), ("texts", TEXTS)):
+        menu = await _step(hass, await _pick(hass, menu, page), values)
+    result = await _save(hass, menu)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][key] is False
@@ -1182,7 +1227,7 @@ async def test_options_forms_show_the_stored_modes_flags_and_time(
     )
 
     timed = await _to_timed(hass)
-    all_day = await _step(hass, timed, TIMED)
+    all_day = await _advance(hass, timed, TIMED, "all_day")
 
     assert _suggested(timed)["timed_mode"] == "ignore"
     assert _suggested(timed)["timed_ignored_log"] is True
@@ -1303,7 +1348,7 @@ async def test_options_rules_stored_out_of_bounds_work_but_cannot_be_saved_again
     refused_timed = await _step(hass, timed, {**TIMED, **_suggested(timed)})
     assert (refused_timed["step_id"], refused_timed["errors"]) == ("reminders", {"reminders": "invalid_offset"})
 
-    all_day = await _step(hass, refused_timed, TIMED)
+    all_day = await _advance(hass, refused_timed, TIMED, "all_day")
     assert _suggested(all_day)["all_day_reminders"] == all_day_items(("28d", "far"), ("0", "today"))
     refused_all_day = await _step(hass, all_day, {**ALL_DAY, **_suggested(all_day)})
     assert (refused_all_day["step_id"], refused_all_day["errors"]) == (
@@ -1461,3 +1506,630 @@ async def test_options_reload_keeps_the_queue(
     await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
 
     assert [message.message for message in notify.to("alice")] == ["before Meeting"]
+
+
+# --- the options flow is a menu ---------------------------------------------------------------------------------------
+
+MENU_OPTIONS = ["general", "reminders", "all_day", "texts", "save"]
+# A change on each page, and the stored options it ends up in.
+PAGE_CHANGES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "general": ({**GENERAL, "group": True}, {"group": True}),
+    "reminders": (
+        {**TIMED, "reminders": timed_items(("-30", "soon"), ("0", "now"))},
+        {"reminders": [{"offset": -30, "text": "soon"}, {"offset": 0, "text": "now"}]},
+    ),
+    "all_day": ({**ALL_DAY, "all_day_time": "09:15:00"}, {"all_day_time": "09:15:00"}),
+    "texts": ({**TEXTS, "past_text": "over: {event_name}"}, {"past_text": "over: {event_name}"}),
+}
+
+
+def _field_names(result: Any) -> set[str]:
+    """Return the names of the fields of a form."""
+    return {str(marker) for marker in result["data_schema"].schema}
+
+
+async def test_options_flow_starts_on_a_menu_with_the_five_options(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The options flow opens on the menu ``init``: no field, no error, five options in the order of the flow."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    menu = await _menu(hass)
+
+    assert menu["menu_options"] == MENU_OPTIONS
+    assert menu["data_schema"].schema.keys() == {"next_step_id"}
+    assert not menu.get("errors")
+
+
+@pytest.mark.parametrize("page", ["general", "reminders", "all_day", "texts"])
+async def test_options_every_page_of_the_menu_opens_its_form(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, page: str
+) -> None:
+    """Choosing a page option shows the form of that step id (an option without its step would raise UnknownStep)."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    form = await _pick(hass, await _menu(hass), page)
+
+    assert form["type"] is FlowResultType.FORM
+    assert form["step_id"] == page
+    assert form["last_step"] is False
+    assert _field_names(form)
+
+
+async def test_options_menu_option_save_ends_the_flow(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Choosing ``save`` without any page opened creates the entry (the flow ends)."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    result = await _save(hass, await _menu(hass))
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_options_menu_refuses_an_option_it_does_not_list(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The menu schema only accepts its own options."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    with pytest.raises(InvalidData):
+        await _pick(hass, await _menu(hass), "user")
+
+
+@pytest.mark.parametrize("page", list(PAGE_CHANGES))
+async def test_options_a_valid_page_returns_to_the_menu_and_only_save_writes(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, page: str
+) -> None:
+    """A valid page gives the menu back (not the next page, not the end of the flow); ``save`` writes and reloads."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    first = await setup_entry(hass, entry)
+    before = dict(entry.options)
+    values, stored = PAGE_CHANGES[page]
+
+    menu = await _step(hass, await _pick(hass, await _menu(hass), page), values)
+
+    assert menu["type"] is FlowResultType.MENU
+    assert menu["step_id"] == "init"
+    assert menu["menu_options"] == MENU_OPTIONS
+    assert dict(entry.options) == before
+    assert entry.runtime_data is first
+
+    done = await _save(hass, menu)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert stored.items() <= dict(entry.options).items()
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data is not first
+
+
+async def test_options_pages_keep_their_values_in_the_flow_until_save(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Several pages submitted in any order are all written by one ``save``, and nothing before it."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    before = dict(entry.options)
+
+    menu = await _menu(hass)
+    for page in ("texts", "general", "all_day", "reminders"):
+        menu = await _step(hass, await _pick(hass, menu, page), PAGE_CHANGES[page][0])
+        assert dict(entry.options) == before
+    await _save(hass, menu)
+
+    for _values, stored in PAGE_CHANGES.values():
+        assert stored.items() <= dict(entry.options).items()
+
+
+async def test_options_closing_the_dialog_before_save_changes_nothing(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Pages submitted, then the flow is abandoned: the entry keeps its options and is not reloaded."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    first = await setup_entry(hass, entry)
+    before = dict(entry.options)
+
+    menu = await _menu(hass)
+    for page, (values, _stored) in PAGE_CHANGES.items():
+        menu = await _step(hass, await _pick(hass, menu, page), values)
+    hass.config_entries.options.async_abort(menu["flow_id"])
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert dict(entry.options) == before
+    assert entry.runtime_data is first
+    assert not hass.config_entries.options.async_progress()
+    # A new flow starts from the stored options, not from what was abandoned.
+    assert _suggested(await _options(hass))["group"] is False
+
+
+async def test_options_save_with_nothing_changed_creates_the_entry_without_reload(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Once the options are in their stored form, ``save`` again ends the flow but writes and reloads nothing."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    await _finish(hass)
+    stored = dict(entry.options)
+    second = entry.runtime_data
+
+    nothing = await _save(hass, await _menu(hass))
+    reopened = await _step(hass, await _pick(hass, await _menu(hass), "general"), GENERAL)
+    unchanged = await _save(hass, reopened)
+
+    assert nothing["type"] is FlowResultType.CREATE_ENTRY
+    assert unchanged["type"] is FlowResultType.CREATE_ENTRY
+    assert nothing["data"] == stored
+    assert dict(entry.options) == stored
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data is second
+
+
+# --- pending values are shown again, on the page that took them --------------------------------------------------------
+
+
+async def test_options_a_reopened_page_shows_what_it_accepted_earlier_in_the_flow(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The pending values, not the stored ones, are the suggested values: expiries, lists in compact form, texts."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    menu = await _menu(hass)
+    pages = {
+        "general": {**GENERAL, "expiry_minutes": "2h", "missed_expiry_minutes": "1h30", "group": True},
+        "reminders": {
+            **TIMED,
+            "timed_ignored_log": True,
+            "reminders": timed_items(("-1d12h", "early"), ("0", "now"), ("4h5", "late")),
+        },
+        "all_day": {
+            **ALL_DAY,
+            "all_day_time": "06:45",
+            "all_day_reminders": all_day_items(("2j", "in two days"), ("0", "today")),
+        },
+        "texts": {**TEXTS, "title_text": "Title {calendar_name}", "missed_text": "Missed {event_name} by {missed_by}"},
+    }
+    for page, values in pages.items():
+        menu = await _step(hass, await _pick(hass, menu, page), values)
+
+    general, menu = await _visit(hass, menu, "general")
+    reminders, menu = await _visit(hass, menu, "reminders")
+    all_day, menu = await _visit(hass, menu, "all_day")
+    texts, menu = await _visit(hass, menu, "texts")
+
+    assert general["expiry_minutes"] == "2h"
+    assert general["missed_expiry_minutes"] == "1h30"
+    assert general["group"] is True
+    assert reminders["timed_ignored_log"] is True
+    assert reminders["reminders"] == timed_items(("-1d12h", "early"), ("0", "now"), ("4h05", "late"))
+    assert all_day["all_day_time"] == "06:45:00"
+    assert all_day["all_day_reminders"] == all_day_items(("2d", "in two days"), ("0", "today"))
+    assert texts["title_text"] == "Title {calendar_name}"
+    assert texts["missed_text"] == "Missed {event_name} by {missed_by}"
+    assert dict(entry.options)["reminders"] == BASE_OPTIONS["reminders"]
+
+
+async def test_options_a_page_that_is_refused_does_not_change_what_the_next_visit_shows(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A refused submission is not kept: reopening the page from the menu shows the last accepted values."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+    menu = await _menu(hass)
+    menu = await _step(hass, await _pick(hass, menu, "general"), {**GENERAL, "expiry_minutes": "2h"})
+    refused = await _step(hass, await _pick(hass, menu, "general"), {**GENERAL, "expiry_minutes": "99"})
+    assert refused["errors"] == {"expiry_minutes": "invalid_duration"}
+    assert _suggested(refused)["expiry_minutes"] == "99"
+    menu = await _step(hass, refused, {**GENERAL, "expiry_minutes": "3h"})
+
+    assert _suggested(await _pick(hass, menu, "general"))["expiry_minutes"] == "3h"
+
+
+# --- the rules that span several pages --------------------------------------------------------------------------------
+
+MISSING_START = [{"offset": -15, "text": "soon"}]
+MISSING_DAY0 = [{"days": 1, "text": "tomorrow"}]
+
+
+async def test_options_missed_on_needs_the_start_entry_added_first(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Notices off and no 0 entry stored: turning them on is refused, until the reminders page has its 0 entry."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"missed_enabled": False, "reminders": MISSING_START})
+    await setup_entry(hass, entry)
+    menu = await _menu(hass)
+
+    refused = await _step(hass, await _pick(hass, menu, "general"), GENERAL)
+
+    assert refused["type"] is FlowResultType.FORM
+    assert refused["step_id"] == "general"
+    assert refused["errors"] == {"missed_enabled": "missed_requires_zero_reminders"}
+    assert _suggested(refused)["missed_enabled"] is True
+    assert _suggested(refused)["recipients"] == ["alice"]
+
+    # A page cannot be left without submitting it: the general page goes on with the notices still off.
+    menu = await _step(hass, refused, {**GENERAL, "missed_enabled": False})
+    assert menu["type"] is FlowResultType.MENU
+    menu = await _step(hass, await _pick(hass, menu, "reminders"), TIMED)
+    assert menu["type"] is FlowResultType.MENU
+    accepted = await _step(hass, await _pick(hass, menu, "general"), GENERAL)
+    assert accepted["type"] is FlowResultType.MENU
+    done = await _save(hass, accepted)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entry.options)["missed_enabled"] is True
+    assert {"offset": 0, "text": "start {event_name}"} in dict(entry.options)["reminders"]
+
+
+async def test_options_missed_on_is_refused_for_the_all_day_kind_too(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A missing 0 days entry on the all-day page blocks the switch the same way; one error even if both are missing."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(
+        hass, make_entry({"missed_enabled": False, "reminders": MISSING_START, "all_day_reminders": MISSING_DAY0})
+    )
+
+    refused = await _step(hass, await _pick(hass, await _menu(hass), "general"), GENERAL)
+
+    assert refused["errors"] == {"missed_enabled": "missed_requires_zero_reminders"}
+
+
+async def test_options_missed_on_needs_no_start_entry_for_an_ignored_kind(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """With timed events ignored (pending) a timed list without 0 does not block the notices switch."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"missed_enabled": False, "reminders": MISSING_START}))
+    menu = await _menu(hass)
+    menu = await _step(hass, await _pick(hass, menu, "reminders"), {**TIMED, "timed_mode": "ignore"})
+
+    result = await _step(hass, await _pick(hass, menu, "general"), GENERAL)
+
+    assert result["type"] is FlowResultType.MENU
+
+
+async def test_options_missed_off_then_reminders_without_start_entry_are_accepted_and_saved(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The other order: notices off first, then the lists lose their 0 entries; both pages accept, ``save`` stores."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    menu = await _menu(hass)
+
+    menu = await _step(hass, await _pick(hass, menu, "general"), {**GENERAL, "missed_enabled": False})
+    assert menu["type"] is FlowResultType.MENU
+    menu = await _step(hass, await _pick(hass, menu, "reminders"), {**TIMED, "reminders": timed_items(("-15", "soon"))})
+    assert menu["type"] is FlowResultType.MENU
+    menu = await _step(
+        hass, await _pick(hass, menu, "all_day"), {**ALL_DAY, "all_day_reminders": all_day_items(("1", "tomorrow"))}
+    )
+    assert menu["type"] is FlowResultType.MENU
+    done = await _save(hass, menu)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entry.options)["missed_enabled"] is False
+    assert dict(entry.options)["reminders"] == MISSING_START
+    assert dict(entry.options)["all_day_reminders"] == MISSING_DAY0
+
+
+@pytest.mark.parametrize(
+    ("page", "values", "field", "code"),
+    [
+        (
+            "reminders",
+            {**TIMED, "reminders": timed_items(("-15", "soon"))},
+            "reminders",
+            "missed_requires_start_reminder",
+        ),
+        (
+            "all_day",
+            {**ALL_DAY, "all_day_reminders": all_day_items(("1", "tomorrow"))},
+            "all_day_reminders",
+            "missed_requires_day0_reminder",
+        ),
+    ],
+    ids=["timed", "all_day"],
+)
+async def test_options_page_without_start_entry_is_refused_once_notices_are_on_in_the_flow(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    page: str,
+    values: dict[str, Any],
+    field: str,
+    code: str,
+) -> None:
+    """The notices switch accepted earlier in the flow (pending) is what the reminders pages are checked against."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"missed_enabled": False}))
+    menu = await _step(hass, await _pick(hass, await _menu(hass), "general"), GENERAL)
+
+    refused = await _step(hass, await _pick(hass, menu, page), values)
+
+    assert refused["step_id"] == page
+    assert refused["errors"] == {field: code}
+
+
+async def test_options_general_page_errors_win_over_the_cross_rule(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Notices on and a start entry missing, plus an error on the page itself: only the page's error is shown."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"missed_enabled": False, "reminders": MISSING_START}))
+
+    result = await _step(hass, await _pick(hass, await _menu(hass), "general"), {**GENERAL, "recipients": []})
+
+    assert result["step_id"] == "general"
+    assert result["errors"] == {"recipients": "no_recipients"}
+
+
+async def test_options_timed_ignored_is_refused_when_all_day_is_ignored_in_the_flow(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """All-day events ignored first (pending), then timed events ignored: refused on the timed mode field."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+    menu = await _menu(hass)
+    menu = await _step(hass, await _pick(hass, menu, "all_day"), {**ALL_DAY, "all_day_mode": "ignore"})
+
+    refused = await _step(hass, await _pick(hass, menu, "reminders"), {**TIMED, "timed_mode": "ignore"})
+
+    assert refused["type"] is FlowResultType.FORM
+    assert refused["step_id"] == "reminders"
+    assert refused["errors"] == {"timed_mode": "nothing_to_notify"}
+    assert _suggested(refused)["timed_mode"] == "ignore"
+    assert "markers" in refused["description_placeholders"]
+
+    fixed = await _step(hass, refused, TIMED)
+
+    assert fixed["type"] is FlowResultType.MENU
+
+
+async def test_options_timed_ignored_is_refused_when_all_day_is_stored_ignored(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The mode of the other kind can also come from the stored options."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"all_day_mode": "ignore"}))
+
+    refused = await _step(hass, await _pick(hass, await _menu(hass), "reminders"), {**TIMED, "timed_mode": "ignore"})
+
+    assert refused["errors"] == {"timed_mode": "nothing_to_notify"}
+
+
+async def test_options_timed_ignored_then_all_day_ignored_is_refused_and_the_other_order_is_not(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Both kinds can be ignored in turn only if the first goes back to notify before the second is ignored."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+    menu = await _menu(hass)
+    menu = await _step(hass, await _pick(hass, menu, "reminders"), {**TIMED, "timed_mode": "ignore"})
+
+    refused = await _step(hass, await _pick(hass, menu, "all_day"), {**ALL_DAY, "all_day_mode": "ignore"})
+    assert refused["errors"] == {"all_day_mode": "nothing_to_notify"}
+
+    menu = await _step(hass, refused, ALL_DAY)
+    menu = await _step(hass, await _pick(hass, menu, "reminders"), TIMED)
+    menu = await _step(hass, await _pick(hass, menu, "all_day"), {**ALL_DAY, "all_day_mode": "ignore"})
+
+    assert menu["type"] is FlowResultType.MENU
+
+
+# --- save on options that were already invalid -------------------------------------------------------------------------
+
+
+async def test_options_save_reopens_the_timed_page_when_its_start_entry_is_missing(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Stored notices on and no 0 entry: ``save`` shows the timed page with the error and the markers, then it saves."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"missed_enabled": True, "reminders": MISSING_START})
+    await setup_entry(hass, entry)
+    menu = await _menu(hass)
+
+    page = await _pick(hass, menu, "save")
+
+    assert page["type"] is FlowResultType.FORM
+    assert page["step_id"] == "reminders"
+    assert page["errors"] == {"reminders": "missed_requires_start_reminder"}
+    assert "{calendar_name}" in page["description_placeholders"]["markers"]
+    assert _suggested(page)["reminders"] == timed_items(("-15min", "soon"))
+    assert dict(entry.options)["reminders"] == MISSING_START
+
+    fixed = await _step(hass, page, {**TIMED, "reminders": timed_items(("-15", "soon"), ("0", "now"))})
+    assert fixed["type"] is FlowResultType.MENU
+    assert dict(entry.options)["reminders"] == MISSING_START
+    done = await _save(hass, fixed)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entry.options)["reminders"] == [{"offset": -15, "text": "soon"}, {"offset": 0, "text": "now"}]
+
+
+async def test_options_save_reopens_the_all_day_page_when_both_kinds_are_ignored(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Both modes stored as ignore: ``save`` shows the all-day page with ``nothing_to_notify`` on its mode field."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"timed_mode": "ignore", "all_day_mode": "ignore"})
+    await setup_entry(hass, entry)
+
+    page = await _pick(hass, await _menu(hass), "save")
+
+    assert page["step_id"] == "all_day"
+    assert page["errors"] == {"all_day_mode": "nothing_to_notify"}
+    assert "markers" in page["description_placeholders"]
+    assert _suggested(page)["all_day_mode"] == "ignore"
+
+    menu = await _step(hass, page, {**ALL_DAY, "all_day_mode": "notify"})
+    assert menu["type"] is FlowResultType.MENU
+    done = await _save(hass, menu)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entry.options)["timed_mode"] == "ignore"
+    assert dict(entry.options)["all_day_mode"] == "notify"
+
+
+async def test_options_save_reopens_the_all_day_page_when_its_start_entry_is_missing(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Only the 0 days entry missing: the all-day page, the error on its reminders field."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"missed_enabled": True, "all_day_reminders": MISSING_DAY0})
+    await setup_entry(hass, entry)
+
+    page = await _pick(hass, await _menu(hass), "save")
+
+    assert page["step_id"] == "all_day"
+    assert page["errors"] == {"all_day_reminders": "missed_requires_day0_reminder"}
+    assert _suggested(page)["all_day_reminders"] == all_day_items(("1d", "tomorrow"))
+
+    menu = await _step(hass, page, {**ALL_DAY, "all_day_reminders": all_day_items(("1", "tomorrow"), ("0", "today"))})
+    done = await _save(hass, menu)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert {"days": 0, "text": "today"} in dict(entry.options)["all_day_reminders"]
+
+
+async def test_options_save_reopens_one_page_at_a_time_when_both_start_entries_are_missing(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The timed page first (first error of the combination), with its own error only; then the all-day page."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"missed_enabled": True, "reminders": MISSING_START, "all_day_reminders": MISSING_DAY0})
+    await setup_entry(hass, entry)
+
+    timed = await _pick(hass, await _menu(hass), "save")
+    assert timed["step_id"] == "reminders"
+    assert timed["errors"] == {"reminders": "missed_requires_start_reminder"}
+    menu = await _step(hass, timed, TIMED)
+
+    all_day = await _pick(hass, menu, "save")
+    assert all_day["step_id"] == "all_day"
+    assert all_day["errors"] == {"all_day_reminders": "missed_requires_day0_reminder"}
+    menu = await _step(hass, all_day, ALL_DAY)
+
+    assert (await _save(hass, menu))["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_options_save_of_invalid_options_can_be_fixed_from_the_general_page(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Instead of adding the 0 entry, the user turns the notices off on the general page: ``save`` then works."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"missed_enabled": True, "reminders": MISSING_START, "all_day_reminders": MISSING_DAY0})
+    await setup_entry(hass, entry)
+    menu = await _menu(hass)
+
+    menu = await _step(hass, await _pick(hass, menu, "general"), {**GENERAL, "missed_enabled": False})
+    assert menu["type"] is FlowResultType.MENU
+    done = await _save(hass, menu)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entry.options)["missed_enabled"] is False
+    assert dict(entry.options)["reminders"] == MISSING_START
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_options_stored_invalid_options_are_refused_on_the_general_page_too(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """On already invalid options, the general page with notices on says what is missing rather than saving."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"missed_enabled": True, "reminders": MISSING_START}))
+
+    refused = await _step(hass, await _pick(hass, await _menu(hass), "general"), GENERAL)
+
+    assert refused["errors"] == {"missed_enabled": "missed_requires_zero_reminders"}
+
+
+# --- recipients: the existence check across visits ---------------------------------------------------------------------
+
+
+def _offered(result: Any, field: str) -> set[str]:
+    """Return the names a dropdown field proposes."""
+    options = _serialised(result)[field]["selector"]["select"]["options"]
+    return {option["value"] if isinstance(option, dict) else option for option in options}
+
+
+async def test_options_pending_recipients_are_proposed_again_and_checked_again(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A name accepted earlier in the flow is listed on the next visit; if its service is gone it is refused again."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"]}))
+    menu = await _menu(hass)
+    both = {**GENERAL, "recipients": ["alice", "ghost", "bob"]}
+    menu = await _step(hass, await _pick(hass, menu, "general"), both)
+    assert menu["type"] is FlowResultType.MENU
+    hass.services.async_remove("notify", "bob")
+
+    second = await _pick(hass, menu, "general")
+
+    assert {"alice", "bob", "ghost"} <= _offered(second, "recipients")
+    assert _suggested(second)["recipients"] == ["alice", "ghost", "bob"]
+    refused = await _step(hass, second, both)
+    assert refused["step_id"] == "general"
+    assert refused["errors"] == {"recipients": "unknown_service"}
+    assert refused["description_placeholders"]["service"] == "bob"
+    # The stored name stays exempt on that same visit: dropping the pending one is enough.
+    accepted = await _step(hass, refused, {**GENERAL, "recipients": ["alice", "ghost"]})
+    assert accepted["type"] is FlowResultType.MENU
+
+
+async def test_options_stored_recipients_are_listed_even_if_their_service_is_gone(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The dropdown offers the registered services and the stored names, fallback ones included."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"], "fallback_recipients": ["phantom"]}))
+
+    form = await _options(hass)
+
+    assert set(NOTIFY_NAMES) | {"ghost", "phantom"} <= _offered(form, "recipients")
+    assert _offered(form, "fallback_recipients") == _offered(form, "recipients")
+
+
+# --- an ignored kind with an unreadable field keeps what the flow accepted earlier -------------------------------------
+
+
+@pytest.mark.parametrize("page", PAGES, ids=PAGE_IDS)
+async def test_options_ignored_kind_with_an_unreadable_field_keeps_the_rules_accepted_earlier_in_the_flow(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, page: Page
+) -> None:
+    """The rules to keep are the effective ones: the pending list of the same flow, not the stored one."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({page.field: page.kept})
+    await setup_entry(hass, entry)
+    menu = await _menu(hass)
+    accepted = page.items(("0", "now"), (page.valid, "pending"))
+    menu = await _step(hass, await _pick(hass, menu, page.step), {**page.base, page.field: accepted})
+    assert menu["type"] is FlowResultType.MENU
+    shown, menu = await _visit(hass, menu, page.step)
+    pending = shown[page.field]
+
+    menu = await _step(
+        hass,
+        await _pick(hass, menu, page.step),
+        {**page.base, page.mode: "ignore", page.field: page.items(("garbage", "x"))},
+    )
+    assert menu["type"] is FlowResultType.MENU
+    shown, menu = await _visit(hass, menu, page.step)
+    assert shown[page.field] == pending
+    await _save(hass, menu)
+
+    options = dict(entry.options)
+    assert options[page.mode] == "ignore"
+    assert [rule["text"] for rule in options[page.field]] == ["pending", "now"]
