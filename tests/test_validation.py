@@ -5,21 +5,22 @@ from typing import Any
 from custom_components.calendar_nevermiss.const import (
     CONF_ALL_DAY_MODE,
     CONF_ALL_DAY_REMINDERS,
-    CONF_EXPIRY_HOURS,
+    CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
-    CONF_MISSED_EXPIRY_HOURS,
+    CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
     CONF_ONGOING_TEXT,
     CONF_PAST_TEXT,
     CONF_RECIPIENTS,
     CONF_REMINDERS,
+    CONF_TIMED_MODE,
     CONF_TITLE_TEXT,
     DAYS_MAX,
     DAYS_MIN,
     OFFSET_MAX,
     OFFSET_MIN,
     TEXT_MAX_LEN,
-    AllDayMode,
+    KindMode,
 )
 from custom_components.calendar_nevermiss.models import AllDayRule, ReminderRule
 from custom_components.calendar_nevermiss.validation import (
@@ -28,6 +29,7 @@ from custom_components.calendar_nevermiss.validation import (
     ERROR_EMPTY_TEXT,
     ERROR_FALLBACK_OVERLAP,
     ERROR_INVALID_DAYS,
+    ERROR_INVALID_DURATION,
     ERROR_INVALID_EXPIRY,
     ERROR_INVALID_LINE,
     ERROR_INVALID_OFFSET,
@@ -37,6 +39,7 @@ from custom_components.calendar_nevermiss.validation import (
     ERROR_MISSED_REQUIRES_START,
     ERROR_NO_RECIPIENTS,
     ERROR_NO_REMINDERS,
+    ERROR_NOTHING_TO_NOTIFY,
     ERROR_TEXT_TOO_LONG,
     ERROR_UNKNOWN_MARKER,
     FieldError,
@@ -49,10 +52,12 @@ from custom_components.calendar_nevermiss.validation import (
     parse_all_day_lines,
     parse_days,
     parse_duration_minutes,
+    parse_expiry_minutes,
     parse_reminder_lines,
+    validate_all_day,
     validate_general,
-    validate_rules,
     validate_texts,
+    validate_timed,
 )
 import pytest
 
@@ -654,8 +659,8 @@ def test_validate_general_ok() -> None:
     user_input = {
         CONF_RECIPIENTS: ["alice", "notify.bob"],
         CONF_FALLBACK_RECIPIENTS: ["carol"],
-        CONF_EXPIRY_HOURS: 0.5,
-        CONF_MISSED_EXPIRY_HOURS: 24,
+        CONF_EXPIRY_MINUTES: "30min",
+        CONF_MISSED_EXPIRY_MINUTES: "1d",
     }
 
     assert not validate_general(user_input)
@@ -744,161 +749,311 @@ def test_validate_general_fallback_without_recipients() -> None:
     assert validate_general({CONF_FALLBACK_RECIPIENTS: ["carol"]}) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
 
 
-@pytest.mark.parametrize("key", [CONF_EXPIRY_HOURS, CONF_MISSED_EXPIRY_HOURS])
+EXPIRY_KEYS = [CONF_EXPIRY_MINUTES, CONF_MISSED_EXPIRY_MINUTES]
+EXPIRY_BOUNDS = {"min": "6min", "max": "7d"}
+
+
 @pytest.mark.parametrize(
-    ("value", "ok"),
+    ("text", "minutes"),
     [
-        (0.09, False),
-        (0.1, True),
-        (0.5, True),
-        (24, True),
-        (168, True),
-        (168.0, True),
-        (168.01, False),
-        (0, False),
-        (-1, False),
-        (True, False),
-        ("1", False),
-        (None, False),
+        ("15min", 15),
+        ("2h", 120),
+        ("1h30", 90),
+        ("1d", 1440),
+        ("1j", 1440),
+        ("1d2h", 1560),
+        ("1h30min", 90),
+        ("  2 H  ", 120),
+        (" 1 h 30 ", 90),
+        ("15 MIN", 15),
+        ("1 J", 1440),
+        ("\t6min\n", 6),
+        ("0min", 0),
+        ("0h", 0),
     ],
 )
-def test_validate_general_expiry_bounds(key: str, value: Any, ok: bool) -> None:
-    """Both expiry fields run from 0.1 to 168 hours, inclusive, and must be numbers."""
+def test_parse_expiry_minutes_valid(text: str, minutes: int) -> None:
+    """An expiry reads like a reminder offset: units, spaces and case are free; the bounds are not checked here."""
+    assert parse_expiry_minutes(text) == minutes
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "15",
+        "0",
+        "007",
+        "+15min",
+        "-15min",
+        "-2h",
+        "+1d",
+        "-5",
+        "",
+        "   ",
+        "abc",
+        "1.5h",
+        "15 minutes",
+        "1h30x",
+        None,
+        15,
+        0.5,
+        True,
+        ["15min"],
+    ],
+)
+def test_parse_expiry_minutes_refused(value: Any) -> None:
+    """A bare number, a sign, an empty value, a value that is not text and unreadable text give None."""
+    assert parse_expiry_minutes(value) is None
+
+
+@pytest.mark.parametrize("key", EXPIRY_KEYS)
+@pytest.mark.parametrize(
+    "value", ["6min", "30min", "2h", "1h30", "1d", "1j", "7d", "7 D", "10080min", "168h", "6 MIN", "6d23h59"]
+)
+def test_validate_general_expiry_ok(key: str, value: str) -> None:
+    """Both expiry fields accept 6 minutes to 7 days, inclusive, in any notation."""
+    assert not validate_general({CONF_RECIPIENTS: ["alice"], key: value})
+
+
+@pytest.mark.parametrize("key", EXPIRY_KEYS)
+@pytest.mark.parametrize("value", ["5min", "0min", "0h", "0d", "8d", "7d1min", "169h", "10081min", "99d"])
+def test_validate_general_expiry_out_of_bounds(key: str, value: str) -> None:
+    """A readable duration outside 6 minutes to 7 days is ``invalid_expiry``, with the bounds as placeholders."""
     errors = validate_general({CONF_RECIPIENTS: ["alice"], key: value})
 
-    if ok:
-        assert not errors
-    else:
-        assert errors == [FieldError(key, ERROR_INVALID_EXPIRY, {"min": "0.1", "max": "168"})]
+    assert errors == [FieldError(key, ERROR_INVALID_EXPIRY, EXPIRY_BOUNDS)]
+
+
+@pytest.mark.parametrize("key", EXPIRY_KEYS)
+@pytest.mark.parametrize(
+    "value", ["15", "30", "0", "-15min", "+15min", "-1d", "", "   ", "abc", "1.5h", "1x", None, 30, 0.5, True]
+)
+def test_validate_general_expiry_unreadable(key: str, value: Any) -> None:
+    """A bare number, a sign, an empty value or any other unreadable value is ``invalid_duration`` (no placeholder)."""
+    errors = validate_general({CONF_RECIPIENTS: ["alice"], key: value})
+
+    assert errors == [FieldError(key, ERROR_INVALID_DURATION)]
+    assert not errors[0].placeholders
+
+
+def test_validate_general_expiry_fields_are_optional() -> None:
+    """An expiry field that is absent from the submitted values is not checked."""
+    assert not validate_general({CONF_RECIPIENTS: ["alice"]})
+    assert not validate_general({CONF_RECIPIENTS: ["alice"], CONF_EXPIRY_MINUTES: "30min"})
+    assert not validate_general({CONF_RECIPIENTS: ["alice"], CONF_MISSED_EXPIRY_MINUTES: "1d"})
 
 
 def test_validate_general_reports_both_expiry_fields() -> None:
-    """Each wrong expiry field has its own error."""
-    errors = validate_general({CONF_RECIPIENTS: ["alice"], CONF_EXPIRY_HOURS: 0, CONF_MISSED_EXPIRY_HOURS: 500})
+    """Each wrong expiry field has its own error, whatever its kind."""
+    errors = validate_general(
+        {CONF_RECIPIENTS: ["alice"], CONF_EXPIRY_MINUTES: "5min", CONF_MISSED_EXPIRY_MINUTES: "30"}
+    )
 
-    assert [error.field for error in errors] == [CONF_EXPIRY_HOURS, CONF_MISSED_EXPIRY_HOURS]
+    assert errors == [
+        FieldError(CONF_EXPIRY_MINUTES, ERROR_INVALID_EXPIRY, EXPIRY_BOUNDS),
+        FieldError(CONF_MISSED_EXPIRY_MINUTES, ERROR_INVALID_DURATION),
+    ]
 
 
-# --- validate_rules --------------------------------------------------------------------------------------------------
+def test_validate_general_expiry_errors_come_after_the_recipient_errors() -> None:
+    """The recipient errors and the expiry errors are all reported in one call, recipients first."""
+    errors = validate_general({CONF_EXPIRY_MINUTES: "x"})
+
+    assert [error.field for error in errors] == [CONF_RECIPIENTS, CONF_EXPIRY_MINUTES]
+
+
+# --- validate_timed and validate_all_day -----------------------------------------------------------------------------
 
 TIMED = "-15 | before\n0 | start"
 ALL_DAY = "1 | tomorrow\n0 | today"
+NOTIFY = KindMode.NOTIFY
+IGNORE = KindMode.IGNORE
 
 
-def _rules_input(reminders: str = TIMED, all_day: str = ALL_DAY, mode: Any = AllDayMode.NOTIFY) -> dict[str, Any]:
-    """Return the submitted values of the reminders form."""
-    return {CONF_REMINDERS: reminders, CONF_ALL_DAY_REMINDERS: all_day, CONF_ALL_DAY_MODE: mode}
+def _timed_input(reminders: str | None = TIMED, mode: Any = NOTIFY) -> dict[str, Any]:
+    """Return the submitted values of the timed events form."""
+    return {CONF_TIMED_MODE: mode, CONF_REMINDERS: reminders}
+
+
+def _all_day_input(all_day: str | None = ALL_DAY, mode: Any = NOTIFY) -> dict[str, Any]:
+    """Return the submitted values of the all-day events form."""
+    return {CONF_ALL_DAY_MODE: mode, CONF_ALL_DAY_REMINDERS: all_day}
 
 
 @pytest.mark.parametrize("missed_enabled", [True, False])
-def test_validate_rules_ok(missed_enabled: bool) -> None:
+def test_validate_timed_ok(missed_enabled: bool) -> None:
     """Rules with a start step are valid whether notices are enabled or not."""
-    assert not validate_rules(_rules_input(), missed_enabled)
+    assert not validate_timed(_timed_input(), missed_enabled)
 
 
-def test_validate_rules_missed_requires_the_start_step() -> None:
+def test_validate_timed_missed_requires_the_start_step() -> None:
     """With notices enabled, a timed rule at offset 0 is required."""
-    errors = validate_rules(_rules_input(reminders="-15 | before\n30 | after"), missed_enabled=True)
+    errors = validate_timed(_timed_input("-15 | before\n30 | after"), missed_enabled=True)
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
 
 
-def test_validate_rules_missed_requires_day_zero() -> None:
-    """With notices enabled and all-day events notified, a rule at 0 days is required."""
-    errors = validate_rules(_rules_input(all_day="2 | in two\n1 | tomorrow"), missed_enabled=True)
-
-    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0)]
-
-
-def test_validate_rules_both_missed_rules() -> None:
-    """Both required entries missing give both errors."""
-    errors = validate_rules(_rules_input(reminders="-15 | x", all_day="1 | x"), missed_enabled=True)
-
-    assert [error.code for error in errors] == [ERROR_MISSED_REQUIRES_START, ERROR_MISSED_REQUIRES_DAY0]
-
-
-def test_validate_rules_missed_disabled_needs_no_start_step() -> None:
+def test_validate_timed_missed_disabled_needs_no_start_step() -> None:
     """Without notices, no entry is required at 0."""
-    assert not validate_rules(_rules_input(reminders="-15 | x", all_day="1 | x"), missed_enabled=False)
+    assert not validate_timed(_timed_input("-15 | x"), missed_enabled=False)
 
 
-@pytest.mark.parametrize("mode", [AllDayMode.IGNORE, "ignore"])
-def test_validate_rules_all_day_ignored(mode: Any) -> None:
-    """When all-day events are ignored, the all-day field is not checked at all."""
-    assert not validate_rules(_rules_input(all_day="garbage", mode=mode), missed_enabled=True)
-    assert not validate_rules(_rules_input(all_day="", mode=mode), missed_enabled=True)
+@pytest.mark.parametrize("mode", [IGNORE, "ignore"])
+@pytest.mark.parametrize("reminders", ["garbage", "", None, "-15 | x", "bad\n-5 | x"])
+@pytest.mark.parametrize("missed_enabled", [True, False])
+def test_validate_timed_ignored_skips_parsing_and_the_start_rule(
+    mode: Any, reminders: Any, missed_enabled: bool
+) -> None:
+    """When timed events are ignored, the field is neither parsed nor held to the missed-start rule."""
+    assert not validate_timed(_timed_input(reminders, mode), missed_enabled)
 
 
-def test_validate_rules_all_day_string_mode_is_notify() -> None:
-    """The mode may be the plain string stored in the entry."""
-    errors = validate_rules(_rules_input(all_day="", mode="notify"), missed_enabled=True)
-
-    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
+def test_validate_timed_ignored_without_the_field() -> None:
+    """The reminders field may be absent altogether when timed events are ignored."""
+    assert not validate_timed({CONF_TIMED_MODE: "ignore"}, missed_enabled=True)
 
 
-def test_validate_rules_empty_timed_field() -> None:
+@pytest.mark.parametrize("reminders", ["", None])
+def test_validate_timed_empty_field_when_notified(reminders: Any) -> None:
     """An empty or absent timed field is a single ``no_reminders`` error (no missed error on top)."""
     expected = [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
 
-    assert validate_rules(_rules_input(reminders=""), missed_enabled=True) == expected
-    assert validate_rules({CONF_ALL_DAY_MODE: "ignore"}, missed_enabled=True) == expected
-    assert validate_rules({CONF_REMINDERS: None, CONF_ALL_DAY_MODE: "ignore"}, missed_enabled=True) == expected
+    assert validate_timed(_timed_input(reminders), missed_enabled=True) == expected
+    assert validate_timed({CONF_TIMED_MODE: "notify"}, missed_enabled=True) == expected
 
 
-def test_validate_rules_mode_defaults_to_notify() -> None:
-    """Without a mode the default (notify) applies, so the all-day field is checked."""
-    errors = validate_rules({CONF_REMINDERS: TIMED}, missed_enabled=False)
-
-    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
+def test_validate_timed_mode_defaults_to_notify() -> None:
+    """Without a mode the default (notify) applies, so the field is checked."""
+    assert validate_timed({CONF_REMINDERS: ""}, missed_enabled=True) == [FieldError(CONF_REMINDERS, ERROR_NO_REMINDERS)]
 
 
-def test_validate_rules_line_errors_are_reported_per_field() -> None:
-    """Line errors of both fields are returned, alongside the missed rule of the valid lines."""
-    errors = validate_rules(_rules_input(reminders="bad\n-5 | x", all_day="99 | x"), missed_enabled=True)
+def test_validate_timed_line_errors_come_with_the_missed_rule() -> None:
+    """Line errors are returned alongside the missed rule of the valid lines."""
+    errors = validate_timed(_timed_input("bad\n-5 | x"), missed_enabled=True)
 
     assert [(error.field, error.code) for error in errors] == [
         (CONF_REMINDERS, ERROR_INVALID_LINE),
         (CONF_REMINDERS, ERROR_MISSED_REQUIRES_START),
-        (CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS),
     ]
 
 
 @pytest.mark.parametrize("start", ["0", "0min", "0h", "0d", "+0", "-0", "0j", "0h0", "0 min"])
-def test_validate_rules_missed_start_in_any_notation(start: str) -> None:
+def test_validate_timed_missed_start_in_any_notation(start: str) -> None:
     """The start step is the offset 0, however it is written."""
-    assert not validate_rules(_rules_input(reminders=f"-15min | before\n{start} | start"), missed_enabled=True)
-
-
-@pytest.mark.parametrize("day_zero", ["0", "0d", "0j", "0 D", "+0"])
-def test_validate_rules_missed_day_zero_in_any_notation(day_zero: str) -> None:
-    """The all-day start step is 0 days, however it is written."""
-    assert not validate_rules(_rules_input(all_day=f"1d | tomorrow\n{day_zero} | today"), missed_enabled=True)
+    assert not validate_timed(_timed_input(f"-15min | before\n{start} | start"), missed_enabled=True)
 
 
 @pytest.mark.parametrize("reminders", ["15min | x", "1h | x", "-1d | x"])
-def test_validate_rules_missed_requires_start_with_durations(reminders: str) -> None:
+def test_validate_timed_missed_requires_start_with_durations(reminders: str) -> None:
     """A duration that is not zero does not satisfy the start requirement."""
-    errors = validate_rules(_rules_input(reminders=reminders), missed_enabled=True)
+    errors = validate_timed(_timed_input(reminders), missed_enabled=True)
 
     assert errors == [FieldError(CONF_REMINDERS, ERROR_MISSED_REQUIRES_START)]
 
 
-@pytest.mark.parametrize("left", ["2h", "5min", "1d2h"])
-def test_validate_rules_all_day_refuses_hours_and_minutes(left: str) -> None:
-    """Hours and minutes are an invalid line in the all-day field, and they do not count as the day-zero rule."""
-    errors = validate_rules(_rules_input(all_day=f"{left} | x"), missed_enabled=True)
-
-    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": f"{left} | x"})]
-
-
-def test_validate_rules_duration_errors_use_the_readable_value() -> None:
+def test_validate_timed_duration_errors_use_the_readable_value() -> None:
     """Out-of-bounds and duplicate offsets are shown in the notation of the form."""
-    errors = validate_rules(_rules_input(reminders="8d | a\n0 | b\n0h | c"), missed_enabled=True)
+    errors = validate_timed(_timed_input("8d | a\n0 | b\n0h | c"), missed_enabled=True)
 
     assert errors == [
         FieldError(CONF_REMINDERS, ERROR_INVALID_OFFSET, {"value": "8d"}),
         FieldError(CONF_REMINDERS, ERROR_DUPLICATE_OFFSET, {"value": "0"}),
     ]
+
+
+@pytest.mark.parametrize("timed_mode", [NOTIFY, IGNORE])
+@pytest.mark.parametrize("missed_enabled", [True, False])
+def test_validate_all_day_ok(timed_mode: KindMode, missed_enabled: bool) -> None:
+    """Rules with a day-zero step are valid, whatever the mode of the timed events."""
+    assert not validate_all_day(_all_day_input(), missed_enabled, timed_mode)
+
+
+@pytest.mark.parametrize("timed_mode", [NOTIFY, IGNORE])
+def test_validate_all_day_missed_requires_day_zero(timed_mode: KindMode) -> None:
+    """With notices enabled and all-day events notified, a rule at 0 days is required."""
+    errors = validate_all_day(_all_day_input("2 | in two\n1 | tomorrow"), missed_enabled=True, timed_mode=timed_mode)
+
+    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0)]
+
+
+def test_validate_all_day_missed_disabled_needs_no_day_zero() -> None:
+    """Without notices, no entry is required at 0 days."""
+    assert not validate_all_day(_all_day_input("1 | x"), missed_enabled=False, timed_mode=NOTIFY)
+
+
+@pytest.mark.parametrize("mode", [IGNORE, "ignore"])
+@pytest.mark.parametrize("all_day", ["garbage", "", None, "1 | x", "99 | x"])
+def test_validate_all_day_ignored_skips_parsing_and_the_day_zero_rule(mode: Any, all_day: Any) -> None:
+    """When all-day events are ignored (timed ones notified), the field is neither parsed nor checked."""
+    assert not validate_all_day(_all_day_input(all_day, mode), missed_enabled=True, timed_mode=NOTIFY)
+
+
+@pytest.mark.parametrize("mode", [IGNORE, "ignore"])
+@pytest.mark.parametrize("all_day", ["garbage", "", None, ALL_DAY])
+@pytest.mark.parametrize("missed_enabled", [True, False])
+def test_validate_all_day_both_ignored_is_nothing_to_notify(mode: Any, all_day: Any, missed_enabled: bool) -> None:
+    """Ignoring both kinds is refused on the mode field of the all-day page, and only the mode is reported."""
+    errors = validate_all_day(_all_day_input(all_day, mode), missed_enabled, IGNORE)
+
+    assert errors == [FieldError(CONF_ALL_DAY_MODE, ERROR_NOTHING_TO_NOTIFY)]
+
+
+def test_validate_timed_ignoring_timed_alone_is_not_an_error() -> None:
+    """``nothing_to_notify`` belongs to the all-day page: the timed page, alone, never reports it."""
+    assert not validate_timed(_timed_input(None, IGNORE), missed_enabled=True)
+
+
+def test_validate_all_day_all_day_notified_with_timed_ignored_is_valid() -> None:
+    """Notifying all-day events is enough when timed events are ignored."""
+    assert not validate_all_day(_all_day_input(), missed_enabled=True, timed_mode=IGNORE)
+
+
+def test_validate_all_day_empty_field_when_notified() -> None:
+    """An empty all-day field is a single ``no_reminders`` error when all-day events are notified."""
+    expected = [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
+
+    assert validate_all_day(_all_day_input(""), missed_enabled=True, timed_mode=NOTIFY) == expected
+    assert validate_all_day(_all_day_input(None), missed_enabled=True, timed_mode=NOTIFY) == expected
+
+
+def test_validate_all_day_mode_defaults_to_notify() -> None:
+    """Without a mode the default (notify) applies, so the all-day field is checked."""
+    errors = validate_all_day({CONF_ALL_DAY_REMINDERS: ""}, missed_enabled=False, timed_mode=IGNORE)
+
+    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
+
+
+def test_validate_all_day_string_mode_is_notify() -> None:
+    """The mode may be the plain string stored in the entry."""
+    errors = validate_all_day(_all_day_input("", "notify"), missed_enabled=True, timed_mode=NOTIFY)
+
+    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_NO_REMINDERS)]
+
+
+def test_validate_all_day_line_errors_come_with_the_missed_rule() -> None:
+    """Line errors are returned, alongside the missed rule of the valid lines."""
+    errors = validate_all_day(_all_day_input("99 | x\n2 | y"), missed_enabled=True, timed_mode=NOTIFY)
+
+    assert [(error.field, error.code) for error in errors] == [
+        (CONF_ALL_DAY_REMINDERS, ERROR_INVALID_DAYS),
+        (CONF_ALL_DAY_REMINDERS, ERROR_MISSED_REQUIRES_DAY0),
+    ]
+
+
+@pytest.mark.parametrize("day_zero", ["0", "0d", "0j", "0 D", "+0"])
+def test_validate_all_day_missed_day_zero_in_any_notation(day_zero: str) -> None:
+    """The all-day start step is 0 days, however it is written."""
+    assert not validate_all_day(
+        _all_day_input(f"1d | tomorrow\n{day_zero} | today"), missed_enabled=True, timed_mode=NOTIFY
+    )
+
+
+@pytest.mark.parametrize("left", ["2h", "5min", "1d2h"])
+def test_validate_all_day_refuses_hours_and_minutes(left: str) -> None:
+    """Hours and minutes are an invalid line in the all-day field, and they do not count as the day-zero rule."""
+    errors = validate_all_day(_all_day_input(f"{left} | x"), missed_enabled=True, timed_mode=NOTIFY)
+
+    assert errors == [FieldError(CONF_ALL_DAY_REMINDERS, ERROR_INVALID_LINE, {"line": f"{left} | x"})]
 
 
 # --- validate_texts --------------------------------------------------------------------------------------------------
