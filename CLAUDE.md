@@ -94,3 +94,12 @@ Pure logic (`planner`, `catchup`, `models`, `const`) must import nothing from `h
 ## Owner decision on the bounds of reminders
 
 - Reminders are bounded to 7 days on both sides: timed offsets from -7 days to +7 days (`OFFSET_MIN` -10080, `OFFSET_MAX` 10080 minutes, was -40320), all-day reminders from 0 to 7 days before (`DAYS_MAX` 7, was 60). Out of bounds keeps `invalid_offset` / `invalid_days`. The 7-day look-back cap after an outage is unchanged.
+
+## Owner decisions on the options flow (second round after PR #1)
+
+- Expiry durations are typed as text, like the reminders: `expiry` and `missed_expiry` accept `15min`, `2h`, `1d`, `1h30`, `1j` (same parser as the reminders, `j` = `d`). A bare number is **refused** in these two fields (a unit is required). Negative or signed values are refused. Bounds: 6 minutes to 7 days (the former 0.1 h to 168 h). New error code `invalid_duration` for an unreadable text or a bare number; `invalid_expiry` stays for out of bounds.
+- Storage (design choice, internal): integer minutes under `expiry_minutes` and `missed_expiry_minutes` (defaults 30 and 1440), displayed with the compact formatter (`30min`, `1d`). The former keys `expiry_hours` / `missed_expiry_hours` are dropped without migration (nothing released); an old stored value is ignored and the default applies.
+- The reminders step is split in two pages: step `reminders` titled "Reminders - Timed events" (fields: `timed_mode` notify/ignore, `timed_ignored_log` boolean, `reminders`) and a new step `all_day` titled "Reminders - All-day events" (fields: `all_day_mode`, `all_day_ignored_log`, `all_day_time`, `all_day_reminders`). Order of the options flow: general, timed, all-day, texts (last step). `all_day_time` moves to the all-day page.
+- Each page asks whether to ignore that kind of event (`notify` default, `ignore`). If ignored, the reminders field of that page is not required (stored only if it parses, as the all-day field already behaves) and the optional boolean "log ignored events" (default false) decides whether such an event is logged when detected.
+- Logging of ignored events: level info, once per event (by event key) per Home Assistant run (in-memory set), with the event title, start and kind (timed / all-day); never the recipients.
+- Both kinds ignored is refused (`nothing_to_notify`). The missed-notice requirement (an entry at 0) applies only to the kinds that are notified.
