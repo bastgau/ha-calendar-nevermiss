@@ -1,4 +1,4 @@
-"""Tests of the config flow (one step) and of the options flow (four steps)."""
+"""Tests of the config flow (one step) and of the options flow (a menu, five pages and a result menu)."""
 
 # pylint: disable=protected-access,too-many-arguments,too-many-positional-arguments
 
@@ -6,7 +6,13 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from custom_components.calendar_nevermiss.config_flow import NeverMissOptionsFlow
-from custom_components.calendar_nevermiss.const import DEFAULT_ALL_DAY_TIME, DOMAIN
+from custom_components.calendar_nevermiss.const import (
+    DEFAULT_ALL_DAY_TIME,
+    DOMAIN,
+    EVENT_EXPIRED,
+    EVENT_FAILED,
+    EVENT_SENT,
+)
 from custom_components.calendar_nevermiss.models import MissedNotice, NotifierState, default_options, event_key
 from custom_components.calendar_nevermiss.store import storage_key
 from freezegun.api import FrozenDateTimeFactory
@@ -32,6 +38,7 @@ from .ha_helpers import (
     advance,
     make_entry,
     prefill_store,
+    record_events,
     setup_entry,
     setup_notifier,
 )
@@ -1834,7 +1841,7 @@ async def test_options_reload_keeps_the_queue(
 
 # --- the options flow is a menu ---------------------------------------------------------------------------------------
 
-MENU_OPTIONS = ["general", "reminders", "all_day", "texts", "save"]
+MENU_OPTIONS = ["general", "reminders", "all_day", "texts", "test", "save"]
 # A change on each page, and the stored options it ends up in.
 PAGE_CHANGES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "general": ({**GENERAL, "group": True}, {"group": True}),
@@ -1852,10 +1859,10 @@ def _field_names(result: Any) -> set[str]:
     return {str(marker) for marker in result["data_schema"].schema}
 
 
-async def test_options_flow_starts_on_a_menu_with_the_five_options(
+async def test_options_flow_starts_on_a_menu_with_the_six_options(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """The options flow opens on the menu ``init``: no field, no error, five options in the order of the flow."""
+    """The options flow opens on the menu ``init``: no field, no error, six options in the order of the flow."""
     freezer.move_to(T_EARLY)
     await setup_entry(hass, make_entry())
 
@@ -2580,3 +2587,383 @@ async def test_options_missed_on_after_unticking_the_start_box_is_refused_on_the
     assert refused["errors"] == {"missed_enabled": "missed_requires_zero_reminders"}
     menu = await _step(hass, refused, {**GENERAL, "missed_enabled": False})
     assert menu["type"] is FlowResultType.MENU
+
+
+# --- the "Test a reminder" page ---------------------------------------------------------------------------------------
+
+DEFAULT_CHOICES = ["o-15", "o0", "d1", "d0", "missed", "back"]
+BOTH = {"recipients": ["alice", "bob"], "fallback_recipients": ["backup"]}
+
+
+def _choices(result: Any) -> list[tuple[str, str]]:
+    """Return the ``(value, label)`` pairs of the dropdown of the test form."""
+    options = _serialised(result)["reminder"]["selector"]["select"]["options"]
+    return [(option["value"], option["label"]) for option in options]
+
+
+async def _open_test(hass: HomeAssistant, entry_id: str = ENTRY_ID) -> Any:
+    """Open the options flow and choose the test page: its form."""
+    form = await _pick(hass, await _menu(hass, entry_id), "test")
+    assert form["type"] is FlowResultType.FORM
+    assert form["step_id"] == "test"
+    return form
+
+
+async def _run_test(hass: HomeAssistant, form: Any, value: str) -> Any:
+    """Submit the test form with a choice."""
+    return await _step(hass, form, {"reminder": value})
+
+
+def _label(language: str, key: str, duration: str = "") -> str:
+    """Return a word of the test page as written in a translation file."""
+    return load_common(language)[key].replace("{duration}", duration)
+
+
+async def test_options_test_form_is_a_single_dropdown_of_the_reminders_then_back(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The form has one required dropdown (single, no free typing) with the reminders in order, then "back"."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    form = await _open_test(hass)
+
+    assert form["last_step"] is False
+    assert not form.get("errors")
+    assert _field_names(form) == {"reminder"}
+    field = _serialised(form)["reminder"]
+    assert field["required"] is True
+    config = field["selector"]["select"]
+    assert config["mode"] == "dropdown"
+    assert not config["multiple"]
+    assert not config["custom_value"]
+    assert _choices(form) == [
+        ("o-15", _label("en", "test_label_timed_before", "15min")),
+        ("o0", _label("en", "test_label_timed_start")),
+        ("d1", _label("en", "test_label_all_day_before", "1d")),
+        ("d0", _label("en", "test_label_all_day_same_day")),
+        ("missed", _label("en", "test_label_missed")),
+        ("back", _label("en", "test_label_back")),
+    ]
+    assert [value for value, _label_text in _choices(form)] == DEFAULT_CHOICES
+
+
+async def test_options_test_form_is_in_the_language_of_home_assistant(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """With Home Assistant in French the labels are those of ``fr.json``."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+    hass.config.language = "fr"
+
+    form = await _open_test(hass)
+
+    assert _choices(form) == [
+        ("o-15", _label("fr", "test_label_timed_before", "15min")),
+        ("o0", _label("fr", "test_label_timed_start")),
+        ("d1", _label("fr", "test_label_all_day_before", "1d")),
+        ("d0", _label("fr", "test_label_all_day_same_day")),
+        ("missed", _label("fr", "test_label_missed")),
+        ("back", _label("fr", "test_label_back")),
+    ]
+
+
+async def test_options_test_form_labels_after_and_long_durations(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A reminder after the start and a long one are labelled with the compact duration of the lists."""
+    freezer.move_to(T_EARLY)
+    rules = [{"offset": -1560, "text": "a"}, {"offset": 0, "text": "b"}, {"offset": 245, "text": "c"}]
+    await setup_entry(hass, make_entry({"reminders": rules, "all_day_reminders": [{"days": 2, "text": "d"}]}))
+
+    form = await _open_test(hass)
+
+    assert _choices(form)[:4] == [
+        ("o-1560", _label("en", "test_label_timed_before", "1d2h")),
+        ("o0", _label("en", "test_label_timed_start")),
+        ("o245", _label("en", "test_label_timed_after", "4h05")),
+        ("d2", _label("en", "test_label_all_day_before", "2d")),
+    ]
+
+
+async def test_options_test_back_returns_to_the_menu_and_sends_nothing(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The last choice goes back to the main menu; no service is called."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry(BOTH))
+
+    menu = await _run_test(hass, await _open_test(hass), "back")
+
+    assert menu["type"] is FlowResultType.MENU
+    assert menu["step_id"] == "init"
+    assert menu["menu_options"] == MENU_OPTIONS
+    assert not notify.messages
+
+
+async def test_options_test_refuses_a_value_that_is_not_offered(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The dropdown has no free typing: another value never reaches the step."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    with pytest.raises(InvalidData):
+        await _run_test(hass, await _open_test(hass), "o-99")
+
+    assert not notify.messages
+
+
+async def test_options_test_a_reminder_goes_to_the_recipients_only_and_shows_the_result(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A reminder is rendered with the fictitious event and sent once to each recipient, never to a fallback."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry(BOTH))
+
+    result = await _run_test(hass, await _open_test(hass), "o-15")
+
+    assert [(m.service, m.title, m.message) for m in notify.messages] == [
+        ("alice", "Family", "before Test event"),
+        ("bob", "Family", "before Test event"),
+    ]
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "test_result"
+    assert result["menu_options"] == ["test", "init"]
+    assert result["description_placeholders"] == {
+        "reminder": _label("en", "test_label_timed_before", "15min"),
+        "results": "- `alice`: ok\n- `bob`: ok",
+    }
+
+
+async def test_options_test_the_fictitious_event_is_due_now(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The text is rendered with the markers of an event placed so that the reminder is due at this very minute."""
+    freezer.move_to("2027-03-10 07:30:42+00:00")
+    text = "{status} {minutes_until} {minutes_ago} {event_start}"
+    await setup_entry(hass, make_entry({"reminders": [{"offset": -15, "text": text}, {"offset": 0, "text": text}]}))
+
+    await _run_test(hass, await _open_test(hass), "o-15")
+
+    assert [m.message for m in notify.messages] == ["future 15 0 2027-03-10 08:45"]
+
+
+async def test_options_test_a_failing_and_an_unregistered_service_show_their_error(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """One line per service, in order: ``ok`` or the error; one failure does not stop the others."""
+    freezer.move_to(T_EARLY)
+    notify.failing["bob"] = "boom"
+    await setup_entry(hass, make_entry({"recipients": ["alice", "bob", "gone", "carol"]}))
+
+    result = await _run_test(hass, await _open_test(hass), "o0")
+
+    assert result["description_placeholders"]["results"].splitlines() == [
+        "- `alice`: ok",
+        "- `bob`: HomeAssistantError: boom",
+        "- `gone`: Service notify.gone not found",
+        "- `carol`: ok",
+    ]
+    assert [m.service for m in notify.messages] == ["alice", "carol"]
+
+
+async def test_options_test_the_missed_notice_reaches_recipients_and_fallbacks_with_missed_by(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Each recipient gets its own notice, each fallback one naming every recipient."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry(BOTH))
+
+    result = await _run_test(hass, await _open_test(hass), "missed")
+
+    assert [(m.service, m.title, m.message) for m in notify.messages] == [
+        ("alice", "Family", "missed Test event by alice"),
+        ("bob", "Family", "missed Test event by bob"),
+        ("backup", "Family", "missed Test event by alice, bob"),
+    ]
+    assert result["description_placeholders"]["reminder"] == _label("en", "test_label_missed")
+    assert result["description_placeholders"]["results"] == "- `alice`: ok\n- `bob`: ok\n- `backup`: ok"
+
+
+async def test_options_test_result_menu_leads_to_another_test_or_back_to_the_menu(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The "Test another" option shows the form again, pre-filled with the reminder just tested; "back" the main menu."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+    result = await _run_test(hass, await _open_test(hass), "d1")
+
+    again = await _pick(hass, result, "test")
+
+    assert again["type"] is FlowResultType.FORM
+    assert again["step_id"] == "test"
+    assert _suggested(again) == {"reminder": "d1"}
+    second = await _run_test(hass, again, "o0")
+    assert second["step_id"] == "test_result"
+    assert second["description_placeholders"]["reminder"] == _label("en", "test_label_timed_start")
+    menu = await _pick(hass, second, "init")
+    assert menu["type"] is FlowResultType.MENU
+    assert menu["step_id"] == "init"
+    assert menu["menu_options"] == MENU_OPTIONS
+    assert len(notify.messages) == 2
+
+
+async def test_options_test_form_suggests_the_first_reminder_then_the_last_tested_one_while_offered(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """First visit: the first choice; after a test: that reminder; once it is no longer offered: the first one again."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+    form = await _open_test(hass)
+    assert _suggested(form) == {"reminder": "o-15"}
+
+    result = await _run_test(hass, form, "missed")
+    menu = await _pick(hass, result, "init")
+    assert _suggested(await _pick(hass, menu, "test")) == {"reminder": "missed"}
+
+    # The reminder tested last stops being offered (missed notices off on the general page).
+    menu = await _step(hass, await _pick(hass, await _menu(hass), "general"), {**GENERAL, "missed_enabled": False})
+    form = await _pick(hass, menu, "test")
+    assert "missed" not in [value for value, _text in _choices(form)]
+    assert _suggested(form) == {"reminder": "o-15"}
+
+
+async def test_options_test_back_is_the_only_choice_when_nothing_can_be_tested(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """With both kinds ignored in the entry, the dropdown has only "back", which is suggested."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"timed_mode": "ignore", "all_day_mode": "ignore", "missed_enabled": False}))
+
+    form = await _open_test(hass)
+
+    assert [value for value, _text in _choices(form)] == ["back"]
+    assert _suggested(form) == {"reminder": "back"}
+
+
+async def test_options_test_uses_the_values_of_the_flow_even_when_not_saved(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """An edited text, edited recipients and an ignored kind are used by the test; the entry is untouched."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    before = dict(entry.options)
+    menu = await _menu(hass)
+    menu = await _step(
+        hass, await _pick(hass, menu, "reminders"), {**TIMED, "reminders": timed_items(("-15", "NEW {event_name}"))}
+    )
+    menu = await _step(hass, await _pick(hass, menu, "general"), {**GENERAL, "recipients": ["carol"]})
+
+    result = await _run_test(hass, await _pick(hass, menu, "test"), "o-15")
+
+    assert [(m.service, m.message) for m in notify.messages] == [("carol", "NEW Test event")]
+    assert result["description_placeholders"]["results"] == "- `carol`: ok"
+    assert dict(entry.options) == before
+
+    menu = await _pick(hass, result, "init")
+    menu = await _step(hass, await _pick(hass, menu, "reminders"), {**TIMED, "timed_mode": "ignore"})
+    menu = await _step(hass, await _pick(hass, menu, "general"), {**GENERAL, "missed_enabled": False})
+    form = await _pick(hass, menu, "test")
+    assert [value for value, _text in _choices(form)] == ["d1", "d0", "back"]
+
+
+async def test_options_test_leaves_nothing_behind_and_a_later_save_changes_nothing(  # pylint: disable=too-many-locals
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    hass_storage: dict[str, Any],
+) -> None:
+    """No queue, ledger, stored file or bus event is touched; saving afterwards writes and reloads nothing."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    await _finish(hass)  # the options in their stored form, as the existing "nothing changed" test does
+    coordinator = entry.runtime_data
+    sent, failed, expired = (record_events(hass, event) for event in (EVENT_SENT, EVENT_FAILED, EVENT_EXPIRED))
+    state, stored, options = coordinator.state.to_dict(), repr(hass_storage), dict(entry.options)
+    reads = calendar.calls
+
+    menu = await _menu(hass)
+    for value in ("o-15", "missed", "d0"):
+        result = await _run_test(hass, await _pick(hass, menu, "test"), value)
+        menu = await _pick(hass, result, "init")
+    done = await _save(hass, menu)
+
+    assert [m.message for m in notify.messages] == [
+        "before Test event",
+        "missed Test event by alice",
+        "today Test event",
+    ]
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entry.options) == options
+    assert entry.runtime_data is coordinator
+    assert coordinator.state.to_dict() == state
+    assert repr(hass_storage) == stored
+    assert calendar.calls == reads
+    await hass.async_block_till_done()
+    assert not sent
+    assert not failed
+    assert not expired
+
+
+async def test_options_test_works_when_the_entry_is_not_loaded(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The page needs no coordinator: an entry never set up can test a reminder."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    assert entry.state is ConfigEntryState.NOT_LOADED
+
+    result = await _run_test(hass, await _open_test(hass), "o0")
+
+    assert result["step_id"] == "test_result"
+    assert [(m.service, m.message) for m in notify.messages] == [("alice", "start Test event")]
+
+
+async def test_options_test_with_nobody_to_send_to_is_an_error_on_the_form(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """An entry edited by hand without recipients: ``no_recipients`` on the form, and nothing is sent."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"recipients": []}))
+
+    refused = await _run_test(hass, await _open_test(hass), "o-15")
+
+    assert refused["type"] is FlowResultType.FORM
+    assert refused["step_id"] == "test"
+    assert refused["errors"] == {"base": "no_recipients"}
+    assert _suggested(refused) == {"reminder": "o-15"}
+    assert not notify.messages
+
+
+async def test_options_test_missed_without_recipients_still_reaches_the_fallbacks(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The error is only for "nobody at all": a fallback alone gets the missed notice."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"recipients": [], "fallback_recipients": ["backup"]}))
+
+    result = await _run_test(hass, await _open_test(hass), "missed")
+
+    assert [(m.service, m.message) for m in notify.messages] == [("backup", "missed Test event by ")]
+    assert result["step_id"] == "test_result"
+
+
+async def test_options_test_result_without_a_report_shows_the_test_form(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The result menu is never offered before a test; reached directly it falls back on the form."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+    await _menu(hass)
+    flow = next(iter(hass.config_entries.options._progress.values()))  # pylint: disable=protected-access
+    assert isinstance(flow, NeverMissOptionsFlow)
+
+    result = await flow.async_step_test_result()
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "test"
