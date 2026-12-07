@@ -12,14 +12,13 @@ from dataclasses import dataclass
 import logging
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import ATTR_FRIENDLY_NAME
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_utc_time_change
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .calendar_reader import CalendarReadError, async_read_events
+from .calendar_reader import CalendarReadError, async_read_events, calendar_name as read_calendar_name
 from .catchup import (
     Delivery,
     Transition,
@@ -40,7 +39,7 @@ from .const import (
     MESSAGE_MAX_LEN,
 )
 from .planner import build_steps, choose_text, event_status, ignored_events, read_window
-from .sender import async_send
+from .sender import async_send, async_send_each
 from .templates import build_context, render, render_message, render_title, truncate
 
 if TYPE_CHECKING:
@@ -445,9 +444,9 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         by_recipient: dict[str, list[Delivery]] = {}
         for delivery in deliveries:
             by_recipient.setdefault(delivery.recipient, []).append(delivery)
-        calendar_name = self._calendar_name()
+        name = read_calendar_name(self.hass, self._config.calendar_entity_id)
         results = await asyncio.gather(
-            *(self._async_send_all(group, now, tz, calendar_name) for group in by_recipient.values()),
+            *(self._async_send_all(group, now, tz, name) for group in by_recipient.values()),
             return_exceptions=True,
         )
         transitions: list[Transition] = []
@@ -537,21 +536,6 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             return None
         title = render_title(self._config.title_text, title_context)
         return title, truncate("\n".join(lines), MESSAGE_MAX_LEN)
-
-    def _calendar_name(self) -> str:
-        """Return the name of the calendar for the ``{calendar_name}`` marker.
-
-        Returns:
-            str: The friendly name of the calendar entity, else its entity id.
-
-        """
-        entity_id = self._config.calendar_entity_id
-        state = self.hass.states.get(entity_id)
-        if state is not None:
-            name = state.attributes.get(ATTR_FRIENDLY_NAME)
-            if isinstance(name, str) and name:
-                return name
-        return entity_id
 
     def _fire_events(self, transitions: list[Transition]) -> None:
         """Fire the bus events of a pass; the other transitions are only logged.
@@ -690,12 +674,8 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             dict[str, str]: For each service name, ``ok`` or the error.
 
         """
-        context = {"calendar_name": self._calendar_name()}
+        context = {"calendar_name": read_calendar_name(self.hass, self._config.calendar_entity_id)}
         title = render_title(self._defaults.test_title, context)
         message = render_message(self._defaults.test_message, context)
-        recipients = list(dict.fromkeys((*self._config.recipients, *self._config.fallback_recipients)))
-        results = await asyncio.gather(*(async_send(self.hass, name, title, message) for name in recipients))
-        return {
-            name: "ok" if result.ok else (result.error or "Unknown error")
-            for name, result in zip(recipients, results, strict=True)
-        }
+        targets = dict.fromkeys((*self._config.recipients, *self._config.fallback_recipients))
+        return await async_send_each(self.hass, [(name, title, message) for name in targets])
