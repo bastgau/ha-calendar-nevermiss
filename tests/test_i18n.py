@@ -8,11 +8,17 @@ from custom_components.calendar_nevermiss import i18n
 from custom_components.calendar_nevermiss.const import (
     DEFAULT_TEXT_KEYS,
     DOMAIN,
+    DURATION_PLACEHOLDER,
     MISSING_TEXT_FALLBACK,
+    TEST_LABEL_KEYS,
     TK_MISSED,
+    TK_TEST_EVENT_NAME,
+    TK_TEST_LABEL_ALL_DAY_BEFORE,
+    TK_TEST_LABEL_TIMED_AFTER,
+    TK_TEST_LABEL_TIMED_BEFORE,
 )
-from custom_components.calendar_nevermiss.i18n import async_load_default_texts
-from custom_components.calendar_nevermiss.models import DefaultTexts
+from custom_components.calendar_nevermiss.i18n import async_load_default_texts, async_load_sample_labels
+from custom_components.calendar_nevermiss.models import DefaultTexts, SampleLabels
 from custom_components.calendar_nevermiss.templates import MISSED_MARKERS, TemplateError, validate_template
 import pytest
 
@@ -126,8 +132,8 @@ async def test_load_asks_for_the_common_category(hass: HomeAssistant) -> None:
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
 def test_every_key_is_in_every_file(name: str) -> None:
-    """``en.json`` and ``fr.json`` hold every default text key under ``common``, and only those."""
-    assert set(load_common(name)) == set(DEFAULT_TEXT_KEYS)
+    """``en.json`` and ``fr.json`` hold every default text key and every test-page word under ``common``, only those."""
+    assert set(load_common(name)) == {*DEFAULT_TEXT_KEYS, *TEST_LABEL_KEYS}
     assert all(load_common(name)[key].strip() for key in DEFAULT_TEXT_KEYS)
 
 
@@ -153,4 +159,99 @@ def test_missed_text_needs_the_missed_markers() -> None:
 @pytest.mark.parametrize("key", DEFAULT_TEXT_KEYS)
 def test_placeholders_are_identical_in_fr_and_en(key: str) -> None:
     """A translation never loses or invents a placeholder."""
+    assert sorted(PLACEHOLDER.findall(load_common("fr")[key])) == sorted(PLACEHOLDER.findall(load_common("en")[key]))
+
+
+# --- the words of the "Test a reminder" page ---------------------------------------------------------------------------
+
+LABEL_FIELDS = {
+    "test_event_name": "event_name",
+    "test_label_timed_before": "timed_before",
+    "test_label_timed_start": "timed_start",
+    "test_label_timed_after": "timed_after",
+    "test_label_all_day_before": "all_day_before",
+    "test_label_all_day_same_day": "all_day_same_day",
+    "test_label_missed": "missed",
+    "test_label_back": "back",
+}
+DURATION_KEYS = {TK_TEST_LABEL_TIMED_BEFORE, TK_TEST_LABEL_TIMED_AFTER, TK_TEST_LABEL_ALL_DAY_BEFORE}
+
+
+async def _load_labels(hass: HomeAssistant, language: str) -> SampleLabels:
+    """Load the test-page words with Home Assistant set to a language."""
+    hass.config.language = language
+    return await async_load_sample_labels(hass)
+
+
+async def test_labels_in_french(hass: HomeAssistant) -> None:
+    """French Home Assistant gets the words of ``fr.json``."""
+    labels = await _load_labels(hass, "fr")
+
+    for key, field in LABEL_FIELDS.items():
+        assert getattr(labels, field) == load_common("fr")[key]
+    assert labels.event_name == "Événement de test"
+
+
+async def test_labels_in_english(hass: HomeAssistant) -> None:
+    """English Home Assistant gets the words of ``en.json``."""
+    labels = await _load_labels(hass, "en")
+
+    for key, field in LABEL_FIELDS.items():
+        assert getattr(labels, field) == load_common("en")[key]
+    assert labels.event_name == "Test event"
+
+
+async def test_labels_unknown_language_falls_back_on_english(hass: HomeAssistant) -> None:
+    """A language without a translation file gets English."""
+    assert await _load_labels(hass, "de") == await _load_labels(hass, "en")
+
+
+async def test_labels_asks_for_the_common_category(hass: HomeAssistant) -> None:
+    """The loader is asked for the ``common`` category in the language of Home Assistant."""
+    hass.config.language = "fr"
+    mock = AsyncMock(return_value={})
+
+    with patch.object(i18n.translation, "async_get_translations", mock):
+        await async_load_sample_labels(hass)
+
+    mock.assert_awaited_once_with(hass, "fr", "common", [DOMAIN])
+
+
+async def test_labels_missing_keys_are_the_key_and_warn_once_each(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A word absent from the translations is the key itself, with one warning per key."""
+    flat = {f"component.{DOMAIN}.common.{key}": f"text {key}" for key in TEST_LABEL_KEYS}
+    del flat[f"component.{DOMAIN}.common.{TK_TEST_EVENT_NAME}"]
+    del flat[f"component.{DOMAIN}.common.test_label_back"]
+
+    with (
+        patch.object(i18n.translation, "async_get_translations", AsyncMock(return_value=flat)),
+        caplog.at_level(logging.WARNING, logger=i18n.__name__),
+    ):
+        labels = await async_load_sample_labels(hass)
+
+    assert labels.event_name == TK_TEST_EVENT_NAME
+    assert labels.back == "test_label_back"
+    assert labels.missed == "text test_label_missed"
+    warnings = [record.getMessage() for record in caplog.records]
+    assert len(warnings) == 2
+    assert any(TK_TEST_EVENT_NAME in message for message in warnings)
+    assert any("test_label_back" in message for message in warnings)
+
+
+@pytest.mark.parametrize("name", TRANSLATIONS)
+def test_duration_is_in_exactly_three_labels(name: str) -> None:
+    """``{duration}`` is in the before / after labels and nowhere else; no other placeholder in any word."""
+    common = load_common(name)
+
+    for key in TEST_LABEL_KEYS:
+        found = PLACEHOLDER.findall(common[key])
+        assert found == (["duration"] if key in DURATION_KEYS else []), key
+        assert (DURATION_PLACEHOLDER in common[key]) == (key in DURATION_KEYS)
+
+
+@pytest.mark.parametrize("key", TEST_LABEL_KEYS)
+def test_label_placeholders_are_identical_in_fr_and_en(key: str) -> None:
+    """A translated word never loses or invents a placeholder."""
     assert sorted(PLACEHOLDER.findall(load_common("fr")[key])) == sorted(PLACEHOLDER.findall(load_common("en")[key]))
