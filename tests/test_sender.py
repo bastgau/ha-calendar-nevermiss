@@ -7,7 +7,7 @@ from unittest.mock import patch
 from custom_components.calendar_nevermiss import sender
 from custom_components.calendar_nevermiss.catchup import SendResult
 from custom_components.calendar_nevermiss.const import STATE_MAX_LEN
-from custom_components.calendar_nevermiss.sender import async_send, available_notify_services
+from custom_components.calendar_nevermiss.sender import async_send, async_send_each, available_notify_services
 import pytest
 
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -148,3 +148,81 @@ async def test_available_notify_services_only_excluded(hass: HomeAssistant) -> N
     _register(hass, "send_message")
 
     assert available_notify_services(hass) == []
+
+
+# --- async_send_each --------------------------------------------------------------------------------------------------
+
+
+async def test_send_each_without_a_message_is_empty(hass: HomeAssistant) -> None:
+    """No message, no call, an empty answer."""
+    assert await async_send_each(hass, []) == {}
+
+
+async def test_send_each_answers_ok_or_the_error_in_the_order_of_the_messages(hass: HomeAssistant) -> None:
+    """One entry per service in the order of the messages; a failing service does not stop the other."""
+    calls: list[ServiceCall] = []
+
+    async def failing(call: ServiceCall) -> None:
+        """Fail like a broken integration."""
+        msg = "down"
+        raise HomeAssistantError(msg)
+
+    _register(hass, "alice", calls)
+    _register(hass, "bob", handler=failing)
+
+    results = await async_send_each(hass, [("bob", "T1", "M1"), ("alice", "T2", "M2"), ("ghost", "T3", "M3")])
+
+    assert list(results) == ["bob", "alice", "ghost"]
+    assert results == {
+        "bob": "HomeAssistantError: down",
+        "alice": "ok",
+        "ghost": "Service notify.ghost not found",
+    }
+    assert [dict(call.data) for call in calls] == [{"message": "M2", "title": "T2"}]
+
+
+async def test_send_each_sends_a_service_once_with_its_first_message(hass: HomeAssistant) -> None:
+    """A service met twice is skipped the second time; its position is that of its first message."""
+    calls: list[ServiceCall] = []
+    _register(hass, "alice", calls)
+    _register(hass, "bob", calls)
+
+    results = await async_send_each(hass, [("alice", "T1", "first"), ("bob", "T2", "other"), ("alice", "T3", "second")])
+
+    assert results == {"alice": "ok", "bob": "ok"}
+    assert list(results) == ["alice", "bob"]
+    assert sorted((call.service, call.data["message"]) for call in calls) == [("alice", "first"), ("bob", "other")]
+
+
+async def test_send_each_runs_the_sends_concurrently(hass: HomeAssistant) -> None:
+    """Each handler waits for the other to start: sent one after the other, they would deadlock until the timeout."""
+    started = {"alice": asyncio.Event(), "bob": asyncio.Event()}
+
+    def waiting_for(own: str, other: str) -> Any:
+        """Return a handler that signals its start, then needs the other one to have started."""
+
+        async def handler(call: ServiceCall) -> None:
+            """Signal, then wait for the other service."""
+            started[own].set()
+            async with asyncio.timeout(5):
+                await started[other].wait()
+
+        return handler
+
+    _register(hass, "alice", handler=waiting_for("alice", "bob"))
+    _register(hass, "bob", handler=waiting_for("bob", "alice"))
+
+    results = await async_send_each(hass, [("alice", "T", "M"), ("bob", "T", "M")])
+
+    assert results == {"alice": "ok", "bob": "ok"}
+
+
+@pytest.mark.parametrize("error", [None, ""])
+async def test_send_each_names_a_failure_without_a_message_unknown_error(
+    hass: HomeAssistant, error: str | None
+) -> None:
+    """A failed result with no error text is reported as ``Unknown error``."""
+    with patch.object(sender, "async_send", return_value=SendResult(ok=False, error=error)):
+        results = await async_send_each(hass, [("alice", "T", "M")])
+
+    assert results == {"alice": "Unknown error"}
