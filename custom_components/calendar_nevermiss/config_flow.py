@@ -1,10 +1,10 @@
 """Config flow and options flow of the Calendar NeverMiss integration.
 
 The config flow has one step: the calendar and the recipients; every other option takes its default at setup. The
-options flow opens on a menu of four pages (general, timed events, all-day events, texts) and a save option: each page,
-once valid, keeps its values in the flow and returns to the menu; only save writes the entry. Parsing and validation
-are done by ``validation.py``; this module only adds what needs Home Assistant (the real notify services, the
-selectors, the translations of the default texts).
+options flow opens on a menu of four pages (general, timed events, all-day events, texts), a page to test a reminder
+and a save option: each page, once valid, keeps its values in the flow and returns to the menu; only save writes the
+entry. Parsing and validation are done by ``validation.py`` and the test messages are built by ``sample.py``; this
+module only adds what needs Home Assistant (the real notify services, the selectors, the translations, the sends).
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import dt as dt_util
 
+from .calendar_reader import calendar_name
 from .const import (
     CALENDAR_DOMAIN,
     CONF_ALL_DAY_IGNORED_LOG,
@@ -59,14 +60,17 @@ from .const import (
     FORM_SAME_DAY_TEXT,
     FORM_START_REMINDER,
     FORM_START_TEXT,
+    FORM_TEST_REMINDER,
     ITEM_DAYS,
     ITEM_OFFSET,
     ITEM_TEXT,
+    TEST_CHOICE_BACK,
     KindMode,
 )
-from .i18n import async_load_default_texts
-from .models import DefaultTexts, default_options, service_names, strip_defaults
-from .sender import available_notify_services
+from .i18n import async_load_default_texts, async_load_sample_labels
+from .models import DefaultTexts, NotifierConfig, SampleLabels, default_options, service_names, strip_defaults
+from .sample import sample_choices, sample_messages
+from .sender import async_send_each, available_notify_services
 from .templates import KNOWN_MARKERS
 from .validation import (
     FieldError,
@@ -96,9 +100,12 @@ _STEP_GENERAL: Final = "general"
 _STEP_REMINDERS: Final = "reminders"
 _STEP_ALL_DAY: Final = "all_day"
 _STEP_TEXTS: Final = "texts"
+_STEP_TEST: Final = "test"  # form: the reminder to test
+_STEP_TEST_RESULT: Final = "test_result"  # menu: the result, then test another reminder or back to the menu
 _STEP_SAVE: Final = "save"  # a menu option only, never a form of its own
 # The menu option ids are step ids: choosing one calls async_step_<id>. The labels come from the translations.
-_MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_SAVE)
+_MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_TEST, _STEP_SAVE)
+_TEST_RESULT_OPTIONS: Final = (_STEP_TEST, _STEP_INIT)
 # The fields of the two pages that save may reopen with an error of the cross-page rules.
 _PAGE_FIELDS: Final = {
     _STEP_REMINDERS: frozenset({CONF_TIMED_MODE, FORM_START_REMINDER}),
@@ -233,6 +240,19 @@ def _form_errors(errors: list[FieldError]) -> tuple[dict[str, str], dict[str, st
     return codes, placeholders
 
 
+def _results_text(results: Mapping[str, str]) -> str:
+    """Write the result of a test, one Markdown list line per service.
+
+    Args:
+        results (Mapping[str, str]): ``ok`` or the error, per service, in the order of the sends.
+
+    Returns:
+        str: E.g. ``- `mobile_app_pixel`: ok``; the names in backticks so that Markdown keeps their underscores.
+
+    """
+    return "\n".join(f"- `{name}`: {result}" for name, result in results.items())
+
+
 def _markers_text(markers: frozenset[str]) -> str:
     """Write the markers for a form description.
 
@@ -322,6 +342,9 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         _defaults (DefaultTexts | None): The default texts of the language of Home Assistant, loaded once.
         _current (dict[str, Any]): The options as stored: the defaults, overlaid with what the entry stores.
         _pending (dict[str, Any]): The values of the pages already accepted in this flow, in stored shape.
+        _labels (SampleLabels | None): The words of the test page in the language of Home Assistant, loaded once.
+        _test_choice (str | None): The reminder tested last in this flow.
+        _test_report (dict[str, str] | None): The placeholders of the result menu of the last test.
 
     """
 
@@ -331,6 +354,9 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         self._defaults: DefaultTexts | None = None
         self._current: dict[str, Any] = {}
         self._pending: dict[str, Any] = {}
+        self._labels: SampleLabels | None = None
+        self._test_choice: str | None = None
+        self._test_report: dict[str, str] | None = None
 
     async def _async_defaults(self) -> DefaultTexts:
         """Load the default texts and the stored options, once.
@@ -353,6 +379,42 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         """
         return {**self._current, **self._pending}
 
+    def _known_effective(self, defaults: DefaultTexts) -> dict[str, Any]:
+        """Return the effective options limited to the keys the integration knows.
+
+        Args:
+            defaults (DefaultTexts): The default texts of the language of Home Assistant.
+
+        Returns:
+            dict[str, Any]: The effective options, without the stored keys the integration no longer knows.
+
+        """
+        known = default_options(defaults)
+        return {key: value for key, value in self._effective().items() if key in known}
+
+    def _effective_config(self, defaults: DefaultTexts) -> NotifierConfig:
+        """Return the configuration as set in this flow, saved or not.
+
+        Args:
+            defaults (DefaultTexts): The default texts of the language of Home Assistant.
+
+        Returns:
+            NotifierConfig: The pages accepted in this flow, else what the entry stores, else the defaults.
+
+        """
+        return NotifierConfig.from_entry(self.config_entry.data, self._known_effective(defaults), defaults)
+
+    async def _async_labels(self) -> SampleLabels:
+        """Load the words of the test page, once.
+
+        Returns:
+            SampleLabels: The labels and the name of the fictitious event, in the language of Home Assistant.
+
+        """
+        if self._labels is None:
+            self._labels = await async_load_sample_labels(self.hass)
+        return self._labels
+
     def _missed_enabled(self) -> bool:
         """Tell whether "missed" notices are enabled, as accepted on the general page or else as stored.
 
@@ -363,7 +425,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         return bool(self._effective()[CONF_MISSED_ENABLED])
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Show the menu: the four pages and the save option.
+        """Show the menu: the four pages, the test page and the save option.
 
         Args:
             user_input (dict[str, Any] | None): Unused: Home Assistant never passes input to a menu step.
@@ -749,8 +811,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
 
         """
         defaults = await self._async_defaults()
-        known = default_options(defaults)
-        merged = {key: value for key, value in self._effective().items() if key in known}
+        merged = self._known_effective(defaults)
         found = validate_combination(merged)
         if not found:
             return self.async_create_entry(data=strip_defaults(merged, defaults))
@@ -759,3 +820,93 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         if page == _STEP_REMINDERS:
             return self._reminders_form(self._reminders_suggested(defaults), errors, placeholders)
         return self._all_day_form(self._all_day_suggested(defaults), errors, placeholders)
+
+    async def async_step_test(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose a reminder and send it at once, rendered with a fictitious event; or go back to the menu.
+
+        The values of this flow are used, saved or not. Nothing is recorded: no queue, no ledger, no bus event, no
+        change to the pending values; the coordinator is not needed.
+
+        Args:
+            user_input (dict[str, Any] | None): The submitted choice, or None to show the form.
+
+        Returns:
+            ConfigFlowResult: The form, the result menu after a send, or the main menu.
+
+        """
+        defaults = await self._async_defaults()
+        labels = await self._async_labels()
+        config = self._effective_config(defaults)
+        choices = [*sample_choices(config, labels), (TEST_CHOICE_BACK, labels.back)]
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            value = str(user_input[FORM_TEST_REMINDER])
+            if value == TEST_CHOICE_BACK:
+                return await self.async_step_init()
+            self._test_choice = value
+            messages = sample_messages(
+                value,
+                config,
+                dt_util.utcnow(),
+                dt_util.get_default_time_zone(),
+                calendar_name(self.hass, config.calendar_entity_id),
+                self.hass.config.language,
+                labels.event_name,
+            )
+            if messages:
+                results = await async_send_each(self.hass, [(m.service, m.title, m.message) for m in messages])
+                self._test_report = {"reminder": dict(choices)[value], "results": _results_text(results)}
+                return await self.async_step_test_result()
+            errors = {"base": "no_recipients"}
+        offered = dict(choices)
+        default = self._test_choice if self._test_choice in offered else choices[0][0]
+        return self._test_form(choices, {FORM_TEST_REMINDER: default}, errors)
+
+    def _test_form(
+        self, choices: list[tuple[str, str]], suggested: Mapping[str, Any], errors: dict[str, str]
+    ) -> ConfigFlowResult:
+        """Show the test page.
+
+        Args:
+            choices (list[tuple[str, str]]): The ``(value, label)`` pairs of the dropdown, in order, "back" last.
+            suggested (Mapping[str, Any]): The value to pre-fill.
+            errors (dict[str, str]): The error code per field.
+
+        Returns:
+            ConfigFlowResult: The form of the test page.
+
+        """
+        schema = probatio.Schema(
+            {
+                probatio.Required(FORM_TEST_REMINDER): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[{"value": value, "label": label} for value, label in choices],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id=_STEP_TEST,
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+            last_step=False,
+        )
+
+    async def async_step_test_result(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the result of the last test: test another reminder, or go back to the menu.
+
+        Args:
+            user_input (dict[str, Any] | None): Unused: Home Assistant never passes input to a menu step.
+
+        Returns:
+            ConfigFlowResult: The result menu, or the test page when no test was sent yet.
+
+        """
+        if self._test_report is None:
+            return await self.async_step_test()
+        return self.async_show_menu(
+            step_id=_STEP_TEST_RESULT,
+            menu_options=list(_TEST_RESULT_OPTIONS),
+            description_placeholders=self._test_report,
+        )

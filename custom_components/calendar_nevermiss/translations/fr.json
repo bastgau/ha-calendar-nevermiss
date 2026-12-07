@@ -29,12 +29,13 @@
     "step": {
       "init": {
         "title": "Options du notificateur",
-        "description": "Choisissez une page à modifier. Chaque page revient ici une fois ses valeurs valides. Rien n'est enregistré avant de choisir Enregistrer ; fermer cette fenêtre abandonne les modifications.",
+        "description": "Choisissez une page à modifier. Chaque page revient ici une fois ses valeurs valides. Tester un rappel envoie tout de suite un rappel, avec les valeurs de cette fenêtre, enregistrées ou non. Rien n'est enregistré avant de choisir Enregistrer ; fermer cette fenêtre abandonne les modifications.",
         "menu_options": {
           "general": "Général",
           "reminders": "Rappels - Événements horaires",
           "all_day": "Rappels - Événements de journée entière",
           "texts": "Textes",
+          "test": "Tester un rappel",
           "save": "Enregistrer"
         }
       },
@@ -111,6 +112,24 @@
           "past_text": "Utilisé à la place d'un rappel quand l'événement est déjà terminé.",
           "missed_text": "Envoyé quand le début d'un événement n'a pas pu être notifié."
         }
+      },
+      "test": {
+        "title": "Tester un rappel",
+        "description": "Choisissez un rappel et validez : son message est construit avec un événement fictif placé pour que le rappel soit dû maintenant, et envoyé tout de suite aux destinataires (l'avis manqué aussi aux destinataires de secours). Les valeurs de cette fenêtre sont utilisées, même si elles ne sont pas encore enregistrées. Rien n'est conservé : la file d'attente et l'historique des rappels envoyés ne changent pas. Seuls les rappels des types d'événement notifiés sont proposés.",
+        "data": {
+          "reminder": "Rappel à tester"
+        },
+        "data_description": {
+          "reminder": "Choisissez « Retour au menu, sans envoi » pour quitter cette page sans envoyer."
+        }
+      },
+      "test_result": {
+        "title": "Résultat du test",
+        "description": "Test de « {reminder} » envoyé avec un événement fictif. Résultat par service :\n\n{results}\n\nok signifie que le service a accepté le message, pas qu'il est arrivé sur l'appareil.",
+        "menu_options": {
+          "test": "Tester un autre rappel",
+          "init": "Retour au menu"
+        }
       }
     },
     "error": {
@@ -145,7 +164,15 @@
     "default_past": "L'événement « {event_name} » est terminé.",
     "default_missed": "L'événement « {event_name} » n'a pas pu être notifié à {missed_by}.",
     "test_notification_title": "Calendar NeverMiss",
-    "test_notification_message": "Notification de test pour {calendar_name}."
+    "test_notification_message": "Notification de test pour {calendar_name}.",
+    "test_event_name": "Événement de test",
+    "test_label_timed_before": "Événements horaires : {duration} avant",
+    "test_label_timed_start": "Événements horaires : rappel au début",
+    "test_label_timed_after": "Événements horaires : {duration} après le début",
+    "test_label_all_day_before": "Événements de journée entière : {duration} avant",
+    "test_label_all_day_same_day": "Événements de journée entière : rappel le jour même",
+    "test_label_missed": "Avis manqué",
+    "test_label_back": "Retour au menu, sans envoi"
   },
   "entity": {
     "sensor": {

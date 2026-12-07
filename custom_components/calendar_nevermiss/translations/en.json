@@ -29,12 +29,13 @@
     "step": {
       "init": {
         "title": "Notifier options",
-        "description": "Choose a page to edit. Each page comes back here once its values are valid. Nothing is saved until you choose Save; closing this window discards the changes.",
+        "description": "Choose a page to edit. Each page comes back here once its values are valid. Test a reminder sends one reminder now, with the values of this window, saved or not. Nothing is saved until you choose Save; closing this window discards the changes.",
         "menu_options": {
           "general": "General",
           "reminders": "Reminders - Timed events",
           "all_day": "Reminders - All-day events",
           "texts": "Texts",
+          "test": "Test a reminder",
           "save": "Save"
         }
       },
@@ -111,6 +112,24 @@
           "past_text": "Used instead of a reminder when the event has already ended.",
           "missed_text": "Sent when the start of an event could not be notified."
         }
+      },
+      "test": {
+        "title": "Test a reminder",
+        "description": "Choose a reminder and submit: its message is built with a fictitious event placed so that the reminder is due now, and sent at once to the recipients (the missed notice also to the fallback recipients). The values of this window are used, even when they are not saved yet. Nothing is recorded: the queue and the history of sent reminders do not change. Only the reminders of the kinds of event that are notified are listed.",
+        "data": {
+          "reminder": "Reminder to test"
+        },
+        "data_description": {
+          "reminder": "Choose \"Back to the menu, send nothing\" to leave this page without sending."
+        }
+      },
+      "test_result": {
+        "title": "Test result",
+        "description": "Test of \"{reminder}\" sent with a fictitious event. Result per service:\n\n{results}\n\nok means that the service accepted the message, not that it reached the device.",
+        "menu_options": {
+          "test": "Test another reminder",
+          "init": "Back to the menu"
+        }
       }
     },
     "error": {
@@ -145,7 +164,15 @@
     "default_past": "Event \"{event_name}\" has ended.",
     "default_missed": "Event \"{event_name}\" could not be notified to {missed_by}.",
     "test_notification_title": "Calendar NeverMiss",
-    "test_notification_message": "Test notification for {calendar_name}."
+    "test_notification_message": "Test notification for {calendar_name}.",
+    "test_event_name": "Test event",
+    "test_label_timed_before": "Timed events: {duration} before",
+    "test_label_timed_start": "Timed events: reminder at the start",
+    "test_label_timed_after": "Timed events: {duration} after the start",
+    "test_label_all_day_before": "All-day events: {duration} before",
+    "test_label_all_day_same_day": "All-day events: reminder on the day",
+    "test_label_missed": "Missed notice",
+    "test_label_back": "Back to the menu, send nothing"
   },
   "entity": {
     "sensor": {
