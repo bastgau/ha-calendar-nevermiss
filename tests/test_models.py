@@ -28,6 +28,7 @@ from custom_components.calendar_nevermiss.const import (
     EVENT_FIELD_MAX_LEN,
     MISSING_TEXT_FALLBACK,
     OFFSET_MIN,
+    TEST_LABEL_KEYS,
     KindMode,
     Outcome,
 )
@@ -45,6 +46,7 @@ from custom_components.calendar_nevermiss.models import (
     NotifierState,
     PendingItem,
     ReminderRule,
+    SampleLabels,
     SuccessInfo,
     default_options,
     event_from_response_item,
@@ -145,6 +147,45 @@ def test_default_texts_other_domain_ignored() -> None:
     texts = DefaultTexts.from_translations(_translations(), "other")
 
     assert texts.reminder_start == MISSING_TEXT_FALLBACK
+
+
+def _label_translations() -> dict[str, str]:
+    """Return flat translations holding every word of the test page."""
+    return {f"component.calendar_nevermiss.common.{key}": f"word {key}" for key in TEST_LABEL_KEYS}
+
+
+def test_sample_labels_from_translations() -> None:
+    """Every word of the test page is read from ``component.<domain>.common.<key>``, into its own field."""
+    labels = SampleLabels.from_translations(_label_translations(), "calendar_nevermiss")
+
+    assert labels == SampleLabels(
+        event_name="word test_event_name",
+        timed_before="word test_label_timed_before",
+        timed_start="word test_label_timed_start",
+        timed_after="word test_label_timed_after",
+        all_day_before="word test_label_all_day_before",
+        all_day_same_day="word test_label_all_day_same_day",
+        missed="word test_label_missed",
+        back="word test_label_back",
+    )
+
+
+def test_sample_labels_missing_key_is_the_key_name() -> None:
+    """A key absent from the translations is replaced by its own name, the others are kept."""
+    flat = _label_translations()
+    del flat["component.calendar_nevermiss.common.test_label_missed"]
+
+    labels = SampleLabels.from_translations(flat, "calendar_nevermiss")
+
+    assert labels.missed == "test_label_missed"
+    assert labels.back == "word test_label_back"
+
+
+def test_sample_labels_other_domain_ignored() -> None:
+    """Translations of another domain are not read."""
+    labels = SampleLabels.from_translations(_label_translations(), "other")
+
+    assert labels.event_name == "test_event_name"
 
 
 # --- NotifierConfig.from_entry ---------------------------------------------------------------------------------------
