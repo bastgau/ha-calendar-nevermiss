@@ -16,6 +16,8 @@ from .catchup import SendResult
 from .const import EXCLUDED_NOTIFY_SERVICES, NOTIFY_DOMAIN, SEND_TIMEOUT_S, STATE_MAX_LEN
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,6 +67,33 @@ async def async_send(hass: HomeAssistant, service: str, title: str, message: str
         _LOGGER.debug("Sending to notify.%s failed", service, exc_info=True)
         return _failure(f"{type(err).__name__}: {err}")
     return SendResult(ok=True)
+
+
+async def async_send_each(hass: HomeAssistant, messages: Sequence[tuple[str, str, str]]) -> dict[str, str]:
+    """Send messages outside the queue, one per service, concurrently.
+
+    Used by the ``test_notification`` action and by the "Test a reminder" page of the options. A service already met
+    earlier in the sequence is skipped (its first message is kept). Never raises (``async_send`` never does).
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance.
+        messages (Sequence[tuple[str, str, str]]): The messages, as ``(service, title, message)``.
+
+    Returns:
+        dict[str, str]: For each service, in the order of its first occurrence, ``ok`` or the error; empty for an
+        empty sequence.
+
+    """
+    unique: dict[str, tuple[str, str]] = {}
+    for service, title, message in messages:
+        unique.setdefault(service, (title, message))
+    results = await asyncio.gather(
+        *(async_send(hass, service, title, message) for service, (title, message) in unique.items())
+    )
+    return {
+        service: "ok" if result.ok else (result.error or "Unknown error")
+        for service, result in zip(unique, results, strict=True)
+    }
 
 
 def available_notify_services(hass: HomeAssistant) -> list[str]:
