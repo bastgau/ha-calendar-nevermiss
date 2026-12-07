@@ -50,7 +50,7 @@ Every other setting takes its default value (see [Default values](#default-value
 
 ### Options
 
-Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. A menu opens with five entries: General, Reminders - Timed events, Reminders - All-day events, Texts and Save (in French: Général, Rappels - Événements horaires, Rappels - Événements de journée entière, Textes, Enregistrer). Open any page, in any order: once its values are accepted you come back to the menu. Nothing is saved until you choose **Save**; closing the dialog before that discards the changes. After saving, the notifier reloads, and its queue of pending reminders is kept.
+Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. A menu opens with six entries: General, Reminders - Timed events, Reminders - All-day events, Texts, Test a reminder and Save (in French: Général, Rappels - Événements horaires, Rappels - Événements de journée entière, Textes, Tester un rappel, Enregistrer). Open any page, in any order: once its values are accepted you come back to the menu. Nothing is saved until you choose **Save**; closing the dialog before that discards the changes. After saving, the notifier reloads, and its queue of pending reminders is kept.
 
 Some rules span two pages, so the order of the edits matters in two cases. To turn on missed notices, first tick the reminder at the start (timed events) and the reminder on the day (all-day events) on each reminder page that is notified, then turn the option on in General. To swap which kind of event is ignored, first set the other kind back to notify. If the saved options already break one of these rules, **Save** opens the page to fix, with the error shown.
 
@@ -156,6 +156,10 @@ Markers, written in braces:
 - `{missed_by}`: in the missed text only, the notify services that could not be notified, separated by commas.
 
 Write `{{` and `}}` for a literal brace. An unknown marker or an unbalanced brace is refused when you save; a marker that has no value is replaced by nothing. A text is limited to 1000 characters. When sending, the title, description and location of an event are cut to 500 characters, a message to 4000 and a title to 250 (ending with `…`).
+
+#### 5. Test a reminder
+
+Choose a reminder in the list and submit: its message is sent at once to the recipients, built with a fictitious event named "Test event" ("Événement de test" in French) placed so that the reminder is due now. The list holds the reminders of the kinds of event that are notified (for example "Timed events: 15min before", "All-day events: reminder on the day") and, when missed notices are on, the missed notice, which also goes to the fallback recipients. The values of the dialog are used even if they are not saved yet, so you can edit a text, test it, then save. Nothing is recorded: the queue and the history of sent reminders do not change, and no event is fired. The result lists each service with `ok` or the error; `ok` means the service accepted the message, not necessarily that it reached the device. Then choose "Test another reminder" or "Back to the menu"; to leave the page without sending, choose "Back to the menu, send nothing" in the list. The `calendar_nevermiss.test_notification` action still sends its generic test message.
 
 #### Default values
 
