@@ -142,6 +142,34 @@ DEFAULT_TEXT_KEYS: Final = (
 # Used only if a key is absent even in English (a packaging bug).
 MISSING_TEXT_FALLBACK: Final = "{event_name}"
 
+# Words of the "Test a reminder" page of the options, under "common" in strings.json. Not default texts, so not in
+# DEFAULT_TEXT_KEYS: three of them hold the {duration} placeholder, which the marker check would refuse.
+TK_TEST_EVENT_NAME: Final = "test_event_name"
+TK_TEST_LABEL_TIMED_BEFORE: Final = "test_label_timed_before"
+TK_TEST_LABEL_TIMED_START: Final = "test_label_timed_start"
+TK_TEST_LABEL_TIMED_AFTER: Final = "test_label_timed_after"
+TK_TEST_LABEL_ALL_DAY_BEFORE: Final = "test_label_all_day_before"
+TK_TEST_LABEL_ALL_DAY_SAME_DAY: Final = "test_label_all_day_same_day"
+TK_TEST_LABEL_MISSED: Final = "test_label_missed"
+TK_TEST_LABEL_BACK: Final = "test_label_back"
+TEST_LABEL_KEYS: Final = (
+    TK_TEST_EVENT_NAME,
+    TK_TEST_LABEL_TIMED_BEFORE,
+    TK_TEST_LABEL_TIMED_START,
+    TK_TEST_LABEL_TIMED_AFTER,
+    TK_TEST_LABEL_ALL_DAY_BEFORE,
+    TK_TEST_LABEL_ALL_DAY_SAME_DAY,
+    TK_TEST_LABEL_MISSED,
+    TK_TEST_LABEL_BACK,
+)
+# Replaced (str.replace) by a compact duration in the *_before and *_after labels.
+DURATION_PLACEHOLDER: Final = "{duration}"
+# Form-only field of the test page, never stored.
+FORM_TEST_REMINDER: Final = "reminder"
+# Values of the test dropdown besides the step ids (o-15, o0, d1, d0, ...).
+TEST_CHOICE_MISSED: Final = "missed"
+TEST_CHOICE_BACK: Final = "back"
+
 # Limits.
 # Minutes: 7 days before the start, 7 days after it.
 OFFSET_MIN: Final = -10080
