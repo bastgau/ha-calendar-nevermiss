@@ -10,6 +10,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from homeassistant.const import ATTR_FRIENDLY_NAME
+from homeassistant.core import callback
 from homeassistant.exceptions import ServiceNotFound
 
 from .const import CALENDAR_DOMAIN, READ_TIMEOUT_S
@@ -40,6 +42,26 @@ def _describe(err: Exception) -> str:
 
     """
     return str(err) or type(err).__name__
+
+
+@callback
+def calendar_name(hass: HomeAssistant, entity_id: str) -> str:
+    """Return the name of a calendar for the ``{calendar_name}`` marker.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance.
+        entity_id (str): The calendar entity.
+
+    Returns:
+        str: The friendly name of the calendar entity when it is a non-empty string, else its entity id.
+
+    """
+    state = hass.states.get(entity_id)
+    if state is not None:
+        name = state.attributes.get(ATTR_FRIENDLY_NAME)
+        if isinstance(name, str) and name:
+            return name
+    return entity_id
 
 
 async def async_read_events(
