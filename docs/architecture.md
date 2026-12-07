@@ -8,6 +8,21 @@ entry title from the calendar state name (13), read-window guard (7), coordinato
 per-delivery error handling: 5.2, 6, 6.1, 19), options flow checking only newly added recipients (13), helpers that
 were designed but not built (`as_utc`, `is_later_step`: 2, 4, 7); points not settled in 23.3.
 
+Revision 16 (2026-12-07): owner request to test a reminder from the options (`CLAUDE.md`, "Owner decision on testing
+reminders"; row T1 of section 23.10). Owner, verbatim: "Est-ce qu'il est possible de mettre un bouton pour tester une
+notification et envoyer un test." / "Il faut un bouton par rappel et pour un envoie le jour j ou a l'heure" / (told
+that a Home Assistant form cannot hold a button per item) "Créons une spécifique". **Specification, not yet built.**
+Revision 15 is built (`config_flow.py`, `coordinator.py`, `models.py`, `strings.json` read: no `custom_value`, no
+`catch_up`, `service_names`, `clear_queue(state, now)`) [VERIFIED by reading the source, not run]. The options menu
+gets a page `test` ("Test a reminder" / "Tester un rappel") between `texts` and `save`: a dropdown of every reminder
+of the notified kinds as currently set in the flow (saved or not), plus the missed notice when it is on, plus "Back
+to the menu". Submitting renders the chosen reminder with a fictitious event placed so that its markers match that
+reminder, sends it at once through the sender (recipients; the missed notice also to the fallback recipients),
+stores nothing and fires no bus event, then shows a result **menu** (`test_result`) listing the result per service,
+with the options "Test another reminder" and "Back to the menu". Works without the coordinator (entry not loaded).
+Shared code: `sender.async_send_each` and `calendar_reader.calendar_name`, also used by the unchanged
+`test_notification` action; a new pure module `sample.py`. Spec: 13.5; also 1, 2, 3, 4, 6, 11, 16, 18, 21, 22, 23.10.
+
 Revision 15 (2026-12-06): owner decisions on recipients and catch-up (`CLAUDE.md`, "Owner decisions on recipients
 and catch-up"; rows P1 and K1 of section 23.9). Owner, verbatim: "1 et 2 ... Je veux une liste de selection
 uniquement, on choisit un notify puis add pour le suivant, etc, etc pas de champ libre. On reformule les descriptions
@@ -255,6 +270,8 @@ optional fallback recipients, reminder rules for timed and all-day events. Every
 reminder steps, retry undelivered ones per recipient until they expire, catch up after an outage (only the latest due
 reminder of an event is sent; no option since revision 15, K1), and send a "missed" notice when the **start** step of an event expired undelivered. State persists across
 restarts. Entities, four actions, three bus events, diagnostics, `en` and `fr` translations. HACS distribution.
+Since revision 16, the options flow can send one chosen reminder at once, rendered with a fictitious event, to check
+its text and its recipients (13.5).
 
 **Out (and why).**
 
@@ -283,6 +300,7 @@ custom_components/calendar_nevermiss/
   templates.py        pure marker validation, rendering, humanised durations, date formatting
   validation.py       pure parsing and validation of options (reminder lines, texts, numbers)
   planner.py          pure read window, steps, status, text choice
+  sample.py           pure (revision 16) choices and fictitious event of the "Test a reminder" page, its messages
   catchup.py          pure state machine: reconcile, expiry, catch-up, notices, deliveries, results
   store.py            HA   Store wrapper (schema v1)
   i18n.py             HA   loads the default texts of hass.config.language from the translation files
@@ -302,7 +320,7 @@ custom_components/calendar_nevermiss/
 
 Rules:
 
-- `const`, `models`, `templates`, `validation`, `planner`, `catchup` import nothing from `homeassistant` (and not
+- `const`, `models`, `templates`, `validation`, `planner`, `catchup`, `sample` import nothing from `homeassistant` (and not
   `probatio`). They get the time zone (`zoneinfo.ZoneInfo`/`tzinfo`), the language (`str`) and `now` (aware
   `datetime`) as arguments. Deviation from the plan, which put `templates.py` on the HA side: it needs nothing from HA,
   so it is pure and tested without an instance.
@@ -328,6 +346,10 @@ Rules:
   (it has its own private status helper rather than importing `planner.event_status`); `validation` imports
   `models`, `templates` and `const`. `catchup` is imported by `coordinator`, and also by `sender` (for the
   `SendResult` dataclass it returns) and `__init__.py` (for `apply_config`).
+- Revision 16: `sample` imports `models`, `const`, `planner` (`choose_text`, `event_status`), `templates` and
+  `validation` (`format_duration_minutes`, `format_days`); only `config_flow` imports it. `config_flow` also calls
+  `sender.async_send_each` and `calendar_reader.calendar_name` directly, never the coordinator: the test page works
+  when the entry is not loaded (13.5).
 - Platforms, `services.py` and `diagnostics.py` only talk to the coordinator (via `entry.runtime_data`).
 - `repairs.py` imports `const` and `store` only, never the coordinator. An entry in error has no runtime data.
   `__init__.py` does not import `repairs.py`: it uses `homeassistant.helpers.issue_registry` and the ids in `const`.
@@ -381,6 +403,21 @@ TK_TEST_TITLE = "test_notification_title"; TK_TEST_MESSAGE = "test_notification_
 DEFAULT_TEXT_KEYS: Final = (TK_REMINDER_BEFORE, TK_REMINDER_START, TK_ALL_DAY_BEFORE, TK_ALL_DAY_START,
                             TK_ONGOING, TK_PAST, TK_MISSED, TK_TEST_TITLE, TK_TEST_MESSAGE)
 MISSING_TEXT_FALLBACK = "{event_name}"        # used only if a key is absent even in English (packaging bug)
+
+# revision 16 (13.5): words of the "Test a reminder" page, under "common" in strings.json; NOT default texts, so NOT
+# in DEFAULT_TEXT_KEYS (three of them hold the {duration} placeholder, which validate_template would refuse)
+TK_TEST_EVENT_NAME = "test_event_name"
+TK_TEST_LABEL_TIMED_BEFORE = "test_label_timed_before"; TK_TEST_LABEL_TIMED_START = "test_label_timed_start"
+TK_TEST_LABEL_TIMED_AFTER = "test_label_timed_after"; TK_TEST_LABEL_ALL_DAY_BEFORE = "test_label_all_day_before"
+TK_TEST_LABEL_ALL_DAY_SAME_DAY = "test_label_all_day_same_day"; TK_TEST_LABEL_MISSED = "test_label_missed"
+TK_TEST_LABEL_BACK = "test_label_back"
+TEST_LABEL_KEYS: Final = (TK_TEST_EVENT_NAME, TK_TEST_LABEL_TIMED_BEFORE, TK_TEST_LABEL_TIMED_START,
+                          TK_TEST_LABEL_TIMED_AFTER, TK_TEST_LABEL_ALL_DAY_BEFORE, TK_TEST_LABEL_ALL_DAY_SAME_DAY,
+                          TK_TEST_LABEL_MISSED, TK_TEST_LABEL_BACK)
+DURATION_PLACEHOLDER: Final = "{duration}"   # replaced by str.replace in the *_before and *_after labels
+FORM_TEST_REMINDER: Final = "reminder"       # form-only field of the test page, never stored
+TEST_CHOICE_MISSED: Final = "missed"         # dropdown values besides the step ids (o-15, o0, d1, d0, ...)
+TEST_CHOICE_BACK: Final = "back"
 
 # limits
 OFFSET_MIN, OFFSET_MAX = -10080, 10080        # minutes: 7 days before, 7 days after (offsets stay in minutes; 23, B1)
@@ -507,6 +544,21 @@ class DefaultTexts:          # the default texts of one language, see 4.4
     def from_translations(cls, flat: Mapping[str, str], domain: str) -> DefaultTexts: ...
         # reads f"component.{domain}.common.{key}" for each key of DEFAULT_TEXT_KEYS;
         # a missing key -> MISSING_TEXT_FALLBACK (the caller logs a warning)
+
+@dataclass(frozen=True, slots=True)
+class SampleLabels:            # revision 16 (13.5): the words of the "Test a reminder" page, in one language
+    event_name: str          # summary of the fictitious event: "Test event" / "Événement de test"
+    timed_before: str        # "Timed events: {duration} before"
+    timed_start: str         # "Timed events: reminder at the start"
+    timed_after: str         # "Timed events: {duration} after the start"
+    all_day_before: str      # "All-day events: {duration} before"
+    all_day_same_day: str    # "All-day events: reminder on the day"
+    missed: str              # "Missed notice"
+    back: str                # "Back to the menu, send nothing"
+    @classmethod
+    def from_translations(cls, flat: Mapping[str, str], domain: str) -> SampleLabels: ...
+        # reads f"component.{domain}.common.{key}" for each key of TEST_LABEL_KEYS; a missing key -> the key itself
+        # (e.g. "test_label_missed": readable enough, and never a marker); the caller logs a warning
 
 def default_options(defaults: DefaultTexts) -> dict[str, Any]: ...
     # every option at its default in canonical stored form, e.g. "recipients": [], "fallback_recipients": [],
@@ -702,6 +754,10 @@ user-facing strings outside the translation files and needs code for a third lan
    async def async_load_default_texts(hass: HomeAssistant) -> DefaultTexts: ...
        # flat = await translation.async_get_translations(hass, hass.config.language, "common", [DOMAIN])
        # texts = DefaultTexts.from_translations(flat, DOMAIN); warning per missing key
+   async def async_load_sample_labels(hass: HomeAssistant) -> SampleLabels: ...      # revision 16 (13.5)
+       # same call, SampleLabels.from_translations(flat, DOMAIN), warning per missing key of TEST_LABEL_KEYS
+   # private, shared by both (revision 16): _async_common(hass) -> dict[str, str] (the call above) and
+   # _warn_missing(flat, keys) (the warning loop that async_load_default_texts has today, moved)
    ```
 
    The signature and the English-first overlay are [VERIFIED: `h/transl`]; that the `common` category of a **custom**
@@ -726,7 +782,8 @@ user-facing strings outside the translation files and needs code for a third lan
    reload is left out (rare event, a restart fixes it).
 6. **Other language uses.** `templates` keeps `lang: str` (`hass.config.language`) for humanised durations and date
    formats (section 8); the `test_notification` action uses `DefaultTexts.test_title` / `test_message`. No pure module
-   reads translations.
+   reads translations. Revision 16: the "Test a reminder" page reads its labels and the name of the fictitious event
+   through `i18n.async_load_sample_labels(hass) -> SampleLabels`, from the same `common` category (13.5).
 
 Accepted limit: a rule list edited by the user (e.g. a `-60` rule added) keeps the texts of all its rules, including
 the untouched default ones, in the language they were in when saved.
@@ -929,6 +986,13 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):
     async def async_test_notification(self) -> dict[str, str]: ...
     def snapshot(self) -> NotifierSnapshot: ...
 ```
+
+**Revision 16 (13.5), refactor without change of behaviour.** The private `_calendar_name()` is removed; the
+coordinator calls `calendar_reader.calendar_name(self.hass, self._config.calendar_entity_id)` (same rule: friendly
+name, else the entity id) in `_async_deliver` and `async_test_notification`. `async_test_notification` keeps its
+signature and result; its send loop (`asyncio.gather` over `async_send`, then the `ok` / error mapping) is replaced by
+one call to `sender.async_send_each(self.hass, [(name, title, message) for name in targets])`, `targets` being
+`dict.fromkeys((*recipients, *fallback_recipients))` as today. It still fires no bus event and touches no state.
 
 `DataUpdateCoordinator.__init__(hass, logger, *, config_entry, name, update_interval=None, update_method=None,
 setup_method=None, request_refresh_debouncer=None, always_update=True)` [VERIFIED: `h/coord`]. On `UpdateFailed` the
@@ -1958,6 +2022,15 @@ provider. As built, the messages are `"Timeout after 30 s reading <entity>"`, `"
 found"`, `"No response from calendar.get_events for <entity>"` (a `None` response), else `str(err)` or the type name
 when the message is empty (the traceback goes to debug).
 
+**Revision 16 (13.5):** the body of `coordinator._calendar_name` moves here, public, so the options flow and the
+coordinator share it:
+
+```python
+@callback
+def calendar_name(hass: HomeAssistant, entity_id: str) -> str: ...
+    # the ATTR_FRIENDLY_NAME of hass.states.get(entity_id) when it is a non-empty str, else entity_id; never raises
+```
+
 ### 11.2 `sender.py`
 
 ```python
@@ -1976,6 +2049,19 @@ handler's exception reach us [VERIFIED: `core`]. Mapping: `ServiceNotFound` → 
 notify.<name> not found")`; `TimeoutError` → `"Timeout after 20 s"`; `HomeAssistantError`/any `Exception` →
 `f"{type(err).__name__}: {err}"`; all truncated to 255. Never raises. `available_notify_services` uses
 `hass.services.async_services_for_domain("notify")` [VERIFIED signature: `core`].
+
+**Revision 16 (13.5):** one shared helper for the sends outside the queue (the `test_notification` action and the
+"Test a reminder" page):
+
+```python
+async def async_send_each(hass: HomeAssistant, messages: Sequence[tuple[str, str, str]]) -> dict[str, str]: ...
+    # messages: (service, title, message). A service already met earlier in the sequence is skipped (first kept).
+    # Sends all concurrently (asyncio.gather of async_send), returns {service: "ok" | result.error or
+    # "Unknown error"} in the order of the first occurrences; {} for an empty sequence. Never raises (async_send
+    # never does). Up to SEND_TIMEOUT_S (20 s) in total, since the sends run in parallel.
+```
+
+The mapping `"ok"` / error is the one `coordinator.async_test_notification` does today (moved, not duplicated).
 
 ## 12. Bus events
 
@@ -2037,6 +2123,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):   # revision 13 (13.2): init 
     async def async_step_reminders(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...  # timed
     async def async_step_all_day(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...    # all-day
     async def async_step_texts(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...
+    async def async_step_test(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...      # rev. 16
+    async def async_step_test_result(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...  # menu
     async def async_step_save(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult: ...      # writes
 ```
 
@@ -2274,6 +2362,7 @@ _STEP_ALL_DAY: Final = "all_day"      # unchanged
 _STEP_TEXTS: Final = "texts"          # unchanged
 _STEP_SAVE: Final = "save"            # menu option only, never a form of its own
 _MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_SAVE)
+# revision 16 (13.5): _STEP_TEST ("test") is inserted between _STEP_TEXTS and _STEP_SAVE
 # fields of the two pages that save may reopen with a cross-rule error
 _PAGE_FIELDS: Final = {
     _STEP_REMINDERS: frozenset({CONF_TIMED_MODE, CONF_REMINDERS}),
@@ -2568,6 +2657,238 @@ for one platform only; the raw service name is what `{missed_by}`, the bus event
 `sort=True` on the selector: the lists are already sorted. A separate translation key for the picker: the values
 are service names, not words to translate.
 
+### 13.5 Test a reminder from the options (revision 16, specification)
+
+Owner request (verbatim, in order): "Est-ce qu'il est possible de mettre un bouton pour tester une notification et
+envoyer un test." / "Il faut un bouton par rappel et pour un envoie le jour j ou a l'heure" / after being told that a
+form cannot hold a button per item: "Créons une spécifique" (a dedicated page). Scope decided by the main session,
+owner informed (`CLAUDE.md`, "Owner decision on testing reminders"; row T1 of 23.10).
+
+**Facts.**
+
+- A Home Assistant form has no button per field or per item: `async_show_form` has no button parameter, the
+  selectors have no button selector, and `preview` only previews an entity state [VERIFIED by the main session:
+  installed `data_entry_flow.py` and `helpers/selector.py`]. Hence one page with a dropdown, not one button per
+  reminder.
+- `async_show_menu(*, step_id, menu_options, sort=False, description_placeholders=None)`: a **menu can carry
+  description placeholders** (but no `errors`) [VERIFIED: installed `data_entry_flow.py`, lines 935-962]. So the
+  result of a test can be shown on a menu, which also gives the navigation buttons.
+- Choosing a menu option `x` calls `async_step_x(None)` (lines 424-428, 536-547); an option `init` therefore shows
+  the main menu again (`async_step_init(None)`). Every result's `step_id` must have its `async_step_<id>` method,
+  checked when the result is returned (`_raise_if_step_does_not_exist`, lines 597-628), so the result menu needs a
+  method `async_step_test_result` [VERIFIED: same file].
+- `SelectSelectorConfig.options` accepts `{"value": str, "label": str}` dicts; the label is a plain string, and
+  `translation_key` translates labels **per value** from the translation files [VERIFIED: installed
+  `helpers/selector.py`, lines 1938-1993]. Our values are dynamic (`o-15`, `d2`), so they cannot be listed in a
+  translation file: the labels are built in code from translated words (`SampleLabels`). Without `custom_value`, the
+  selector refuses any value not offered, before our step runs (lines 1999-2019; `data_entry_flow.py` 392-422).
+- `async_show_progress` with a `progress_task` exists (lines 864-904); not used (left out below).
+
+**Steps and navigation.**
+
+```python
+_STEP_TEST: Final = "test"                 # form: the dropdown
+_STEP_TEST_RESULT: Final = "test_result"   # menu: the result, then "test another" or "back to the menu"
+_MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_TEST, _STEP_SAVE)
+_TEST_RESULT_OPTIONS: Final = (_STEP_TEST, _STEP_INIT)
+```
+
+```
+menu init --"Test a reminder"--> form test --choice "Back to the menu"--> menu init
+                                     |
+                                     +--a reminder--> send --> menu test_result --"Test another reminder"--> form test
+                                                                               --"Back to the menu"------> menu init
+```
+
+- A form cannot lead to the menu without being submitted, so the dropdown itself holds a last choice "Back to the
+  menu, send nothing" (`TEST_CHOICE_BACK`): submitting it returns to `init` and sends nothing. This is the only way
+  out of the `test` form other than sending; closing the dialog would discard the unsaved pages (13.2).
+- After a send, the result is a **menu** (`test_result`): its description lists the result per service and its two
+  options are "Test another reminder" (`test`, the form again, pre-filled with the reminder just tested) and "Back
+  to the menu" (`init`). No submit-only result form is needed, and the user never has to send twice to leave.
+
+**Flow attributes** (added to `NeverMissOptionsFlow.__init__`): `_labels: SampleLabels | None = None` (loaded once),
+`_test_choice: str | None = None` (last value submitted), `_test_report: dict[str, str] | None = None` (the
+placeholders of the result menu).
+
+**Private helpers** (`config_flow.py`):
+
+```python
+async def _async_labels(self) -> SampleLabels: ...          # once per flow: await i18n.async_load_sample_labels(self.hass)
+def _known_effective(self, defaults: DefaultTexts) -> dict[str, Any]: ...
+    # {k: v for k, v in self._effective().items() if k in default_options(defaults)}; also used by async_step_save
+    # (which computes the same dict today inline: moved, not duplicated)
+def _effective_config(self, defaults: DefaultTexts) -> NotifierConfig: ...
+    # NotifierConfig.from_entry(self.config_entry.data, self._known_effective(defaults), defaults): the pages
+    # accepted in this flow, else what the entry stores, else the defaults; pure, needs no coordinator
+def _test_form(self, choices: list[tuple[str, str]], suggested: Mapping[str, Any],
+               errors: dict[str, str]) -> ConfigFlowResult: ...
+def _results_text(results: Mapping[str, str]) -> str: ...   # module level: "\n".join(f"- `{name}`: {result}")
+```
+
+**`async_step_test(user_input=None)`:**
+
+```python
+defaults = await self._async_defaults()
+labels = await self._async_labels()
+config = self._effective_config(defaults)
+choices = [*sample_choices(config, labels), (TEST_CHOICE_BACK, labels.back)]
+errors: dict[str, str] = {}
+if user_input is not None:
+    value = user_input[FORM_TEST_REMINDER]            # one of the values offered (checked by the selector)
+    if value == TEST_CHOICE_BACK:
+        return await self.async_step_init()
+    self._test_choice = value
+    messages = sample_messages(value, config, dt_util.utcnow(), dt_util.get_default_time_zone(),
+                             calendar_name(self.hass, config.calendar_entity_id), self.hass.config.language,
+                             labels.event_name)
+    if messages:
+        results = await async_send_each(self.hass, [(m.service, m.title, m.message) for m in messages])
+        self._test_report = {"reminder": dict(choices)[value], "results": _results_text(results)}
+        return await self.async_step_test_result()
+    errors = {"base": "no_recipients"}
+default = self._test_choice if self._test_choice in dict(choices) else choices[0][0]
+return self._test_form(choices, {FORM_TEST_REMINDER: default}, errors)
+```
+
+- `_test_form`: `probatio.Schema({probatio.Required(FORM_TEST_REMINDER): SelectSelector(SelectSelectorConfig(
+options=[{"value": v, "label": l} for v, l in choices], mode=SelectSelectorMode.DROPDOWN))})`, pre-filled with
+  `add_suggested_values_to_schema`, `step_id="test"`, `errors`, `last_step=False`. Single choice: no `multiple`,
+  no `custom_value`, no `translation_key`, no `sort` (the order is meaningful).
+- Pre-fill: the reminder tested last in this flow while it is still offered, else the first choice (a reminder, or
+  "Back to the menu" when nothing can be tested).
+- `{"base": "no_recipients"}`: only when the chosen reminder has nobody to go to, i.e. the effective `recipients`
+  list is empty (and, for the missed notice, the fallback list too). The pages never accept that (`no_recipients`,
+  13.4), so it is reachable only with an entry edited by hand; the existing message "Choose at least one recipient."
+  points to the General page. Nothing is sent.
+- The sends take up to `SEND_TIMEOUT_S` (20 s, in parallel); the submit waits for them [DEDUCED: the frontend shows
+  its usual busy state while the step runs].
+
+**`async_step_test_result(user_input=None)`:** `self._test_report is None` (only reachable by a direct call: the
+step is never offered before a test) → `return await self.async_step_test()`; else `return self.async_show_menu(
+step_id=_STEP_TEST_RESULT, menu_options=list(_TEST_RESULT_OPTIONS), description_placeholders=self._test_report)`.
+
+**What is tested: the effective configuration.** `_effective_config` reads the values accepted on the pages of this
+flow, **saved or not**, so the user can edit a text, test it, and only then choose Save. Choosing Save afterwards is
+unchanged (13.2): the test changes nothing in `_pending`, so testing alone and saving gives no change and no reload.
+
+**The choices** (`sample.sample_choices`, pure), in this order (the order of the reminder lists, 9):
+
+| kind / condition                                    | value    | label (en / fr), `{duration}` replaced                                                        |
+| --------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
+| timed, `timed_mode == notify`, rule offset `< 0`    | `o-15`   | "Timed events: 15min before" / "Événements horaires : 15min avant"                            |
+| timed, notified, rule offset `0` (box ticked)       | `o0`     | "Timed events: reminder at the start" / "Événements horaires : rappel au début"               |
+| timed, notified, rule offset `> 0`                  | `o30`    | "Timed events: 30min after the start" / "Événements horaires : 30min après le début"          |
+| all-day, `all_day_mode == notify`, rule days `>= 1` | `d1`     | "All-day events: 1d before" / "Événements de journée entière : 1d avant"                      |
+| all-day, notified, rule days `0` (box ticked)       | `d0`     | "All-day events: reminder on the day" / "Événements de journée entière : rappel le jour même" |
+| `missed_enabled` and at least one kind notified     | `missed` | "Missed notice" / "Avis manqué"                                                               |
+| always (added by the flow, last)                    | `back`   | "Back to the menu, send nothing" / "Retour au menu, sans envoi"                               |
+
+- Values are the step ids (`ReminderRule.step_id`, `AllDayRule.step_id`), unique by construction (offsets and days
+  are unique, 9). Timed rules in `config.reminders` order (offsets ascending), all-day rules in
+  `config.all_day_reminders` order (days descending), as `NotifierConfig.from_entry` sorts them.
+- `{duration}`: `validation.format_duration_minutes(abs(offset))` for timed rules, `validation.format_days(days)` for
+  all-day rules, i.e. **the compact display of the reminder lists** (`15min`, `4h05`, `1d2h`, `2d`), so a label
+  shows the duration exactly as written in the list. Not the humanised wording of the messages: `humanize_minutes`
+  drops the minutes above one day (`1d` and `1d30min` would both read "1 day", two identical labels), the compact
+  display is exact and round-trips (9.1). The sign is carried by the word ("before" / "after the start").
+- **Only the notified kinds are listed.** A rule of an ignored kind is stored but never sent (7, "Steps"); offering
+  it would test a message that cannot happen. Likewise, the missed notice is listed only when missed notices are on
+  and something is notified (no notice can be created otherwise, 10.4). Switching a kind to notify on its page, then
+  opening the test page, lists it (effective values). Open question T-a.
+
+**The fictitious event** (`sample.sample_event`, pure). `now` is the current time in UTC truncated to the minute
+(`replace(second=0, microsecond=0)`), as a real step is due on a whole minute. Placed so that the reminder is due
+**now**, which makes every marker of 8 match that reminder:
+
+| value            | event (summary = `SampleLabels.event_name`; description and location empty)                                        | status at `now` | text used (`planner.choose_text`) | e.g. markers                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------ | --------------- | --------------------------------- | ------------------------------------------------------------------------ |
+| `o<n>`, `n < 0`  | timed, `start = now - n min` (in the future), `end = start + 1 h`                                                  | `future`        | the rule's text                   | `-15`: `{minutes_until}` 15, `{event_date}` "15 min", `{minutes_ago}` 0  |
+| `o0`             | timed, `start = now`, `end = now + 1 h`                                                                            | `ongoing`       | the rule's text (start step)      | `{minutes_until}` 0, `{minutes_ago}` 0, `{event_date}` "0 min"           |
+| `o<n>`, `n > 0`  | timed, `start = now - n min`, `end = now + 1 h`                                                                    | `ongoing`       | the rule's text (offset `>= 0`)   | `30`: `{minutes_ago}` 30                                                 |
+| `d<n>`, `n >= 1` | all-day, one day: `start = local_midnight(today_local + n days)`, `end = local_midnight(today_local + n + 1 days)` | `future`        | the rule's text                   | `{days_until}` n, `{event_date}` `humanize_days(n)` ("1 day" / "1 jour") |
+| `d0`             | all-day, today: `start = local_midnight(today_local)`, `end = local_midnight(today_local + 1 day)`                 | `ongoing`       | the rule's text (`d0`)            | `{days_until}` 0                                                         |
+| `missed`         | timed notified: timed, `start = now - config.expiry`, `end = now + 1 h`; else (all-day only): the `d0` event above | `ongoing`       | `config.missed_text`              | `{minutes_ago}` = the expiry (e.g. 30), `{missed_by}` per recipient      |
+
+- `today_local = now.astimezone(tz).date()`; `local_midnight` is the existing `models.local_midnight(date, tz)`. Dates
+  are shifted with `timedelta(days=...)` on a `date` (calendar days), as in the planner (2, 7).
+- `end = now + 1 h` (or `start + 1 h` before the start) keeps the event from being over, so `choose_text` never picks
+  `past_text`; and the rule's text is picked in every row [DEDUCED from `choose_text` as built: `ongoing_text` only
+  for an early step once started, which never happens here]. The test therefore always shows the reminder's own
+  text, as a real send at its moment does; `ongoing_text` and `past_text` are not testable here (23.10, T-d).
+- The missed sample: a notice is created when the start step expires undelivered (10.4), i.e. at the earliest
+  `start + expiry`; so `start = now - expiry`. An all-day-only configuration uses today's all-day event.
+- Accepted difference: a real all-day reminder is sent at `all_day_time`, the test at once, so time-of-day markers
+  (`{minutes_until}`, `{minutes_ago}`) of an all-day test show the values of now; `{days_until}`, `{event_date}` and
+  `{event_start}` match.
+
+**The messages** (`sample.sample_messages`, pure), same render path as a real delivery of a single item
+(`coordinator._render_delivery`, 6.1):
+
+```python
+@dataclass(frozen=True, slots=True)
+class SampleMessage:
+    service: str
+    title: str
+    message: str
+
+def sample_choices(config: NotifierConfig, labels: SampleLabels) -> list[tuple[str, str]]: ...   # (value, label), table
+def sample_event(value: str, config: NotifierConfig, now: datetime, tz: tzinfo, name: str) -> CalendarEventData: ...
+def sample_messages(value: str, config: NotifierConfig, now: datetime, tz: tzinfo, calendar_name: str, lang: str,
+                  event_name: str) -> list[SampleMessage]: ...
+    # raises ValueError when `value` is not a value of sample_choices(config, ...) other than "back" (a bug: the
+    # selector only lets offered values through)
+```
+
+- Naming: no public name of `sample.py` or `models.py` starts with `test` / `Test`. Test modules import them, and
+  pytest would collect a function `test_*` as a test (and warn on a class `Test*` with an `__init__`) [DEDUCED from
+  pytest's default `python_functions` / `python_classes` patterns]. Hence `sample_choices`, `sample_messages`,
+  `SampleMessage`, `SampleLabels`, `async_load_sample_labels`. Upper-case constants (`TEST_LABEL_KEYS`,
+  `TEST_CHOICE_*`, `TK_TEST_*`) and the translation keys `test_*` are not affected.
+- A reminder `s`: `event = sample_event(...)`; `context = build_context(event, now, tz, calendar_name, lang)`; `text =
+choose_text(s, event_status(event, now), config)`; title context = `context` when `config.group` is off (a lone
+  step, as `_render_delivery`), else `{"calendar_name": calendar_name}` (a grouped message has no event in its
+  title); `title = render_title(config.title_text, title_context)`, `message = render_message(text, context)`; one
+  `SampleMessage` per name of `config.recipients` (a step never goes to the fallback recipients).
+- The missed notice: title = `render_title(config.title_text, {"calendar_name": calendar_name})` (a notice delivery
+  never carries the event in its title); for each `R` of `config.recipients` the context has `missed_by=(R,)` (its
+  own notice); for each `F` of `config.fallback_recipients`, `missed_by=config.recipients` (a fallback notice naming
+  every recipient, the case "all of them missed it", 10.4); `message = render_message(config.missed_text, context)`.
+- `render_title` / `render_message` cap the lengths (`TITLE_MAX_LEN`, `MESSAGE_MAX_LEN`) as real sends do.
+- An empty result (no recipient, and for the missed notice no fallback either) → the flow's `no_recipients` error.
+
+**Sending.** `sender.async_send_each(hass, [(m.service, m.title, m.message) ...])` (11.2): concurrently, outside the
+queue, through the same `async_send` as real reminders (same timeout, same error texts). **Nothing is recorded:** no
+pending item, no ledger entry, no store write, no change to `_pending` or to the entry, no bus event (the existing
+`test_notification` action fires none either [VERIFIED by reading `coordinator.async_test_notification`]), no
+coordinator call. So the test works when the entry is not loaded (setup error, disabled after being loaded, still
+starting) [DEDUCED: only `hass.services` and `hass.states` are used]; whether Home Assistant offers the Options
+button for such an entry is the frontend's matter and was not checked. A test sent while a pass sends the real
+reminder simply gives two messages.
+
+**The result menu.** Placeholders: `{reminder}` = the label of the tested choice; `{results}` = one Markdown list
+line per service, in the order of the messages: ``- `mobile_app_pixel`: ok`` or ``- `mobile_app_ipad`: Service
+notify.mobile_app_ipad not found`` (the error text of `SendResult`, at most 255 characters, English as in the
+`last_error` sensor). Service names in backticks so that Markdown never reads their underscores [DEDUCED: step
+descriptions are rendered as Markdown by the frontend]. `ok` is not translated (placeholder values are not
+translated; it is also the value the `test_notification` action returns). The description recalls that "ok" means
+the service accepted the message, not that it reached the device (fact 0.1.3).
+
+**Translations** (18, revision 16). **Tests** (21). **Build** (22, items 36-40).
+
+**Left out, and why.**
+
+- A button per reminder on the reminder pages: impossible in a form (facts).
+- A progress screen while sending (`async_show_progress` with a task): at most 20 s, concurrent; the plain submit is
+  simpler and a progress step adds two steps and translations. Can come later if the wait is felt.
+- Choosing which recipients receive the test: the test is meant to show what a real reminder does, so it goes where
+  that reminder would go.
+- Testing `ongoing_text` / `past_text` (texts of a late reminder): not reminders the user set; they would need a
+  late sample event and a second dimension in the dropdown (T-d).
+- A sample description / location: the fictitious event has none, as many real events; `{event_description}` and
+  `{event_location}` render empty (8). T-e.
+- Changing the `test_notification` action: unchanged by decision; it keeps its generic test message.
+
 ## 14. Setup, unload, removal, restart (`__init__.py`)
 
 ```python
@@ -2758,6 +3079,10 @@ semantics are narrower than the plan's "remet une étape au stock": a step can o
 its event from a calendar read) — accepted by the owner (decision Q14). `forget` removes ledger entries of any
 outcome, `DISMISSED` included, so `resend` can undo a `clear_queue` for a step that is still due. `clear_queue` also clears missed notices and
 `test_notification` also reaches fallback recipients (decision Q15).
+
+Revision 16: `test_notification` is unchanged for the user (same fields, message, recipients and response; no bus
+event). Its implementation shares `sender.async_send_each` and `calendar_reader.calendar_name` with the "Test a
+reminder" page of the options (13.5), which tests one configured reminder instead of a generic message.
 
 ## 17. Diagnostics (`diagnostics.py`)
 
@@ -3079,6 +3404,68 @@ reminders. ..."), the `data` labels "Recipients" / "Destinataires" and "Fallback
 secours", `no_recipients`, `fallback_overlap`, `services.resend.fields.recipient` (an action field typed in YAML,
 not the form: "The notify service, without the notify. prefix" stays true).
 
+**Test a reminder (revision 16, spec; 13.5).** Same keys in `strings.json`, `translations/en.json`,
+`translations/fr.json` (`strings.json` = English). Double quotes escaped in JSON, `« »` in French, no single quotes
+around a placeholder (fact 0.1.5). Wording is a proposal; the owner may edit it without code change.
+
+New keys, options flow:
+
+- `options.step.init.menu_options.test`: "Test a reminder" / "Tester un rappel" (between `texts` and `save`; the
+  keys stay exactly `_MENU_OPTIONS`).
+- `options.step.test.title`: "Test a reminder" / "Tester un rappel".
+- `options.step.test.description` (no placeholder): "Choose a reminder and submit: its message is built with a
+  fictitious event placed so that the reminder is due now, and sent at once to the recipients (the missed notice
+  also to the fallback recipients). The values of this window are used, even when they are not saved yet. Nothing
+  is recorded: the queue and the history of sent reminders do not change. Only the reminders of the kinds of event
+  that are notified are listed." / "Choisissez un rappel et validez : son message est construit avec un événement
+  fictif placé pour que le rappel soit dû maintenant, et envoyé tout de suite aux destinataires (l'avis manqué aussi
+  aux destinataires de secours). Les valeurs de cette fenêtre sont utilisées, même si elles ne sont pas encore
+  enregistrées. Rien n'est conservé : la file d'attente et l'historique des rappels envoyés ne changent pas. Seuls
+  les rappels des types d'événement notifiés sont proposés."
+- `options.step.test.data.reminder`: "Reminder to test" / "Rappel à tester".
+- `options.step.test.data_description.reminder`: "Choose \"Back to the menu, send nothing\" to leave this page
+  without sending." / "Choisissez « Retour au menu, sans envoi » pour quitter cette page sans envoyer."
+- `options.step.test_result.title`: "Test result" / "Résultat du test".
+- `options.step.test_result.description` (placeholders `{reminder}`, `{results}`): "Test of \"{reminder}\" sent
+  with a fictitious event. Result per service:\n\n{results}\n\nok means that the service accepted the message, not
+  that it reached the device." / "Test de « {reminder} » envoyé avec un événement fictif. Résultat par
+  service :\n\n{results}\n\nok signifie que le service a accepté le message, pas qu'il est arrivé sur
+  l'appareil." (The space before the French colon is written as in the rest of `fr.json`.)
+- `options.step.test_result.menu_options`: `test` "Test another reminder" / "Tester un autre rappel"; `init` "Back
+  to the menu" / "Retour au menu".
+- Error: `{"base": "no_recipients"}` reuses `options.error.no_recipients` (unchanged); no new error code.
+
+Reworded key:
+
+- `options.step.init.description`: "Choose a page to edit. Each page comes back here once its values are valid.
+  Test a reminder sends one reminder now, with the values of this window, saved or not. Nothing is saved until you
+  choose Save; closing this window discards the changes." / "Choisissez une page à modifier. Chaque page revient ici
+  une fois ses valeurs valides. Tester un rappel envoie tout de suite un rappel, avec les valeurs de cette fenêtre,
+  enregistrées ou non. Rien n'est enregistré avant de choisir Enregistrer ; fermer cette fenêtre abandonne les
+  modifications."
+
+New keys under `common` (read by `i18n.async_load_sample_labels`, never shown by the frontend as such; not default
+texts, so not in 18.1 nor checked by `validate_template`; `{duration}` is the only placeholder, in three keys):
+
+| key                           | `en`                                       | `fr`                                                  |
+| ----------------------------- | ------------------------------------------ | ----------------------------------------------------- |
+| `test_event_name`             | `Test event`                               | `Événement de test`                                   |
+| `test_label_timed_before`     | `Timed events: {duration} before`          | `Événements horaires : {duration} avant`              |
+| `test_label_timed_start`      | `Timed events: reminder at the start`      | `Événements horaires : rappel au début`               |
+| `test_label_timed_after`      | `Timed events: {duration} after the start` | `Événements horaires : {duration} après le début`     |
+| `test_label_all_day_before`   | `All-day events: {duration} before`        | `Événements de journée entière : {duration} avant`    |
+| `test_label_all_day_same_day` | `All-day events: reminder on the day`      | `Événements de journée entière : rappel le jour même` |
+| `test_label_missed`           | `Missed notice`                            | `Avis manqué`                                         |
+| `test_label_back`             | `Back to the menu, send nothing`           | `Retour au menu, sans envoi`                          |
+
+The labels and the event name follow the Home Assistant language (`hass.config.language`), like the default texts
+(4.4), not the language of the user's profile, while the rest of the page is translated by the frontend for the user
+[DEDUCED: `async_get_translations` is called with `hass.config.language`]. Same for `test_event_name` inside the sent
+message, which is what a real reminder would also show. 23.10, T-f.
+
+Unchanged: `services.test_notification` (name, description, field), `common.test_notification_title` /
+`test_notification_message`.
+
 ### 18.1 Default notification texts (`common`)
 
 Read at setup through `async_get_translations` (4.4); never shown by the frontend. Constraints from hassfest (fact
@@ -3104,25 +3491,27 @@ these strings without any code change.
 
 ## 19. Errors — who raises what, what the user sees
 
-| situation                                           | where              | handling                                                   | user sees                                               |
-| --------------------------------------------------- | ------------------ | ---------------------------------------------------------- | ------------------------------------------------------- |
-| calendar missing/unavailable/provider error/timeout | `calendar_reader`  | `CalendarReadError` → pass without add/cancel              | warning log once per streak; queue keeps going          |
-| malformed event in response                         | `models`           | item skipped                                               | debug log                                               |
-| notify service missing / raises / times out         | `sender`           | `SendResult(False, msg)` → retry next minute               | `last_error` sensor, `send_problem` on, `_failed` event |
-| step expires undelivered                            | `catchup`          | removed; start step → notices                              | `_expired` event; notice later                          |
-| notice expires                                      | `catchup`          | removed                                                    | warning log, `_expired` event (kind missed)             |
-| corrupt store file (invalid JSON)                   | `Store`            | Store renames the file, returns `None` → empty state       | error log + Home Assistant's own Repairs issue          |
-| malformed records in the store                      | `models`           | record dropped, the others kept                            | warning log                                             |
-| store file unreadable (I/O error)                   | `__init__` (setup) | `ConfigEntryNotReady` (`storage_unreadable`)               | setup retried by Home Assistant; translated message     |
-| store written by a newer version (major)            | `__init__` (setup) | fixable issue created, then `ConfigEntryError` (14.1)      | translated error on the card; Repairs issue with purge  |
-| purge confirmed but entry gone / no longer in error | `repairs`          | flow aborts, file untouched                                | translated abort reason                                 |
-| unexpected exception while planning                 | `coordinator`      | treated as a failed read (`steps=None`): queue still sent  | error log with traceback, once per streak               |
-| unexpected exception in one delivery                | `coordinator`      | logged; other deliveries go on; pass saved, then re-raised | `UpdateFailed`: entities unavailable until a good pass  |
-| other unexpected exception in a pass                | `coordinator`      | propagates out of `_async_update_data` as `UpdateFailed`   | entities unavailable until the next good pass           |
-| bad options                                         | `config_flow`      | form error                                                 | translated field error                                  |
-| recipient name not offered (rev. 15, API or race)   | `SelectSelector`   | `InvalidData` before the step runs (13.4)                  | untranslated schema error; not reachable with the UI    |
-| no notify service when adding a notifier (rev. 15)  | `config_flow`      | abort `no_notify_services` (13.4)                          | translated abort message                                |
-| action on unknown/unloaded entry                    | `services`         | `ServiceValidationError` with translation key              | translated error                                        |
+| situation                                           | where              | handling                                                    | user sees                                               |
+| --------------------------------------------------- | ------------------ | ----------------------------------------------------------- | ------------------------------------------------------- |
+| calendar missing/unavailable/provider error/timeout | `calendar_reader`  | `CalendarReadError` → pass without add/cancel               | warning log once per streak; queue keeps going          |
+| malformed event in response                         | `models`           | item skipped                                                | debug log                                               |
+| notify service missing / raises / times out         | `sender`           | `SendResult(False, msg)` → retry next minute                | `last_error` sensor, `send_problem` on, `_failed` event |
+| step expires undelivered                            | `catchup`          | removed; start step → notices                               | `_expired` event; notice later                          |
+| notice expires                                      | `catchup`          | removed                                                     | warning log, `_expired` event (kind missed)             |
+| corrupt store file (invalid JSON)                   | `Store`            | Store renames the file, returns `None` → empty state        | error log + Home Assistant's own Repairs issue          |
+| malformed records in the store                      | `models`           | record dropped, the others kept                             | warning log                                             |
+| store file unreadable (I/O error)                   | `__init__` (setup) | `ConfigEntryNotReady` (`storage_unreadable`)                | setup retried by Home Assistant; translated message     |
+| store written by a newer version (major)            | `__init__` (setup) | fixable issue created, then `ConfigEntryError` (14.1)       | translated error on the card; Repairs issue with purge  |
+| purge confirmed but entry gone / no longer in error | `repairs`          | flow aborts, file untouched                                 | translated abort reason                                 |
+| unexpected exception while planning                 | `coordinator`      | treated as a failed read (`steps=None`): queue still sent   | error log with traceback, once per streak               |
+| unexpected exception in one delivery                | `coordinator`      | logged; other deliveries go on; pass saved, then re-raised  | `UpdateFailed`: entities unavailable until a good pass  |
+| other unexpected exception in a pass                | `coordinator`      | propagates out of `_async_update_data` as `UpdateFailed`    | entities unavailable until the next good pass           |
+| bad options                                         | `config_flow`      | form error                                                  | translated field error                                  |
+| recipient name not offered (rev. 15, API or race)   | `SelectSelector`   | `InvalidData` before the step runs (13.4)                   | untranslated schema error; not reachable with the UI    |
+| no notify service when adding a notifier (rev. 15)  | `config_flow`      | abort `no_notify_services` (13.4)                           | translated abort message                                |
+| action on unknown/unloaded entry                    | `services`         | `ServiceValidationError` with translation key               | translated error                                        |
+| test of a reminder fails for a service (rev. 16)    | `sender`           | `SendResult(False, msg)` in the result map, nothing retried | its line in the `test_result` menu (13.5)               |
+| test of a reminder with no recipient (rev. 16)      | `config_flow`      | form error `base: no_recipients`, nothing sent              | translated error on the `test` page                     |
 
 No `ConfigEntryAuthFailed` (no authentication). `ConfigEntryNotReady` only for a store file that exists but cannot
 be read now (5.3, 14): a retry may succeed, and starting empty would re-send what the file records as sent.
@@ -3365,6 +3754,78 @@ deleted, not skipped (no dead code, owner).
   no free typing; the add list hides services already chosen; the options page shows a stored name whose service is
   missing as a chip; the general page has no catch-up field.
 
+**Test a reminder (revision 16, spec): changes to the plan above.** Single `integration` scope (no client package,
+so no client tests); `sample.py` is pure and tested without `hass`.
+
+- `test_sample.py` (new, pure; `ZoneInfo("Europe/Paris")`, fixed `now` with seconds, e.g. 14:07:42 UTC; a
+  `SampleLabels` fixture with recognisable words):
+  - `sample_choices`: default config → `o-15` ("...15min before"), `o0` (start label), `d1` ("...1d before"), `d0`
+    (same-day label), `missed`, in that order; offsets `-1d2h`, `30`, `245` → `{duration}` `1d2h`, `30min`, `4h05`
+    with the before / after labels; all-day `2` → `2d`; timed ignored → no `o` value; all-day ignored → no `d` value;
+    `missed_enabled` off → no `missed`; no `back` value (the flow adds it); every value unique.
+  - `sample_event` + `sample_messages`, for each row of the 13.5 table: the rendered message of a text made of every
+    marker (`{status} {minutes_until} {minutes_ago} {days_until} {event_date} {event_start} {event_end}
+{event_name}`) equals the expected string: `o-15` → `future 15 0 0 15 min ...`, `o0` → `ongoing 0 0 0 ...`,
+    `o30` → `ongoing 0 30 ...`, `d1` → `future ... 1 1 day` with `{event_start}` the date of tomorrow, `d0` →
+    `ongoing ... 0`; seconds of `now` ignored (start on the whole minute); `{event_name}` = the labels' event name;
+    description and location empty.
+  - Text choice: the rule's own text in every row, never `ongoing_text` / `past_text` (configs whose ongoing and past
+    texts are distinct strings).
+  - Title: `group` off → the title context holds the event (`{event_name}` in `title_text` rendered); `group` on →
+    only `{calendar_name}`; missed → only `{calendar_name}`, whatever `group`.
+  - Recipients: a step → one message per recipient, none for a fallback; `missed` → recipients with `{missed_by}` =
+    their own name, fallbacks with every recipient joined by `", "`; `missed` with timed ignored → the all-day `d0`
+    sample (`{days_until}` 0); missed with timed notified and `expiry_minutes` 90 → `{minutes_ago}` 90.
+  - Caps: a text rendering above 4000 characters and a title above 250 are truncated with `…`.
+  - Unknown value (`o-99` not configured, `o-15` of an ignored kind, `back`, `xyz`) → `ValueError`.
+  - DST: `d1` on 2027-03-27 (spring-forward night ahead) → `{days_until}` 1 and the start date 2027-03-28.
+- `test_models.py`: `SampleLabels.from_translations` reads every key of `TEST_LABEL_KEYS`; a missing key → the key name.
+- `test_i18n.py` (hass, real files): `async_load_sample_labels` in `fr` (French words), `en`, `de` (English fallback);
+  every key of `TEST_LABEL_KEYS` present in `strings.json`, `en.json`, `fr.json`; `{duration}` present in exactly the
+  three keys `test_label_timed_before`, `test_label_timed_after`, `test_label_all_day_before`, in the three files,
+  and no other placeholder in any of the keys.
+- `test_sender.py` (hass): `async_send_each` → `{}` for no message; two services, one failing → `{"alice": "ok",
+"bob": "<error>"}` in order; a service twice → sent once, the first message; sends run concurrently (two handlers
+  that each wait on an event the other sets, or a patched `async_send` recording overlap).
+- `test_calendar_reader.py` (hass): `calendar_name` → the friendly name; no state → the entity id; a state without
+  friendly name or with `""` → the entity id.
+- `test_coordinator.py` / `test_services.py`: unchanged expectations for `test_notification` (same response, same
+  title and message, recipients and fallbacks, a failing service reported); `_async_deliver` still renders
+  `{calendar_name}` from the friendly name.
+- `test_config_flow.py` (hass, `notify.alice`, `notify.bob`, `notify.carol` registered with recording handlers,
+  options driven through the menu):
+  - `init` → `menu_options == ["general", "reminders", "all_day", "texts", "test", "save"]`.
+  - `test` → `FORM` `step_id == "test"`; the serialised schema shows a single `select` (not `multiple`), `mode:
+"dropdown"`, no `custom_value`, options `[{"value": "o-15", ...}, {"value": "o0", ...}, {"value": "d1", ...},
+{"value": "d0", ...}, {"value": "missed", ...}, {"value": "back", ...}]` with the English labels; with
+    `hass.config.language = "fr"` the French labels.
+  - `back` → `MENU` `init`, no handler called.
+  - `o-15` → handlers of the recipients called once each with the rendered `title` / `message` (event name "Test
+    event", "15 min" in the default text), the fallback handler not called; result `MENU` `step_id ==
+"test_result"`, `menu_options == ["test", "init"]`, `description_placeholders["reminder"]` = the label,
+    `["results"]` = ``- `alice`: ok`` lines in order.
+  - A failing recipient (handler raising `HomeAssistantError`) and an unregistered stored one (`"gone"`) → their
+    lines carry the error texts; the others still `ok`.
+  - `missed` → recipients and fallbacks called, `{missed_by}` as specified.
+  - From `test_result`: `test` → the `test` form pre-filled with the value just tested; `init` → the main menu.
+  - Effective values: on `reminders` change the text of `-15min` (not saved), then `test` / `o-15` → the new text is
+    sent; set timed events to ignore on `reminders` (pending) → the `test` form lists no `o` value; turn missed
+    notices off on `general` (pending) → no `missed`.
+  - Nothing recorded: after tests, `entry.options` unchanged, the coordinator's state (pending, ledger) and the
+    stored file in `hass_storage` unchanged, no `calendar_nevermiss_*` bus event (listener on the three event
+    types), `_pending` unchanged (then `save` → `CREATE_ENTRY` with the stored options, **no reload**).
+  - Entry not loaded (`MockConfigEntry` added without setup, or setup patched to fail): the options flow `test` page
+    sends and shows the result.
+  - Entry stored with `recipients: []` (hand-edited) → `test` / `o-15` → `errors == {"base": "no_recipients"}`, no
+    handler called.
+- `test_translations.py`: `options.step.init.menu_options` keys equal `_MENU_OPTIONS` (now with `test`);
+  `options.step.test` (`title`, `description`, `data.reminder`, `data_description.reminder`) and
+  `options.step.test_result` (`title`, `description` with exactly `{reminder}` and `{results}`, `menu_options` keys
+  `test` and `init`) in the three files; the `common.test_*` keys of `TEST_LABEL_KEYS` in the three files.
+- Manual (owner, French and English): the menu shows "Test a reminder" before "Save"; the dropdown lists the
+  reminders as written in the lists; a test arrives on the phone with the expected text and title; the result menu
+  shows one line per service and its two options work; closing after a test and reopening shows the stored values.
+
 As built (revision 5), the suite also has `test_store.py` (the store wrapper through `hass_storage`),
 `test_translations.py` (keys and placeholders of `strings.json`, `en.json`, `fr.json`, including
 `exceptions.storage_unreadable`) and `test_integration_loads.py`. `test_init.py` covers the unreadable store
@@ -3501,6 +3962,27 @@ after its item:
     held, and dropped once the later one is delivered; if the later one never gets through, the earlier ones expire
     normally."; the outage bullet loses "(subject to the catch-up mode)" and says "(only the latest one per event, as
     above)". The tagline "retry and catch-up" stays (catch-up still happens). No test file.
+
+**Test a reminder (revision 16, owner decision T1; spec, not built).** One commit each, test file after its item:
+
+36. `sender.py` + `calendar_reader.py` + `coordinator.py` — `async_send_each` (11.2) and `calendar_name` (11.1);
+    the coordinator's `_calendar_name` removed and `async_test_notification` rewritten on top of both, behaviour
+    unchanged (6) (→ `test_sender.py`, `test_calendar_reader.py`; `test_coordinator.py` / `test_services.py` only if
+    a patch target moved).
+37. `const.py` + `models.py` + `i18n.py` + `strings.json` / `en.json` / `fr.json` (the `common.test_*` keys only) —
+    `TK_TEST_*`, `TEST_LABEL_KEYS`, `DURATION_PLACEHOLDER`, `FORM_TEST_REMINDER`, `TEST_CHOICE_MISSED`,
+    `TEST_CHOICE_BACK`; `SampleLabels`; `async_load_sample_labels` with `_async_common` / `_warn_missing` (4.4, 18)
+    (→ `test_models.py`, `test_i18n.py`).
+38. `sample.py` — `SampleMessage`, `sample_choices`, `sample_event`, `sample_messages` (13.5) (→ `test_sample.py`).
+39. `config_flow.py` + `strings.json` / `en.json` / `fr.json` (options keys) — `_STEP_TEST`, `_STEP_TEST_RESULT`,
+    `test` in `_MENU_OPTIONS` before `save`, `_TEST_RESULT_OPTIONS`, `async_step_test`, `async_step_test_result`,
+    `_async_labels`, `_known_effective` (also used by `async_step_save`), `_effective_config`, `_test_form`,
+    `_results_text`; the options keys of 18 (revision 16) (→ `test_config_flow.py`, `test_translations.py`).
+40. `README.md` — in "Options": a "Test a reminder" entry after "Texts": choose a reminder of a notified kind (or the
+    missed notice), it is sent at once to the recipients (the missed notice also to the fallback recipients) with a
+    fictitious event "Test event", using the values of the window even if not saved; nothing is recorded; the result
+    lists each service ("ok" = accepted by the service, not necessarily delivered); "Back to the menu, send nothing"
+    leaves the page. Mention that the `test_notification` action still sends the generic test message. No test file.
 
 Matching test files, one commit each after their item: `test_const.py` is not needed (constants are covered through
 the others); 2 → `test_models.py`, 3 → `test_templates.py`, 4 → `test_validation.py`, 5 → `test_planner.py`,
@@ -3791,4 +4273,41 @@ Open questions (the spec takes the option marked "proposed"; each is cheap to ch
   next setup and the key is dropped at the next options save (O6). Nothing is released, so no user is affected.
 - **K-b — `clear_queue`'s unused `config` parameter** (`noqa: ARG001`, predates this revision). Not part of the
   decision; proposed: remove it in the same clean-up spirit (one signature, one caller in the coordinator, its
-  tests), as a separate commit. Or leave it?
+  tests), as a separate commit. Or leave it? (Revision 16: the built coordinator calls `clear_queue(self._state,
+dt_util.utcnow())`, so this was done [VERIFIED by reading `coordinator.py`].)
+
+### 23.10 Test a reminder (revision 16)
+
+Owner requests (verbatim, in order): "Est-ce qu'il est possible de mettre un bouton pour tester une notification et
+envoyer un test." / "Il faut un bouton par rappel et pour un envoie le jour j ou a l'heure" / after being told that a
+form cannot hold a button per item: "Créons une spécifique". Recorded in `CLAUDE.md`, "Owner decision on testing
+reminders".
+
+| #   | question                 | decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                | sections                             |
+| --- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| T1  | how to test one reminder | A dedicated options page `test` ("Tester un rappel"), between `texts` and `save` in the menu: a dropdown of the reminders as set in the flow (saved or not), the missed notice, and "back"; the chosen one is rendered with a fictitious event and sent at once outside the queue (missed notice also to the fallbacks); nothing recorded; the result is a menu ("test another" / "back to the menu"). The `test_notification` action is unchanged; shared sender code. | 2, 3, 4, 6, 11, 13.5, 16, 18, 21, 22 |
+
+Open questions (the spec takes the option marked "proposed"; each is cheap to change):
+
+- **T-a — Which reminders are listed.** Proposed: only the kinds that are notified, and the missed notice only when
+  missed notices are on (what cannot be sent is not offered). Alternative: list every stored reminder, an ignored
+  kind marked as such (one more label word per kind). Acceptable as proposed?
+- **T-b — Leaving the test page.** Proposed: a last dropdown choice "Back to the menu, send nothing", since a form
+  cannot reach the menu without being submitted; after a send, the result menu has "Test another reminder" and "Back
+  to the menu". Alternative: none simpler exists with the flow API read (13.5, facts). Acceptable?
+- **T-c — Labels of the dropdown.** Proposed: the compact durations of the lists (`15min`, `4h05`, `1d`), with "before"
+  / "after the start" and the kind ("Timed events: 15min before", "All-day events: 1d before"); the start reminders
+  named as their boxes ("reminder at the start" / "reminder on the day"). In French the duration keeps `d`
+  ("1d avant"), as the lists display it. Alternative: humanised words ("1 jour avant"), but two different durations
+  could then show the same label (13.5). Keep the compact form?
+- **T-d — Late texts.** `ongoing_text` and `past_text` (a reminder that arrives after the start or after the end) are
+  not testable: the sample always makes the reminder due now, so its own text is sent. Add choices such as "Text of
+  an event that already started" later if wanted?
+- **T-e — Content of the fictitious event.** Proposed: title "Test event" / "Événement de test", no description, no
+  location (those markers render empty), one hour long. Do you want a sample description and location, so that
+  texts using `{event_description}` / `{event_location}` show something?
+- **T-f — Language of the labels.** The dropdown labels and "Test event" follow the Home Assistant language, like the
+  default texts; the rest of the page follows the user's profile language (frontend). Both are the same for a
+  single-language household [DEDUCED]. Acceptable?
+- **T-g — Waiting while sending.** The submit waits for the sends (at most 20 s, in parallel), with no progress
+  screen. Add a progress step if the wait is noticeable on your phone services?
