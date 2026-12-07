@@ -6,6 +6,7 @@ from typing import Any
 from custom_components.calendar_nevermiss import validation
 from custom_components.calendar_nevermiss.config_flow import _MENU_OPTIONS
 from custom_components.calendar_nevermiss.const import (
+    DURATION_PLACEHOLDER,
     ISSUE_UNSUPPORTED_STORAGE,
     ITEM_DAYS,
     ITEM_OFFSET,
@@ -14,6 +15,7 @@ from custom_components.calendar_nevermiss.const import (
     SERVICE_RESEND,
     SERVICE_RUN_NOW,
     SERVICE_TEST_NOTIFICATION,
+    TEST_LABEL_KEYS,
     KindMode,
 )
 from custom_components.calendar_nevermiss.sensor import SENSORS
@@ -40,7 +42,7 @@ ENTITY_NAMES = {
 }
 # The menu that opens the options flow (its options are step ids), and the forms behind it with the fields each one
 # shows (the form field names are the stored keys). ``save`` is a menu option only: it has no form.
-MENU_OPTIONS = ["general", "reminders", "all_day", "texts", "save"]
+MENU_OPTIONS = ["general", "reminders", "all_day", "texts", "test", "save"]
 OPTIONS_STEPS = {
     "general": {
         "recipients",
@@ -60,6 +62,7 @@ OPTIONS_STEPS = {
         "all_day_reminders",
     },
     "texts": {"title_text", "ongoing_text", "past_text", "missed_text"},
+    "test": {"reminder"},
 }
 # The two reminder lists (object selectors): the key of the field, which is also its translation key, and the fields of
 # one item (the duration, then the text).
@@ -221,11 +224,11 @@ def test_every_translation_key_raised_by_the_code_exists() -> None:
 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
-def test_options_steps_are_the_menu_and_the_four_forms_with_their_fields(name: str) -> None:
-    """The options flow has the menu init and the forms general, reminders, all_day and texts, labelled field by field."""
+def test_options_steps_are_the_menu_and_the_five_forms_with_their_fields(name: str) -> None:
+    """The options flow has the menu init, the forms general, reminders, all_day, texts and test, and the result menu."""
     steps = load_translation(name)["options"]["step"]
 
-    assert set(steps) == {"init", *OPTIONS_STEPS}
+    assert set(steps) == {"init", "test_result", *OPTIONS_STEPS}
     assert "save" not in steps
     for step, fields in OPTIONS_STEPS.items():
         assert steps[step]["title"].strip(), step
@@ -248,6 +251,41 @@ def test_options_menu_labels_are_the_menu_options(name: str) -> None:
     assert list(menu["menu_options"]) == MENU_OPTIONS
     assert all(label.strip() for label in menu["menu_options"].values())
     assert list(menu["menu_options"]) == list(_MENU_OPTIONS)
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_options_test_result_is_a_menu_with_the_reminder_and_the_results(name: str) -> None:
+    """The result menu has a title, a description with exactly two placeholders and the two navigation options."""
+    result = load_translation(name)["options"]["step"]["test_result"]
+
+    assert set(result) == {"title", "description", "menu_options"}
+    assert result["title"].strip()
+    assert _placeholders(result["description"]) == {"reminder", "results"}
+    assert list(result["menu_options"]) == ["test", "init"]
+    assert all(label.strip() for label in result["menu_options"].values())
+
+
+@pytest.mark.parametrize("name", TRANSLATIONS)
+def test_options_test_form_is_described(name: str) -> None:
+    """The test page has no placeholder and its field is labelled and described."""
+    step = load_translation(name)["options"]["step"]["test"]
+
+    assert _placeholders(step["description"]) == frozenset()
+    assert step["data"]["reminder"].strip()
+    assert step["data_description"]["reminder"].strip()
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_test_labels_are_in_common_and_only_three_take_a_duration(name: str) -> None:
+    """Every word of the test page is under ``common``; only the before / after labels hold ``{duration}``."""
+    common = load_translation(name)["common"]
+    with_duration = {"test_label_timed_before", "test_label_timed_after", "test_label_all_day_before"}
+
+    for key in TEST_LABEL_KEYS:
+        assert common[key].strip(), key
+        expected = {"duration"} if key in with_duration else set()
+        assert _placeholders(common[key]) == expected, key
+    assert all(DURATION_PLACEHOLDER in common[key] for key in with_duration)
 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
