@@ -51,6 +51,7 @@ from .const import (
     DEFAULT_TITLE_TEXT,
     EVENT_FIELD_MAX_LEN,
     MISSING_TEXT_FALLBACK,
+    TEST_LABEL_KEYS,
     TK_ALL_DAY_BEFORE,
     TK_ALL_DAY_START,
     TK_MISSED,
@@ -58,6 +59,14 @@ from .const import (
     TK_PAST,
     TK_REMINDER_BEFORE,
     TK_REMINDER_START,
+    TK_TEST_EVENT_NAME,
+    TK_TEST_LABEL_ALL_DAY_BEFORE,
+    TK_TEST_LABEL_ALL_DAY_SAME_DAY,
+    TK_TEST_LABEL_BACK,
+    TK_TEST_LABEL_MISSED,
+    TK_TEST_LABEL_TIMED_AFTER,
+    TK_TEST_LABEL_TIMED_BEFORE,
+    TK_TEST_LABEL_TIMED_START,
     TK_TEST_MESSAGE,
     TK_TEST_TITLE,
     KindMode,
@@ -216,6 +225,58 @@ class DefaultTexts:  # pylint: disable=too-many-instance-attributes
             missed=values[TK_MISSED],
             test_title=values[TK_TEST_TITLE],
             test_message=values[TK_TEST_MESSAGE],
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SampleLabels:  # pylint: disable=too-many-instance-attributes
+    """The words of the "Test a reminder" page of the options, in one language.
+
+    Attributes:
+        event_name (str): Summary of the fictitious event.
+        timed_before (str): Label of a timed reminder before the start; holds ``{duration}``.
+        timed_start (str): Label of the timed reminder at the start.
+        timed_after (str): Label of a timed reminder after the start; holds ``{duration}``.
+        all_day_before (str): Label of an all-day reminder one or more days before; holds ``{duration}``.
+        all_day_same_day (str): Label of the all-day reminder on the day.
+        missed (str): Label of the missed notice.
+        back (str): Label of the choice that goes back to the menu without sending.
+
+    """
+
+    event_name: str
+    timed_before: str
+    timed_start: str
+    timed_after: str
+    all_day_before: str
+    all_day_same_day: str
+    missed: str
+    back: str
+
+    @classmethod
+    def from_translations(cls, flat: Mapping[str, str], domain: str) -> SampleLabels:
+        """Build the labels from the flat translations of Home Assistant.
+
+        A key missing from the translations is replaced by the key itself; the caller logs a warning.
+
+        Args:
+            flat (Mapping[str, str]): The translations, keyed ``component.<domain>.common.<key>``.
+            domain (str): The integration domain.
+
+        Returns:
+            SampleLabels: The labels.
+
+        """
+        values = {key: flat.get(f"component.{domain}.common.{key}", key) for key in TEST_LABEL_KEYS}
+        return cls(
+            event_name=values[TK_TEST_EVENT_NAME],
+            timed_before=values[TK_TEST_LABEL_TIMED_BEFORE],
+            timed_start=values[TK_TEST_LABEL_TIMED_START],
+            timed_after=values[TK_TEST_LABEL_TIMED_AFTER],
+            all_day_before=values[TK_TEST_LABEL_ALL_DAY_BEFORE],
+            all_day_same_day=values[TK_TEST_LABEL_ALL_DAY_SAME_DAY],
+            missed=values[TK_TEST_LABEL_MISSED],
+            back=values[TK_TEST_LABEL_BACK],
         )
 
 
