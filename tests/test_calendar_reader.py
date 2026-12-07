@@ -6,7 +6,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from custom_components.calendar_nevermiss import calendar_reader
-from custom_components.calendar_nevermiss.calendar_reader import CalendarReadError, async_read_events
+from custom_components.calendar_nevermiss.calendar_reader import CalendarReadError, async_read_events, calendar_name
 import pytest
 
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
@@ -173,3 +173,31 @@ async def test_read_events_handler_returns_none(hass: HomeAssistant) -> None:
 
     with pytest.raises(CalendarReadError):
         await async_read_events(hass, CALENDAR, START, END, TZ)
+
+
+# --- calendar_name ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        ({"friendly_name": "Family"}, "Family"),
+        ({}, CALENDAR),
+        ({"friendly_name": ""}, CALENDAR),
+        ({"friendly_name": None}, CALENDAR),
+        ({"friendly_name": 42}, CALENDAR),
+    ],
+    ids=["friendly_name", "none", "empty", "null", "not_a_string"],
+)
+async def test_calendar_name_is_the_friendly_name_else_the_entity_id(
+    hass: HomeAssistant, attributes: dict[str, Any], expected: str
+) -> None:
+    """The name is the friendly name when it is a non-empty string, else the entity id."""
+    hass.states.async_set(CALENDAR, "off", attributes)
+
+    assert calendar_name(hass, CALENDAR) == expected
+
+
+async def test_calendar_name_without_a_state_is_the_entity_id(hass: HomeAssistant) -> None:
+    """A calendar entity that has no state is named by its entity id."""
+    assert calendar_name(hass, CALENDAR) == CALENDAR
