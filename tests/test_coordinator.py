@@ -1644,3 +1644,157 @@ async def test_a_failing_ignored_logging_is_neither_a_failed_read_nor_a_failed_p
     assert not coordinator._plan_streak._running
     assert not _warnings(caplog, "Cannot read the calendar")
     assert not _pass_errors(caplog, "Unexpected error while planning the steps of calendar.test")
+
+
+# --- hidden events and replaced titles (revision 17) -------------------------------------------------------------------
+
+REPLACING: dict[str, Any] = {"replacements": [{"search": "Meeting", "replace": "Appointment"}]}
+
+
+async def _reload_with(hass: HomeAssistant, entry: Any, **options: Any) -> NeverMissCoordinator:
+    """Change options of the entry, reload it, wait for its first pass and return the new coordinator."""
+    hass.config_entries.async_update_entry(entry, options={**entry.options, **options})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return entry.runtime_data
+
+
+async def test_a_replaced_title_is_in_the_message_and_the_lone_title(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """``{event_name}`` shows the replaced title in the text and in the title of a lone reminder."""
+    await setup_notifier(hass, freezer, T_BEFORE, {**REPLACING, "title_text": "{calendar_name}: {event_name}"})
+
+    assert [(m.title, m.message) for m in notify.to("alice")] == [("Family: Appointment", "before Appointment")]
+
+
+async def test_the_original_title_stays_in_the_events_the_sensors_and_the_queue(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Bus events, last success, last error and the pending items identify the event by its original title."""
+    notify.failing["bob"] = "offline"
+    sent = record_events(hass, EVENT_SENT)
+    failed = record_events(hass, EVENT_FAILED)
+
+    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {**REPLACING, "recipients": ["alice", "bob"]})
+
+    assert [_data(event)["event_name"] for event in sent] == ["Meeting"]
+    assert [_data(event)["event_name"] for event in failed] == ["Meeting"]
+    assert coordinator.data.last_success is not None
+    assert coordinator.data.last_success.event_name == "Meeting"
+    assert coordinator.data.last_error is not None
+    assert coordinator.data.last_error.event_name == "Meeting"
+    assert [item["event_name"] for item in coordinator.data.items] == ["Meeting"]
+    assert coordinator.state.pending[(KEY, "o-15", "bob")].event.summary == "Meeting"
+    assert [m.message for m in notify.to("alice")] == ["before Appointment"]
+
+
+async def test_a_replacement_applies_to_the_grouped_message_and_the_missed_notice(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A grouped message lists the replaced title; so does the missed notice."""
+    notify.failing["alice"] = "offline"
+    coordinator = await run_to_missed(hass, freezer, {**REPLACING, "group": True})
+
+    assert coordinator.state.missed
+    assert [m.message for m in notify.to("backup")] == ["missed Appointment by alice"]
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [{"hidden_words": ["MEETING "]}, {"hidden_pattern": "^meet"}, {"hidden_words": ["x"], "hidden_pattern": "ing$"}],
+    ids=["word", "pattern", "either"],
+)
+async def test_a_hidden_event_sends_nothing_and_fires_no_event(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    rules: dict[str, Any],
+) -> None:
+    """A hidden event is as absent: no message at any step, no bus event, nothing queued, nothing in the ledger."""
+    sent = record_events(hass, EVENT_SENT)
+    failed = record_events(hass, EVENT_FAILED)
+    expired = record_events(hass, EVENT_EXPIRED)
+
+    _, coordinator = await setup_notifier(hass, freezer, T_EARLY, rules)
+    await advance(hass, freezer, T_BEFORE)
+    await advance(hass, freezer, T_START)
+    await advance(hass, freezer, "2027-03-10 08:40:00+00:00")
+
+    assert calendar.calls >= 3
+    assert not notify.messages
+    assert not sent
+    assert not failed
+    assert not expired
+    assert not coordinator.state.pending
+    assert not coordinator.state.missed
+    assert not coordinator.state.ledger
+    assert coordinator.data.last_read_ok
+
+
+async def test_a_hidden_event_does_not_hide_the_others(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Only the event whose title matches is dropped from the read."""
+    calendar.events = [EVENT, make_event(datetime(2027, 3, 10, 9, 0, tzinfo=TZ), summary="Dentist")]
+
+    await setup_notifier(hass, freezer, T_BEFORE, {"hidden_words": ["meeting"]})
+
+    assert [m.message for m in notify.to("alice")] == ["before Dentist"]
+
+
+async def test_the_queue_of_an_event_that_becomes_hidden_is_dropped_at_the_reload(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The stored pending step and missed notice of a newly hidden event are gone after the reload, without a trace."""
+    notify.failing["alice"] = "offline"
+    entry, first = await setup_notifier(hass, freezer, T_BEFORE)
+    first.state.missed[(KEY, "o0", "alice")] = MissedNotice(
+        KEY,
+        "o0",
+        "alice",
+        EVENT,
+        created_at=at(T_BEFORE),
+        expire_at=at(T_BEFORE) + timedelta(hours=24),
+        is_fallback=False,
+        missed_by=("alice",),
+    )
+    assert first.state.pending
+
+    second = await _reload_with(hass, entry, hidden_words=["meeting"])
+    notify.failing.clear()
+    await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
+
+    assert second is not first
+    assert not second.state.pending
+    assert not second.state.missed
+    assert not second.state.ledger
+    assert not notify.messages
+    assert second.data.pending_count == 0
+
+
+async def test_an_event_that_is_shown_again_is_sent_while_its_step_is_due(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Un-hiding a word at a reload sends the step that is still due."""
+    entry, _ = await setup_notifier(hass, freezer, T_BEFORE, {"hidden_words": ["meeting"]})
+    assert not notify.messages
+
+    await _reload_with(hass, entry, hidden_words=[])
+
+    assert [m.message for m in notify.to("alice")] == ["before Meeting"]
+
+
+async def test_changing_the_replacements_and_reloading_does_not_send_a_sent_step_again(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A step already sent stays sent whatever the title is replaced with afterwards."""
+    entry, _ = await setup_notifier(hass, freezer, T_BEFORE)
+    assert [m.message for m in notify.to("alice")] == ["before Meeting"]
+
+    coordinator = await _reload_with(hass, entry, **REPLACING)
+    await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
+
+    assert [m.message for m in notify.to("alice")] == ["before Meeting"]
+    assert coordinator.state.ledger[(KEY, "o-15", "alice")].outcome is Outcome.SENT
