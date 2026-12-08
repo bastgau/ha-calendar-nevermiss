@@ -1841,7 +1841,7 @@ async def test_options_reload_keeps_the_queue(
 
 # --- the options flow is a menu ---------------------------------------------------------------------------------------
 
-MENU_OPTIONS = ["general", "reminders", "all_day", "texts", "test", "save"]
+MENU_OPTIONS = ["general", "reminders", "all_day", "hide", "replace", "texts", "test", "save"]
 # A change on each page, and the stored options it ends up in.
 PAGE_CHANGES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "general": ({**GENERAL, "group": True}, {"group": True}),
@@ -1859,10 +1859,10 @@ def _field_names(result: Any) -> set[str]:
     return {str(marker) for marker in result["data_schema"].schema}
 
 
-async def test_options_flow_starts_on_a_menu_with_the_six_options(
+async def test_options_flow_starts_on_a_menu_with_the_eight_options(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """The options flow opens on the menu ``init``: no field, no error, six options in the order of the flow."""
+    """The options flow opens on the menu ``init``: no field, no error, eight options in the order of the flow."""
     freezer.move_to(T_EARLY)
     await setup_entry(hass, make_entry())
 
@@ -2967,3 +2967,315 @@ async def test_options_test_result_without_a_report_shows_the_test_form(
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "test"
+
+
+# --- the hide and replace pages (revision 17) ---------------------------------------------------------------------------
+
+HIDE: dict[str, Any] = {"hidden_words": ["Poubelle", "anniversaire"], "hidden_pattern": "^golf"}
+REPLACE: dict[str, Any] = {"replacements": [{"search": " - anniversaire", "replace": ""}]}
+
+
+async def _open_page(hass: HomeAssistant, page: str) -> Any:
+    """Open the options flow and choose a page: its form."""
+    form = await _pick(hass, await _menu(hass), page)
+    assert form["type"] is FlowResultType.FORM
+    assert form["step_id"] == page
+    assert form["last_step"] is False
+    return form
+
+
+async def test_options_hide_form_has_a_list_of_words_and_a_pattern(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The words are a multiple text selector and the pattern a single one, both optional, words first."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    form = await _open_page(hass, "hide")
+
+    serialised = _serialised(form)
+    assert list(serialised) == ["hidden_words", "hidden_pattern"]
+    assert serialised["hidden_words"]["required"] is False
+    assert serialised["hidden_pattern"]["required"] is False
+    assert serialised["hidden_words"]["selector"]["text"]["multiple"] is True
+    assert not serialised["hidden_pattern"]["selector"]["text"].get("multiple")
+    assert _suggested(form) == {"hidden_words": [], "hidden_pattern": ""}
+
+
+async def test_options_hide_form_is_prefilled_with_the_stored_values_as_typed(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The words and the pattern come back as written, without the blank words or the duplicates."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(
+        hass, make_entry({"hidden_words": ["Poubelle", " ", "poubelle", "Évènement"], "hidden_pattern": " ^Golf$ "})
+    )
+
+    form = await _open_page(hass, "hide")
+
+    assert _suggested(form) == {"hidden_words": ["Poubelle", "Évènement"], "hidden_pattern": " ^Golf$ "}
+
+
+async def test_options_hide_form_shows_no_pattern_for_an_unreadable_stored_one(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A stored pattern that is not a string is shown empty."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"hidden_pattern": 5}))
+
+    assert _suggested(await _open_page(hass, "hide"))["hidden_pattern"] == ""
+
+
+async def test_options_hide_valid_submit_goes_back_to_the_menu_and_save_stores_the_values(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Blank and duplicate words are dropped; nothing is written before ``save``; the reload hides the event."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    first = await setup_entry(hass, entry)
+    before = dict(entry.options)
+    values = {"hidden_words": ["Poubelle", "", "poubelle ", "anniversaire"], "hidden_pattern": "^golf"}
+
+    menu = await _step(hass, await _open_page(hass, "hide"), values)
+
+    assert menu["type"] is FlowResultType.MENU
+    assert menu["step_id"] == "init"
+    assert dict(entry.options) == before
+    done = await _save(hass, menu)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["hidden_words"] == ["Poubelle", "anniversaire"]
+    assert entry.options["hidden_pattern"] == "^golf"
+    assert entry.runtime_data is not first
+    assert entry.runtime_data.config.titles.is_hidden("Sortir les poubelles")
+    assert entry.runtime_data.config.titles.is_hidden("Golf du dimanche")
+
+
+async def test_options_hide_an_emptied_page_stores_nothing_to_hide(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Fields the frontend leaves out read as empty: the stored words and pattern are cleared."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"hidden_words": ["a"], "hidden_pattern": "b"})
+    await setup_entry(hass, entry)
+
+    await _save(hass, await _step(hass, await _open_page(hass, "hide"), {}))
+
+    assert entry.options["hidden_words"] == []
+    assert entry.options["hidden_pattern"] == ""
+
+
+@pytest.mark.parametrize(
+    ("typed", "field", "code", "placeholders"),
+    [
+        ({"hidden_words": ["a" * 201]}, "hidden_words", "text_too_long", {"max": "200"}),
+        ({"hidden_pattern": "a" * 201}, "hidden_pattern", "text_too_long", {"max": "200"}),
+        ({"hidden_pattern": "("}, "hidden_pattern", "invalid_pattern", {}),
+        ({"hidden_pattern": "x|"}, "hidden_pattern", "pattern_matches_empty", {}),
+    ],
+    ids=["word_too_long", "pattern_too_long", "invalid_pattern", "matches_empty"],
+)
+async def test_options_hide_errors_show_on_their_field_and_keep_the_submitted_values(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    typed: dict[str, Any],
+    field: str,
+    code: str,
+    placeholders: dict[str, str],
+) -> None:
+    """Each error is on its field, the form shows what was typed, and a fix goes back to the menu."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    result = await _step(hass, await _open_page(hass, "hide"), {**HIDE, **typed})
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "hide"
+    assert result["errors"] == {field: code}
+    assert placeholders.items() <= result["description_placeholders"].items()
+    for key, value in typed.items():
+        assert _suggested(result)[key] == value
+    if code == "invalid_pattern":
+        assert result["description_placeholders"]["error"].strip()
+
+    assert (await _step(hass, result, HIDE))["type"] is FlowResultType.MENU
+
+
+async def test_options_replace_form_is_a_list_of_objects_with_a_required_search(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A multiple object selector: the text to replace is required, its replacement is not."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    form = await _open_page(hass, "replace")
+
+    serialised = _serialised(form)
+    assert list(serialised) == ["replacements"]
+    assert serialised["replacements"]["required"] is False
+    selector = serialised["replacements"]["selector"]["object"]
+    assert selector["multiple"] is True
+    assert set(selector["fields"]) == {"search", "replace"}
+    assert selector["fields"]["search"]["required"] is True
+    assert selector["fields"]["replace"]["required"] is False
+    assert selector["label_field"] == "search"
+    assert selector["description_field"] == "replace"
+    assert selector["translation_key"] == "replacements"
+    assert _suggested(form) == {"replacements": []}
+
+
+async def test_options_replace_form_is_prefilled_in_the_stored_order(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The stored replacements come back as typed, in order; an unreadable item is not shown."""
+    freezer.move_to(T_EARLY)
+    stored = [{"search": "b", "replace": "c"}, "junk", {"search": " - a", "replace": ""}, {"search": "a"}]
+    await setup_entry(hass, make_entry({"replacements": stored}))
+
+    form = await _open_page(hass, "replace")
+
+    assert _suggested(form)["replacements"] == [
+        {"search": "b", "replace": "c"},
+        {"search": " - a", "replace": ""},
+        {"search": "a", "replace": ""},
+    ]
+
+
+async def test_options_replace_valid_submit_goes_back_to_the_menu_and_save_stores_it_as_typed(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The search keeps its leading space; the empty replacement is stored; the reload uses it."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    first = await setup_entry(hass, entry)
+    before = dict(entry.options)
+
+    menu = await _step(hass, await _open_page(hass, "replace"), REPLACE)
+
+    assert menu["type"] is FlowResultType.MENU
+    assert dict(entry.options) == before
+    done = await _save(hass, menu)
+
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["replacements"] == [{"search": " - anniversaire", "replace": ""}]
+    assert entry.runtime_data is not first
+    assert entry.runtime_data.config.titles.display("Bastien - anniversaire") == "Bastien"
+
+
+async def test_options_replace_an_item_without_a_search_is_refused_by_the_selector(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The ``search`` key is required in an item: the selector raises before the step."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+    form = await _open_page(hass, "replace")
+
+    with pytest.raises(InvalidData):
+        await _step(hass, form, {"replacements": [{"replace": "x"}]})
+
+
+@pytest.mark.parametrize(
+    ("typed", "code", "placeholders"),
+    [
+        ([{"search": "", "replace": "x"}], "empty_search", {}),
+        ([{"search": "a" * 201, "replace": ""}], "text_too_long", {"max": "200"}),
+        ([{"search": "a", "replace": "b" * 201}], "text_too_long", {"max": "200"}),
+    ],
+    ids=["empty_search", "search_too_long", "replace_too_long"],
+)
+async def test_options_replace_errors_show_on_the_list_and_keep_the_submitted_values(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    typed: list[dict[str, str]],
+    code: str,
+    placeholders: dict[str, str],
+) -> None:
+    """The error is on ``replacements``, the form shows the typed rows, and a fix goes back to the menu."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
+
+    result = await _step(hass, await _open_page(hass, "replace"), {"replacements": typed})
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "replace"
+    assert result["errors"] == {"replacements": code}
+    assert placeholders.items() <= result["description_placeholders"].items()
+    assert _suggested(result)["replacements"] == typed
+
+    assert (await _step(hass, result, REPLACE))["type"] is FlowResultType.MENU
+
+
+async def test_options_replace_an_empty_row_is_skipped_and_an_emptied_page_clears_the_list(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A row with nothing in it is dropped; with no field at all the stored list is cleared."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"replacements": [{"search": "a", "replace": "b"}]})
+    await setup_entry(hass, entry)
+    rows = [{"search": "x", "replace": "y"}, {"search": "", "replace": ""}]
+
+    menu = await _step(hass, await _open_page(hass, "replace"), {"replacements": rows})
+    await _save(hass, menu)
+    assert entry.options["replacements"] == [{"search": "x", "replace": "y"}]
+
+    await _save(hass, await _step(hass, await _open_page(hass, "replace"), {}))
+    assert entry.options["replacements"] == []
+
+
+async def test_options_hide_and_replace_values_survive_navigation_and_closing_discards_them(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Reopening a page shows the pending values; closing the dialog before ``save`` changes nothing."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    before = dict(entry.options)
+    menu = await _menu(hass)
+
+    menu = await _step(hass, await _pick(hass, menu, "hide"), HIDE)
+    menu = await _step(hass, await _pick(hass, menu, "replace"), REPLACE)
+    hide, menu = await _visit(hass, menu, "hide")
+    replace, menu = await _visit(hass, menu, "replace")
+
+    assert hide == HIDE
+    assert replace == REPLACE
+    hass.config_entries.options.async_abort(menu["flow_id"])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert dict(entry.options) == before
+
+
+async def test_options_a_page_that_is_refused_does_not_change_what_the_hide_page_shows_next(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A refused submission is not kept."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry({"hidden_words": ["kept"]}))
+    menu = await _menu(hass)
+
+    refused = await _step(hass, await _pick(hass, menu, "hide"), {"hidden_pattern": "("})
+    menu = await _step(hass, refused, {"hidden_words": ["kept"]})
+
+    assert _suggested(await _pick(hass, menu, "hide"))["hidden_words"] == ["kept"]
+
+
+async def test_options_test_page_uses_the_pending_replacements_and_ignores_the_hiding(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A replacement set in the flow and not yet saved applies to the test message; a hidden word does not block it."""
+    freezer.move_to(T_EARLY)
+    entry = make_entry({"reminders": [{"offset": -15, "text": "{event_name}"}, {"offset": 0, "text": "x"}]})
+    await setup_entry(hass, entry)
+    menu = await _menu(hass)
+    menu = await _step(
+        hass, await _pick(hass, menu, "replace"), {"replacements": [{"search": "Test", "replace": "Try"}]}
+    )
+    menu = await _step(hass, await _pick(hass, menu, "hide"), {"hidden_words": ["test"]})
+
+    await _run_test(hass, await _pick(hass, menu, "test"), "o-15")
+
+    assert [m.message for m in notify.messages] == ["Try event"]
+    assert "replacements" not in entry.options
