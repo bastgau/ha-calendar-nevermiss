@@ -156,3 +156,23 @@ async def test_recipient_is_masked_wherever_the_message_names_it(
 
     assert report["state"]["last_error"]["message"] == expected
     assert set(report["state"]["last_error"]) == {"at", "step_id", "event_key", "message"}
+
+
+async def test_report_redacts_the_hide_and_replace_options(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The words, the pattern and the replacements are written from event titles: they are not in the report."""
+    options = {
+        **OPTIONS,
+        "hidden_words": ["secretword"],
+        "hidden_pattern": "^secretpattern",
+        "replacements": [{"search": "secretsearch", "replace": "secretreplace"}],
+    }
+    entry, _ = await setup_notifier(hass, freezer, T_BEFORE, options)
+
+    report = await async_get_config_entry_diagnostics(hass, entry)
+
+    for key in ("hidden_words", "hidden_pattern", "replacements"):
+        assert report["entry"]["options"][key] == REDACTED
+    assert "secret" not in json.dumps(report)
+    assert entry.options["hidden_words"] == ["secretword"]
