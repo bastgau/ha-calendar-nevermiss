@@ -50,7 +50,7 @@ Every other setting takes its default value (see [Default values](#default-value
 
 ### Options
 
-Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. A menu opens with six entries: General, Reminders - Timed events, Reminders - All-day events, Texts, Test a reminder and Save (in French: Général, Rappels - Événements horaires, Rappels - Événements de journée entière, Textes, Tester un rappel, Enregistrer). Open any page, in any order: once its values are accepted you come back to the menu. Nothing is saved until you choose **Save**; closing the dialog before that discards the changes. After saving, the notifier reloads, and its queue of pending reminders is kept.
+Open the notifier in Settings > Devices & services > Calendar NeverMiss and choose **Configure**. A menu opens with eight entries: General, Reminders - Timed events, Reminders - All-day events, Hide events, Replace words, Texts, Test a reminder and Save (in French: Général, Rappels - Événements horaires, Rappels - Événements de journée entière, Masquer des événements, Remplacer des mots, Textes, Tester un rappel, Enregistrer). Open any page, in any order: once its values are accepted you come back to the menu. Nothing is saved until you choose **Save**; closing the dialog before that discards the changes. After saving, the notifier reloads, and its queue of pending reminders is kept.
 
 Some rules span two pages, so the order of the edits matters in two cases. To turn on missed notices, first tick the reminder at the start (timed events) and the reminder on the day (all-day events) on each reminder page that is notified, then turn the option on in General. To swap which kind of event is ignored, first set the other kind back to notify. If the saved options already break one of these rules, **Save** opens the page to fix, with the error shown.
 
@@ -133,7 +133,20 @@ The text actually sent depends on where the event stands at the moment of sendin
 - the event has started and the reminder was meant for before the start (a negative offset, or one day or more for an all-day event), because it arrived late: the **ongoing** text;
 - otherwise: the text of the rule.
 
-#### 4. Texts
+#### 4. Hide events
+
+Events can be hidden by words of their title, by a regular expression, or both. A hidden event is treated as if it were not in the calendar, whether it is a timed or an all-day event: it gets no reminder and no missed notice, and its reminders and missed notices already waiting are dropped when you save. If you un-hide it later (remove the word and save), the reminders that are still due are sent again; a reminder already sent before it was hidden is not sent twice. Hidden events are not written in the log.
+
+- **Words to hide**: one word or group of words per input; use the add button for the next one. Case, accents and repeated spaces do not matter, and a word matches anywhere in the title, also inside a longer word: `poubelle` hides "Sortir les poubelles" (and `art` would also hide "Départ"). Empty inputs are ignored and duplicates merged. At most 200 characters per word.
+- **Regular expression** (optional): a Python regular expression searched in the title, whatever the case, accents as written in the calendar, for example `^(sortir|rentrer) les poubelles$` (use `^` and `$` to match the whole title). At most 200 characters. An expression that cannot be read is refused with Python's error message, and so is an expression that matches an empty text (such as `.*` or `a|`), which would hide every event. Keep it short and simple: it is checked against every event at every reading of the calendar, every minute, and an expression with nested repetitions such as `(a+)+$` can make Home Assistant slow on some titles.
+
+#### 5. Replace words
+
+A list of replacements changes the title of the events in the messages (the `{event_name}` marker, also in the title of a message). Each item has a **Text to replace** and a **Replace with**; they are applied in the order of the list, as literal text, whatever the case. Leave **Replace with** empty to remove the text: " - anniversaire" replaced by nothing turns "Bastien - anniversaire" into "Bastien". Spaces at the start and at the end of the text to replace count. After the replacements, repeated spaces are merged and the title is trimmed; if nothing is left, the original title is kept. At most 200 characters per text.
+
+Only the messages change. Hiding, the entities, the events fired by the integration and the log use the original title of the calendar, and changing the replacements never sends a reminder again. The description and the location of the event are not changed.
+
+#### 6. Texts
 
 - **Title**: the title of every message. When a message carries a single reminder (grouping off), the title can use every marker. For a grouped message or a missed notice only `{calendar_name}` has a value; the other markers are empty.
 - **Text of an event that already started** (ongoing) and **Text of an event that already ended** (past): used instead of the rule's text, as described above.
@@ -143,7 +156,7 @@ A text left at its default value is not saved, so it keeps following the languag
 
 Markers, written in braces:
 
-- `{event_name}`: the title of the event.
+- `{event_name}`: the title of the event, after the replacements of Replace words.
 - `{event_date}`: the time between now and the start, for example `15 min`, `1 h 30 min`, `2 days` or `1 day 3 h`; for an all-day event, the number of days, for example `1 day`.
 - `{event_start}`: the start, `YYYY-MM-DD HH:MM` (`DD/MM/YYYY HH:MM` in French); the date only for an all-day event.
 - `{event_end}`: the end, in the same format; for an all-day event, its last day.
@@ -157,9 +170,9 @@ Markers, written in braces:
 
 Write `{{` and `}}` for a literal brace. An unknown marker or an unbalanced brace is refused when you save; a marker that has no value is replaced by nothing. A text is limited to 1000 characters. When sending, the title, description and location of an event are cut to 500 characters, a message to 4000 and a title to 250 (ending with `…`).
 
-#### 5. Test a reminder
+#### 7. Test a reminder
 
-Choose a reminder in the list and submit: its message is sent at once to the recipients, built with a fictitious event named "Test event" ("Événement de test" in French) placed so that the reminder is due now. The list holds the reminders of the kinds of event that are notified (for example "Timed events: 15min before", "All-day events: reminder on the day") and, when missed notices are on, the missed notice, which also goes to the fallback recipients. The values of the dialog are used even if they are not saved yet, so you can edit a text, test it, then save. Nothing is recorded: the queue and the history of sent reminders do not change, and no event is fired. The result lists each service with `ok` or the error; `ok` means the service accepted the message, not necessarily that it reached the device. Then choose "Test another reminder" or "Back to the menu"; to leave the page without sending, choose "Back to the menu, send nothing" in the list. The `calendar_nevermiss.test_notification` action still sends its generic test message.
+Choose a reminder in the list and submit: its message is sent at once to the recipients, built with a fictitious event named "Test event" ("Événement de test" in French) placed so that the reminder is due now. The list holds the reminders of the kinds of event that are notified (for example "Timed events: 15min before", "All-day events: reminder on the day") and, when missed notices are on, the missed notice, which also goes to the fallback recipients. The values of the dialog are used even if they are not saved yet, so you can edit a text, test it, then save. Nothing is recorded: the queue and the history of sent reminders do not change, and no event is fired. The result lists each service with `ok` or the error; `ok` means the service accepted the message, not necessarily that it reached the device. Then choose "Test another reminder" or "Back to the menu"; to leave the page without sending, choose "Back to the menu, send nothing" in the list. Word replacements apply to the test, as to any message (visible only if one matches "Test event"); hiding does not, so the chosen reminder is always sent. The `calendar_nevermiss.test_notification` action still sends its generic test message.
 
 #### Default values
 
@@ -178,6 +191,9 @@ Choose a reminder in the list and submit: its message is sent at once to the rec
 | Reminders of all-day events    | `1d` and the reminder on the day       | `1d` to `7d` in the list                  |
 | Title                          | `{calendar_name}`                      | Up to 1000 characters                     |
 | Ongoing, past and missed texts | In the Home Assistant language         | Up to 1000 characters                     |
+| Words to hide                  | None                                   | Up to 200 characters each                 |
+| Regular expression             | None                                   | Up to 200 characters                      |
+| Replacements                   | None                                   | Up to 200 characters per text             |
 
 The default reminder texts are in the language of Home Assistant too, for example `Event "{event_name}" starts in {event_date}.` and `Event "{event_name}" is starting.`; the default missed text is `Event "{event_name}" could not be notified to {missed_by}.`
 
