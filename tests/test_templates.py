@@ -16,6 +16,7 @@ from custom_components.calendar_nevermiss.templates import (
     truncate,
     validate_template,
 )
+from custom_components.calendar_nevermiss.titles import TitleRules
 import pytest
 
 from .helpers import TZ, make_event
@@ -397,3 +398,32 @@ def test_every_context_marker_is_a_known_marker() -> None:
 
     assert set(build_context(event, NOW, TZ, "c", "en")) == KNOWN_MARKERS
     assert set(build_context(event, NOW, TZ, "c", "en", ["a"])) == MISSED_MARKERS
+
+
+# --- replaced titles (revision 17) -----------------------------------------------------------------------------------
+
+
+def test_build_context_shows_the_replaced_title() -> None:
+    """``event_name`` is the title after the replacements; description and location are untouched."""
+    event = make_event(
+        datetime(2027, 3, 10, 9, 30, tzinfo=TZ),
+        summary="Bastien - anniversaire",
+        description="Bastien - anniversaire at home",
+        location="Bastien - anniversaire street",
+    )
+    titles = TitleRules.from_options([], "", [{"search": " - anniversaire", "replace": ""}])
+
+    context = build_context(event, NOW, TZ, "Family", "en", titles=titles)
+
+    assert context["event_name"] == "Bastien"
+    assert context["event_description"] == "Bastien - anniversaire at home"
+    assert context["event_location"] == "Bastien - anniversaire street"
+
+
+def test_build_context_without_replacements_shows_the_summary() -> None:
+    """By default, and with rules that only hide, the title is the summary."""
+    event = make_event(datetime(2027, 3, 10, 9, 30, tzinfo=TZ), summary="  Dentist  x ")
+    hiding = TitleRules.from_options(["poubelle"], "", [])
+
+    assert build_context(event, NOW, TZ, "c", "en")["event_name"] == "  Dentist  x "
+    assert build_context(event, NOW, TZ, "c", "en", titles=hiding)["event_name"] == "  Dentist  x "
