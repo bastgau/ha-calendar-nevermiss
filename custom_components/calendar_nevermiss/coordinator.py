@@ -521,7 +521,9 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             item = self._state.pending.get(step_key)
             if item is None:
                 continue
-            context = build_context(item.event, now, tz, calendar_name, self.hass.config.language)
+            context = build_context(
+                item.event, now, tz, calendar_name, self.hass.config.language, titles=self._config.titles
+            )
             status = event_status(item.event, now)
             lines.append(render(choose_text(item.step_id, status, self._config), context))
             if lone_step:
@@ -530,7 +532,15 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
             notice = self._state.missed.get(notice_key)
             if notice is None:
                 continue
-            context = build_context(notice.event, now, tz, calendar_name, self.hass.config.language, notice.missed_by)
+            context = build_context(
+                notice.event,
+                now,
+                tz,
+                calendar_name,
+                self.hass.config.language,
+                notice.missed_by,
+                titles=self._config.titles,
+            )
             lines.append(render(self._config.missed_text, context))
         if not lines:
             return None
