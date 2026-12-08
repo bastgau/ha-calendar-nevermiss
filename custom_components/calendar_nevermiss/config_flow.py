@@ -1,8 +1,8 @@
 """Config flow and options flow of the Calendar NeverMiss integration.
 
 The config flow has one step: the calendar and the recipients; every other option takes its default at setup. The
-options flow opens on a menu of four pages (general, timed events, all-day events, texts), a page to test a reminder
-and a save option: each page, once valid, keeps its values in the flow and returns to the menu; only save writes the
+options flow opens on a menu of six pages (general, timed events, all-day events, hidden events, word replacements,
+texts), a page to test a reminder and a save option: each page, once valid, keeps its values in the flow and returns to the menu; only save writes the
 entry. Parsing and validation are done by ``validation.py`` and the test messages are built by ``sample.py``; this
 module only adds what needs Home Assistant (the real notify services, the selectors, the translations, the sends).
 """
@@ -42,6 +42,8 @@ from .const import (
     CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
     CONF_GROUP,
+    CONF_HIDDEN_PATTERN,
+    CONF_HIDDEN_WORDS,
     CONF_MISSED_ENABLED,
     CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
@@ -49,6 +51,7 @@ from .const import (
     CONF_PAST_TEXT,
     CONF_RECIPIENTS,
     CONF_REMINDERS,
+    CONF_REPLACEMENTS,
     CONF_TIMED_IGNORED_LOG,
     CONF_TIMED_MODE,
     CONF_TITLE_TEXT,
@@ -63,6 +66,8 @@ from .const import (
     FORM_TEST_REMINDER,
     ITEM_DAYS,
     ITEM_OFFSET,
+    ITEM_REPLACE,
+    ITEM_SEARCH,
     ITEM_TEXT,
     TEST_CHOICE_BACK,
     KindMode,
@@ -72,20 +77,25 @@ from .models import DefaultTexts, NotifierConfig, SampleLabels, default_options,
 from .sample import sample_choices, sample_messages
 from .sender import async_send_each, available_notify_services
 from .templates import KNOWN_MARKERS
+from .titles import hidden_words, replacement_list
 from .validation import (
     FieldError,
     OptionsInvalid,
     format_all_day_reminders,
     format_duration_minutes,
     format_reminders,
+    hide_options,
     parse_all_day_page,
     parse_expiry_minutes,
     parse_timed_page,
+    replacement_options,
     start_rule_text,
     validate_all_day,
     validate_combination,
     validate_general,
+    validate_hide,
     validate_missed_enabled,
+    validate_replacements,
     validate_texts,
     validate_timed,
 )
@@ -99,12 +109,23 @@ _STEP_INIT: Final = "init"  # the menu: the options flow always starts at init
 _STEP_GENERAL: Final = "general"
 _STEP_REMINDERS: Final = "reminders"
 _STEP_ALL_DAY: Final = "all_day"
+_STEP_HIDE: Final = "hide"
+_STEP_REPLACE: Final = "replace"
 _STEP_TEXTS: Final = "texts"
 _STEP_TEST: Final = "test"  # form: the reminder to test
 _STEP_TEST_RESULT: Final = "test_result"  # menu: the result, then test another reminder or back to the menu
 _STEP_SAVE: Final = "save"  # a menu option only, never a form of its own
 # The menu option ids are step ids: choosing one calls async_step_<id>. The labels come from the translations.
-_MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_TEST, _STEP_SAVE)
+_MENU_OPTIONS: Final = (
+    _STEP_GENERAL,
+    _STEP_REMINDERS,
+    _STEP_ALL_DAY,
+    _STEP_HIDE,
+    _STEP_REPLACE,
+    _STEP_TEXTS,
+    _STEP_TEST,
+    _STEP_SAVE,
+)
 _TEST_RESULT_OPTIONS: Final = (_STEP_TEST, _STEP_INIT)
 # The fields of the two pages that save may reopen with an error of the cross-page rules.
 _PAGE_FIELDS: Final = {
@@ -425,7 +446,7 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
         return bool(self._effective()[CONF_MISSED_ENABLED])
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Show the menu: the four pages, the test page and the save option.
+        """Show the menu: the six pages, the test page and the save option.
 
         Args:
             user_input (dict[str, Any] | None): Unused: Home Assistant never passes input to a menu step.
@@ -736,6 +757,128 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             CONF_ALL_DAY_TIME: all_day_time.strftime("%H:%M:%S") if all_day_time is not None else DEFAULT_ALL_DAY_TIME,
             CONF_ALL_DAY_REMINDERS: rules,
         }
+
+    async def async_step_hide(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Edit the hidden events: the words to hide and the regular expression.
+
+        Args:
+            user_input (dict[str, Any] | None): The submitted values, or None to show the form.
+
+        Returns:
+            ConfigFlowResult: The form (with errors if any), or the menu once the values are valid.
+
+        """
+        await self._async_defaults()
+        errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {}
+        effective = self._effective()
+        pattern = effective[CONF_HIDDEN_PATTERN]
+        suggested: dict[str, Any] = {
+            CONF_HIDDEN_WORDS: hidden_words(effective[CONF_HIDDEN_WORDS]),
+            CONF_HIDDEN_PATTERN: pattern if isinstance(pattern, str) else "",
+        }
+        if user_input is not None:
+            found = validate_hide(user_input)
+            if not found:
+                self._pending.update(hide_options(user_input))
+                return await self.async_step_init()
+            suggested.update(user_input)
+            errors, placeholders = _form_errors(found)
+        return self._hide_form(suggested, errors, placeholders)
+
+    def _hide_form(
+        self, suggested: Mapping[str, Any], errors: dict[str, str], placeholders: dict[str, str]
+    ) -> ConfigFlowResult:
+        """Show the hidden events page.
+
+        Args:
+            suggested (Mapping[str, Any]): The values to pre-fill.
+            errors (dict[str, str]): The error code per field.
+            placeholders (dict[str, str]): The placeholders of the errors shown.
+
+        Returns:
+            ConfigFlowResult: The form of the hidden events page.
+
+        """
+        schema = probatio.Schema(
+            {
+                probatio.Optional(CONF_HIDDEN_WORDS): TextSelector(TextSelectorConfig(multiple=True)),
+                probatio.Optional(CONF_HIDDEN_PATTERN): TextSelector(),
+            }
+        )
+        return self.async_show_form(
+            step_id=_STEP_HIDE,
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+            description_placeholders=placeholders,
+            last_step=False,
+        )
+
+    async def async_step_replace(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Edit the word replacements of the titles shown in the messages.
+
+        Args:
+            user_input (dict[str, Any] | None): The submitted values, or None to show the form.
+
+        Returns:
+            ConfigFlowResult: The form (with errors if any), or the menu once the values are valid.
+
+        """
+        await self._async_defaults()
+        errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {}
+        suggested: dict[str, Any] = {
+            CONF_REPLACEMENTS: [
+                {ITEM_SEARCH: replacement.search, ITEM_REPLACE: replacement.replace}
+                for replacement in replacement_list(self._effective()[CONF_REPLACEMENTS])
+            ]
+        }
+        if user_input is not None:
+            found = validate_replacements(user_input)
+            if not found:
+                self._pending.update(replacement_options(user_input))
+                return await self.async_step_init()
+            suggested.update(user_input)
+            errors, placeholders = _form_errors(found)
+        return self._replace_form(suggested, errors, placeholders)
+
+    def _replace_form(
+        self, suggested: Mapping[str, Any], errors: dict[str, str], placeholders: dict[str, str]
+    ) -> ConfigFlowResult:
+        """Show the word replacements page.
+
+        Args:
+            suggested (Mapping[str, Any]): The values to pre-fill.
+            errors (dict[str, str]): The error code per field.
+            placeholders (dict[str, str]): The placeholders of the errors shown.
+
+        Returns:
+            ConfigFlowResult: The form of the word replacements page.
+
+        """
+        schema = probatio.Schema(
+            {
+                probatio.Optional(CONF_REPLACEMENTS): ObjectSelector(
+                    ObjectSelectorConfig(
+                        multiple=True,
+                        fields={
+                            ITEM_SEARCH: {"required": True, "selector": TextSelector()},
+                            ITEM_REPLACE: {"required": False, "selector": TextSelector()},
+                        },
+                        label_field=ITEM_SEARCH,
+                        description_field=ITEM_REPLACE,
+                        translation_key=CONF_REPLACEMENTS,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id=_STEP_REPLACE,
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+            description_placeholders=placeholders,
+            last_step=False,
+        )
 
     async def async_step_texts(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Edit the title and the three global texts.

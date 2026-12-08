@@ -34,6 +34,8 @@
           "general": "General",
           "reminders": "Reminders - Timed events",
           "all_day": "Reminders - All-day events",
+          "hide": "Hide events",
+          "replace": "Replace words",
           "texts": "Texts",
           "test": "Test a reminder",
           "save": "Save"
@@ -97,6 +99,28 @@
           "all_day_reminders": "The reminders of the days before, one item per reminder: the number of days before the event, for example 1d or 2, then the text, for example: The event is tomorrow. The reminder on the day is set with the box above."
         }
       },
+      "hide": {
+        "title": "Hide events",
+        "description": "Events whose title contains one of these words, or matches the regular expression, are treated as if they were not in the calendar: no reminder and no missed notice, and their reminders already waiting are dropped when you save. This applies to timed and all-day events. For the words, case, accents and repeated spaces do not matter, and a word also matches inside a longer word: poubelle hides \"Sortir les poubelles\".",
+        "data": {
+          "hidden_words": "Words to hide",
+          "hidden_pattern": "Regular expression"
+        },
+        "data_description": {
+          "hidden_words": "One word or group of words per input; use the add button for the next one. Empty inputs are ignored.",
+          "hidden_pattern": "Optional. A Python regular expression searched in the title, whatever the case, for example `^(sortir|rentrer) les poubelles$`. Leave empty to hide by words only. Keep it short and simple: it is checked against every event at every reading of the calendar."
+        }
+      },
+      "replace": {
+        "title": "Replace words",
+        "description": "Change the title of the events in the messages. Each item replaces a text by another, in the order of the list, whatever the case; leave the replacement empty to remove the text. For example \" - anniversaire\" replaced by nothing turns \"Bastien - anniversaire\" into \"Bastien\". Repeated spaces are then merged and the title is trimmed; if nothing is left, the original title is kept. Only the messages change: hiding, the entities and the events of the integration use the original title.",
+        "data": {
+          "replacements": "Replacements"
+        },
+        "data_description": {
+          "replacements": "One item per replacement: the text to replace and its replacement (add one with the add button)."
+        }
+      },
       "texts": {
         "title": "Texts",
         "description": "The title and the global texts. Markers: {markers}. The missed text may also use {missed_by}, the name of the service that could not be notified.",
@@ -152,7 +176,10 @@
       "missed_requires_day0_reminder": "Missed notices are on: tick \"Reminder on the day\", or first turn missed notices off on the General page.",
       "missed_requires_zero_reminders": "Missed notices need the reminder at the start of each kind of event that is notified: \"Reminder at the start\" for timed events, \"Reminder on the day\" for all-day events. Tick it on its reminders page first, or leave missed notices off.",
       "start_in_list": "The reminder at the start is not set in the list: remove this item and tick \"Reminder at the start\" above the list.",
-      "same_day_in_list": "The reminder on the day is not set in the list: remove this item and tick \"Reminder on the day\" above the list."
+      "same_day_in_list": "The reminder on the day is not set in the list: remove this item and tick \"Reminder on the day\" above the list.",
+      "invalid_pattern": "This regular expression is not valid: {error}.",
+      "pattern_matches_empty": "This regular expression also matches an empty text, so it would hide most events, or all of them. Make it require at least one character.",
+      "empty_search": "Each replacement needs a text to replace: fill it in, or remove the item."
     }
   },
   "common": {
@@ -308,6 +335,18 @@
         "text": {
           "name": "Text",
           "description": "The message sent. The markers listed in the description of the page are replaced."
+        }
+      }
+    },
+    "replacements": {
+      "fields": {
+        "search": {
+          "name": "Text to replace",
+          "description": "Searched in the title whatever the case; spaces at the start and at the end count."
+        },
+        "replace": {
+          "name": "Replace with",
+          "description": "Leave empty to remove the text."
         }
       }
     },

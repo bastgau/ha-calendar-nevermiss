@@ -34,6 +34,8 @@
           "general": "Général",
           "reminders": "Rappels - Événements horaires",
           "all_day": "Rappels - Événements de journée entière",
+          "hide": "Masquer des événements",
+          "replace": "Remplacer des mots",
           "texts": "Textes",
           "test": "Tester un rappel",
           "save": "Enregistrer"
@@ -97,6 +99,28 @@
           "all_day_reminders": "Les rappels des jours précédents, un élément par rappel : le nombre de jours avant l'événement, par exemple 1j ou 2, puis le texte, par exemple : L'événement a lieu demain. Le rappel le jour même se règle avec la case ci-dessus."
         }
       },
+      "hide": {
+        "title": "Masquer des événements",
+        "description": "Les événements dont le titre contient l'un de ces mots, ou correspond à l'expression régulière, sont traités comme s'ils n'étaient pas dans le calendrier : aucun rappel ni avis manqué, et leurs rappels déjà en attente sont supprimés à l'enregistrement. Cela s'applique aux événements horaires et de journée entière. Pour les mots, la casse, les accents et les espaces répétés sont sans importance, et un mot correspond aussi à l'intérieur d'un mot plus long : poubelle masque « Sortir les poubelles ».",
+        "data": {
+          "hidden_words": "Mots à masquer",
+          "hidden_pattern": "Expression régulière"
+        },
+        "data_description": {
+          "hidden_words": "Un mot ou groupe de mots par champ ; utilisez le bouton d'ajout pour le suivant. Les champs vides sont ignorés.",
+          "hidden_pattern": "Facultatif. Une expression régulière Python recherchée dans le titre, sans tenir compte de la casse, par exemple `^(sortir|rentrer) les poubelles$`. Laissez vide pour masquer par mots seulement. Gardez-la courte et simple : elle est testée sur chaque événement à chaque lecture du calendrier."
+        }
+      },
+      "replace": {
+        "title": "Remplacer des mots",
+        "description": "Modifie le titre des événements dans les messages. Chaque élément remplace un texte par un autre, dans l'ordre de la liste, sans tenir compte de la casse ; laissez le remplacement vide pour supprimer le texte. Par exemple « - anniversaire » remplacé par rien transforme « Bastien - anniversaire » en « Bastien ». Les espaces répétés sont ensuite fusionnés et le titre est rogné ; s'il ne reste rien, le titre d'origine est conservé. Seuls les messages changent : le masquage, les entités et les événements de l'intégration utilisent le titre d'origine.",
+        "data": {
+          "replacements": "Remplacements"
+        },
+        "data_description": {
+          "replacements": "Un élément par remplacement : le texte à remplacer et son remplacement (ajoutez-en un avec le bouton d'ajout)."
+        }
+      },
       "texts": {
         "title": "Textes",
         "description": "Le titre et les textes globaux. Marqueurs : {markers}. Le texte de l'avis manqué peut aussi utiliser {missed_by}, le nom du service qui n'a pas pu être notifié.",
@@ -152,7 +176,10 @@
       "missed_requires_day0_reminder": "Les avis manqués sont activés : cochez « Rappel le jour même », ou désactivez d'abord les avis manqués dans la page Général.",
       "missed_requires_zero_reminders": "Les avis manqués exigent le rappel au début de chaque type d'événement notifié : « Rappel au début » pour les événements horaires, « Rappel le jour même » pour les événements de journée entière. Cochez-le d'abord dans sa page de rappels, ou laissez les avis manqués désactivés.",
       "start_in_list": "Le rappel au début ne se règle pas dans la liste : supprimez cet élément et cochez « Rappel au début » au-dessus de la liste.",
-      "same_day_in_list": "Le rappel le jour même ne se règle pas dans la liste : supprimez cet élément et cochez « Rappel le jour même » au-dessus de la liste."
+      "same_day_in_list": "Le rappel le jour même ne se règle pas dans la liste : supprimez cet élément et cochez « Rappel le jour même » au-dessus de la liste.",
+      "invalid_pattern": "Cette expression régulière n'est pas valide : {error}.",
+      "pattern_matches_empty": "Cette expression régulière correspond aussi à un texte vide : elle masquerait la plupart des événements, voire tous. Faites-lui exiger au moins un caractère.",
+      "empty_search": "Chaque remplacement a besoin d'un texte à remplacer : remplissez-le, ou supprimez l'élément."
     }
   },
   "common": {
@@ -308,6 +335,18 @@
         "text": {
           "name": "Texte",
           "description": "Le message envoyé. Les marqueurs listés dans la description de la page sont remplacés."
+        }
+      }
+    },
+    "replacements": {
+      "fields": {
+        "search": {
+          "name": "Texte à remplacer",
+          "description": "Recherché dans le titre sans tenir compte de la casse ; les espaces au début et à la fin comptent."
+        },
+        "replace": {
+          "name": "Remplacer par",
+          "description": "Laissez vide pour supprimer le texte."
         }
       }
     },
