@@ -18,6 +18,7 @@ from custom_components.calendar_nevermiss.sample import (
     sample_event,
     sample_messages,
 )
+from custom_components.calendar_nevermiss.titles import TitleRules
 import pytest
 
 from .helpers import TZ, make_config
@@ -390,3 +391,33 @@ def test_the_language_is_the_one_given() -> None:
     [message, _] = sample_messages("d1", config, NOW, TZ, FAMILY, "fr", "Événement de test")
 
     assert message.message == "1 jour"
+
+
+# --- hidden words and replacements (revision 17) ----------------------------------------------------------------------
+
+
+def test_a_replacement_matching_the_test_event_name_applies_to_the_message_and_the_title() -> None:
+    """The test page goes through the real render path: a replacement of "Test event" shows in the message and title."""
+    titles = TitleRules.from_options([], "", [{"search": "Test event", "replace": "Replaced"}])
+    config = _config(reminders=(ReminderRule(0, "{event_name}"),), title_text="T {event_name}", titles=titles)
+
+    messages = _messages("o0", config)
+
+    assert {m.message for m in messages} == {"Replaced"}
+    assert {m.title for m in messages} == {"T Replaced"}
+
+
+def test_the_missed_notice_uses_the_replacement_too() -> None:
+    """The missed notice text is rendered with the replaced name."""
+    titles = TitleRules.from_options([], "", [{"search": "event", "replace": "thing"}])
+    config = _config(missed_text="{event_name}", titles=titles)
+
+    assert {m.message for m in _messages(TEST_CHOICE_MISSED, config)} == {"Test thing"}
+
+
+def test_a_hidden_word_matching_the_test_event_name_does_not_block_the_test() -> None:
+    """Hiding is not applied on the test page: the chosen reminder is still sent."""
+    titles = TitleRules.from_options(["test"], "event", [])
+    config = _config(reminders=(ReminderRule(0, "{event_name}"),), titles=titles)
+
+    assert [m.message for m in _messages("o0", config)] == [EVENT, EVENT]
