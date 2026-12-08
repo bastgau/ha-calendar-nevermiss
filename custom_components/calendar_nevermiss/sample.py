@@ -237,12 +237,13 @@ def sample_messages(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-argume
                 service=name,
                 title=title,
                 message=render_message(
-                    config.missed_text, build_context(event, now, tz, calendar_name, lang, missed_by)
+                    config.missed_text,
+                    build_context(event, now, tz, calendar_name, lang, missed_by, titles=config.titles),
                 ),
             )
             for name, missed_by in targets
         ]
-    context = build_context(event, now, tz, calendar_name, lang)
+    context = build_context(event, now, tz, calendar_name, lang, titles=config.titles)
     title = render_title(config.title_text, calendar_context if config.group else context)
     message = render_message(choose_text(value, event_status(event, now), config), context)
     return [SampleMessage(service=name, title=title, message=message) for name in config.recipients]
