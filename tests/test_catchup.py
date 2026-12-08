@@ -33,6 +33,7 @@ from custom_components.calendar_nevermiss.models import (
     event_key,
 )
 from custom_components.calendar_nevermiss.planner import ReadWindow, build_steps
+from custom_components.calendar_nevermiss.titles import TitleRules
 import pytest
 
 from .helpers import (
@@ -1394,3 +1395,103 @@ def test_scenario_outage_with_latest_only_sends_one_message_per_event() -> None:
     assert state.ledger[(KEY, "o-15", "alice")].outcome == Outcome.SUPERSEDED
     assert state.ledger[(KEY, "o0", "alice")].outcome == Outcome.SENT
     assert not run(state, at(6))
+
+
+# --- hidden events (revision 17) -------------------------------------------------------------------------------------
+
+HIDING = TitleRules.from_options(["dentist"], "", [])
+
+
+def test_apply_config_drops_the_pending_items_and_notices_of_a_hidden_event() -> None:
+    """Items and notices (own and fallback) of a hidden event go, those of other events stay; no ledger entry."""
+    state = state_with(
+        pending("o0", 0),
+        pending("o0", 0, "bob", event=OTHER),
+        notice("alice"),
+        notice("carol", is_fallback=True),
+        notice("alice", event=OTHER),
+        notice("carol", is_fallback=True, event=OTHER),
+    )
+    config = make_config(recipients=("alice", "bob"), fallback_recipients=("carol",), titles=HIDING)
+
+    apply_config(state, config)
+
+    assert list(state.pending) == [(OTHER_KEY, "o0", "bob")]
+    assert set(state.missed) == {(OTHER_KEY, "o0", "alice"), (OTHER_KEY, "o0", "carol")}
+    assert not state.ledger
+
+
+def test_apply_config_without_hiding_rules_keeps_the_event() -> None:
+    """The same state is untouched when nothing is hidden (and a replacement does not hide)."""
+    state = state_with(pending("o0", 0), notice("alice"))
+    config = make_config(titles=TitleRules.from_options([], "", [{"search": "Dentist", "replace": "D"}]))
+
+    apply_config(state, config)
+
+    assert list(state.pending) == [(KEY, "o0", "alice")]
+    assert list(state.missed) == [(KEY, "o0", "alice")]
+
+
+def test_reconcile_cancels_the_queued_step_of_an_event_that_became_hidden() -> None:
+    """A read where the event is hidden has no step for it: its queued step is cancelled, as for a vanished event."""
+    state = state_with(pending("o0", 0))
+
+    transitions = run(state, at(5), make_config(titles=HIDING))
+
+    assert kinds(transitions) == [("cancelled", "o0", "alice")]
+    assert not state.pending
+    assert state.ledger[(KEY, "o0", "alice")].outcome == Outcome.CANCELLED
+
+
+def test_reconcile_a_hidden_event_queues_nothing() -> None:
+    """With the event hidden from the start, nothing is queued, expired or noticed."""
+    state = state_with(last_scan_at=at(-60))
+
+    transitions = run(state, at(40), make_config(titles=HIDING))
+
+    assert not transitions
+    assert not state.pending
+    assert not state.missed
+    assert not state.ledger
+
+
+def test_reconcile_unhiding_requeues_a_step_that_is_still_due() -> None:
+    """Hidden then shown while the step is due: it is queued again, from zero attempts."""
+    state = NotifierState.empty()
+    run(state, at(5))
+    state.pending[(KEY, "o0", "alice")].attempts = 3
+    run(state, at(6), make_config(titles=HIDING))
+    assert not state.pending
+
+    transitions = run(state, at(7))
+
+    assert ("added", "o0", "alice") in kinds(transitions)
+    assert state.pending[(KEY, "o0", "alice")].attempts == 0
+    assert (KEY, "o0", "alice") not in state.ledger
+
+
+def test_reconcile_unhiding_does_not_requeue_a_step_sent_before() -> None:
+    """A step sent before the event was hidden stays sent."""
+    state = state_with(ledger("o-15", Outcome.SENT), ledger("o0", Outcome.SENT))
+    run(state, at(5), make_config(titles=HIDING))
+
+    transitions = run(state, at(6))
+
+    assert not transitions
+    assert not state.pending
+    assert state.ledger[(KEY, "o0", "alice")].outcome == Outcome.SENT
+
+
+def test_reconcile_a_start_step_that_expired_while_hidden_makes_no_notice_after_unhiding() -> None:
+    """The passes kept scanning while hidden, so the step is not "unseen": nothing is recorded, no notice."""
+    state = state_with(last_scan_at=at(-60))
+    run(state, at(5), make_config(titles=HIDING))
+    state.last_scan_at = at(5)
+    run(state, at(20), make_config(titles=HIDING))
+    state.last_scan_at = at(20)
+
+    transitions = run(state, at(40))
+
+    assert not [transition for transition in transitions if transition.kind != TransitionKind.EXPIRED]
+    assert not state.missed
+    assert not state.pending
