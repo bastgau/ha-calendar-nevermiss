@@ -470,8 +470,8 @@ def apply_config(state: NotifierState, config: NotifierConfig) -> None:
     was removed, or its kind of events is now ignored). A notice is dropped when its recipient is no longer a recipient (or
     no longer a fallback recipient, for a fallback notice). When "missed" notices are disabled, every queued notice is
     dropped. When a kind of events is ignored, the queued notices of that kind (step id ``o...`` for timed events,
-    ``d...`` for all-day events), own and fallback alike, are dropped too. Dropped items get no notice and no ledger
-    entry.
+    ``d...`` for all-day events), own and fallback alike, are dropped too. Pending items and notices (own and
+    fallback) whose event is hidden by its title are dropped. Dropped items get no notice and no ledger entry.
 
     Args:
         state (NotifierState): The state, changed in place.
@@ -487,7 +487,11 @@ def apply_config(state: NotifierState, config: NotifierConfig) -> None:
         step_ids |= {rule.step_id for rule in config.all_day_reminders}
 
     for key, item in list(state.pending.items()):
-        if item.recipient not in recipients or item.step_id not in step_ids:
+        if (
+            item.recipient not in recipients
+            or item.step_id not in step_ids
+            or config.titles.is_hidden(item.event.summary)
+        ):
             del state.pending[key]
     for key, notice in list(state.missed.items()):
         kind = step_kind(key[1])
@@ -497,6 +501,7 @@ def apply_config(state: NotifierState, config: NotifierConfig) -> None:
         if (
             not config.missed_enabled
             or ignored
+            or config.titles.is_hidden(notice.event.summary)
             or notice.recipient not in (fallbacks if notice.is_fallback else recipients)
         ):
             del state.missed[key]
