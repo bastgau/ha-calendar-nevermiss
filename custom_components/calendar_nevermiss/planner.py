@@ -134,7 +134,8 @@ def build_steps(events: Iterable[CalendarEventData], config: NotifierConfig, tz:
 
     A timed event gets one step per timed rule, only when timed events are notified. An all-day event gets one step per
     all-day rule, only when all-day events are notified; a multi-day event uses its first day only, so ``d0`` happens
-    once. An event of an ignored kind gets no step. The step expires ``config.expiry`` after it is due.
+    once. An event of an ignored kind, or hidden by its title, gets no step. The step expires ``config.expiry`` after
+    it is due.
 
     Args:
         events (Iterable[CalendarEventData]): The events read from the calendar.
@@ -148,6 +149,8 @@ def build_steps(events: Iterable[CalendarEventData], config: NotifierConfig, tz:
     expiry = config.expiry
     steps: list[Step] = []
     for event in events:
+        if config.titles.is_hidden(event.summary):
+            continue
         key = event_key(config.calendar_entity_id, event)
         planned: list[tuple[str, datetime]] = []
         if event.all_day:
@@ -186,6 +189,7 @@ def ignored_events(
 
     An event is picked when its kind (timed or all-day) is ignored, the "log ignored events" option of that kind is on
     and its key is not in ``seen``; the key of each event picked is then added to ``seen``, so the next call skips it.
+    An event hidden by its title is never picked.
 
     Args:
         events (Iterable[CalendarEventData]): The events read from the calendar.
@@ -198,6 +202,8 @@ def ignored_events(
     """
     picked: list[CalendarEventData] = []
     for event in events:
+        if config.titles.is_hidden(event.summary):
+            continue
         if event.all_day:
             wanted = config.all_day_mode == KindMode.IGNORE and config.all_day_ignored_log
         else:
