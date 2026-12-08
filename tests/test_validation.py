@@ -18,6 +18,7 @@ from custom_components.calendar_nevermiss.const import (
     CONF_TITLE_TEXT,
     DAYS_MAX,
     DAYS_MIN,
+    FILTER_TEXT_MAX_LEN,
     FORM_SAME_DAY_REMINDER,
     FORM_SAME_DAY_TEXT,
     FORM_START_REMINDER,
@@ -31,6 +32,7 @@ from custom_components.calendar_nevermiss.models import AllDayRule, ReminderRule
 from custom_components.calendar_nevermiss.validation import (
     ERROR_DUPLICATE_DAYS,
     ERROR_DUPLICATE_OFFSET,
+    ERROR_EMPTY_SEARCH,
     ERROR_EMPTY_TEXT,
     ERROR_FALLBACK_OVERLAP,
     ERROR_INVALID_DAYS,
@@ -38,6 +40,7 @@ from custom_components.calendar_nevermiss.validation import (
     ERROR_INVALID_EXPIRY,
     ERROR_INVALID_LINE,
     ERROR_INVALID_OFFSET,
+    ERROR_INVALID_PATTERN,
     ERROR_INVALID_TEMPLATE,
     ERROR_MISSED_REQUIRES_DAY0,
     ERROR_MISSED_REQUIRES_START,
@@ -45,6 +48,7 @@ from custom_components.calendar_nevermiss.validation import (
     ERROR_NO_RECIPIENTS,
     ERROR_NO_REMINDERS,
     ERROR_NOTHING_TO_NOTIFY,
+    ERROR_PATTERN_MATCHES_EMPTY,
     ERROR_SAME_DAY_IN_LIST,
     ERROR_START_IN_LIST,
     ERROR_TEXT_TOO_LONG,
@@ -56,16 +60,20 @@ from custom_components.calendar_nevermiss.validation import (
     format_days,
     format_duration_minutes,
     format_reminders,
+    hide_options,
     parse_all_day_page,
     parse_days,
     parse_duration_minutes,
     parse_expiry_minutes,
     parse_timed_page,
+    replacement_options,
     start_rule_text,
     validate_all_day,
     validate_combination,
     validate_general,
+    validate_hide,
     validate_missed_enabled,
+    validate_replacements,
     validate_texts,
     validate_timed,
 )
@@ -1750,3 +1758,158 @@ def test_validate_combination_reports_the_missed_errors_on_the_boxes_in_order() 
         (FORM_START_REMINDER, ERROR_MISSED_REQUIRES_START),
         (FORM_SAME_DAY_REMINDER, ERROR_MISSED_REQUIRES_DAY0),
     ]
+
+
+# --- hide events and replace words (revision 17) ---------------------------------------------------------------------
+
+CAP = FILTER_TEXT_MAX_LEN
+
+
+def _codes(errors: list[FieldError]) -> list[tuple[str, str]]:
+    """Return ``(field, code)`` of each error."""
+    return [(error.field, error.code) for error in errors]
+
+
+def test_hide_empty_input_is_valid_and_stored_empty() -> None:
+    """Nothing submitted: no error, empty words and no pattern."""
+    assert not validate_hide({})
+    assert hide_options({}) == {"hidden_words": [], "hidden_pattern": ""}
+
+
+def test_hide_words_are_cleaned_silently() -> None:
+    """Blank words and duplicates are dropped without an error, the rest stays as typed (stripped), in order."""
+    values = {"hidden_words": ["Poubelle", "", "  ", "poubelle ", "anniversaire", 4]}
+
+    assert not validate_hide(values)
+    assert hide_options(values)["hidden_words"] == ["Poubelle", "anniversaire"]
+
+
+@pytest.mark.parametrize(("length", "valid"), [(CAP, True), (CAP + 1, False)])
+def test_hide_word_length_cap(length: int, valid: bool) -> None:
+    """A word of 200 characters is accepted, one of 201 gives ``text_too_long`` with ``{max}``."""
+    errors = validate_hide({"hidden_words": ["a" * length]})
+
+    assert (not errors) is valid
+    if not valid:
+        assert errors == [FieldError("hidden_words", ERROR_TEXT_TOO_LONG, {"max": "200"})]
+
+
+def test_hide_a_long_word_is_measured_after_stripping() -> None:
+    """The blanks around a word do not count."""
+    assert not validate_hide({"hidden_words": [f"  {'a' * CAP}  "]})
+
+
+@pytest.mark.parametrize("pattern", ["", "   ", None, 5])
+def test_hide_a_blank_pattern_is_no_pattern(pattern: object) -> None:
+    """A blank or non-string pattern is valid and stored as an empty string."""
+    values = {"hidden_pattern": pattern}
+
+    assert not validate_hide(values)
+    assert hide_options(values)["hidden_pattern"] == ""
+
+
+def test_hide_a_valid_pattern_is_stored_as_typed() -> None:
+    """The pattern keeps its leading and trailing spaces."""
+    pattern = " ^(sortir|rentrer) les poubelles$ "
+
+    assert not validate_hide({"hidden_pattern": pattern})
+    assert hide_options({"hidden_pattern": pattern})["hidden_pattern"] == pattern
+
+
+def test_hide_an_invalid_pattern_gives_the_error_message() -> None:
+    """A pattern that does not compile gives ``invalid_pattern`` with Python's message in ``{error}``."""
+    errors = validate_hide({"hidden_pattern": "("})
+    assert len(errors) == 1
+    error = errors[0]
+
+    assert (error.field, error.code) == ("hidden_pattern", ERROR_INVALID_PATTERN)
+    assert error.placeholders["error"].strip()
+
+
+def test_hide_a_pattern_is_checked_for_its_length_before_it_is_compiled() -> None:
+    """201 characters give ``text_too_long`` even when the pattern would not compile."""
+    assert validate_hide({"hidden_pattern": "(" * (CAP + 1)}) == [
+        FieldError("hidden_pattern", ERROR_TEXT_TOO_LONG, {"max": "200"})
+    ]
+    assert not validate_hide({"hidden_pattern": "a" * CAP})
+
+
+@pytest.mark.parametrize("pattern", ["x|", ".*", "a?", "^$"])
+def test_hide_a_pattern_that_matches_nothing_is_refused(pattern: str) -> None:
+    """A pattern that also matches an empty text would hide everything."""
+    assert validate_hide({"hidden_pattern": pattern}) == [FieldError("hidden_pattern", ERROR_PATTERN_MATCHES_EMPTY)]
+
+
+def test_hide_reports_one_error_per_field() -> None:
+    """Both fields wrong: one error on each, words first."""
+    errors = validate_hide({"hidden_words": ["a" * (CAP + 1)], "hidden_pattern": "("})
+
+    assert _codes(errors) == [("hidden_words", ERROR_TEXT_TOO_LONG), ("hidden_pattern", ERROR_INVALID_PATTERN)]
+
+
+@pytest.mark.parametrize("values", [{}, {"replacements": []}, {"replacements": None}, {"replacements": "x"}])
+def test_replacements_empty_absent_or_not_a_list_are_valid(values: dict[str, Any]) -> None:
+    """Nothing to replace is valid and stored as an empty list."""
+    assert not validate_replacements(values)
+    assert replacement_options(values) == {"replacements": []}
+
+
+def test_replacements_are_stored_as_typed_in_order() -> None:
+    """Spaces are kept, the order is kept, a missing replacement is empty, duplicates are accepted."""
+    values = {
+        "replacements": [
+            {"search": " - anniversaire", "replace": ""},
+            {"search": "a"},
+            {"search": "a", "replace": "b"},
+            "not a mapping",
+            {"search": "", "replace": ""},
+            {},
+        ]
+    }
+
+    assert not validate_replacements(values)
+    assert replacement_options(values) == {
+        "replacements": [
+            {"search": " - anniversaire", "replace": ""},
+            {"search": "a", "replace": ""},
+            {"search": "a", "replace": "b"},
+        ]
+    }
+
+
+@pytest.mark.parametrize("search", ["", "  ", None])
+def test_replacement_without_a_text_to_replace_is_refused(search: object) -> None:
+    """A row with a replacement but no text to replace gives ``empty_search``."""
+    assert validate_replacements({"replacements": [{"search": search, "replace": "x"}]}) == [
+        FieldError("replacements", ERROR_EMPTY_SEARCH)
+    ]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [{"search": "a" * (CAP + 1), "replace": ""}, {"search": "a", "replace": "b" * (CAP + 1)}],
+    ids=["search", "replace"],
+)
+def test_replacement_texts_have_a_length_cap(item: dict[str, str]) -> None:
+    """201 characters in either text give ``text_too_long`` with ``{max}``."""
+    assert validate_replacements({"replacements": [item]}) == [
+        FieldError("replacements", ERROR_TEXT_TOO_LONG, {"max": "200"})
+    ]
+
+
+def test_replacement_texts_of_200_characters_are_accepted() -> None:
+    """The cap is inclusive."""
+    assert not validate_replacements({"replacements": [{"search": "a" * CAP, "replace": "b" * CAP}]})
+
+
+def test_replacements_report_the_first_item_in_error_only() -> None:
+    """One error on the field, for the first bad item."""
+    values = {
+        "replacements": [
+            {"search": "ok", "replace": ""},
+            {"search": "", "replace": "x"},
+            {"search": "a" * (CAP + 1), "replace": ""},
+        ]
+    }
+
+    assert validate_replacements(values) == [FieldError("replacements", ERROR_EMPTY_SEARCH)]
