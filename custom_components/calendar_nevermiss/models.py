@@ -10,7 +10,7 @@ All datetimes in memory are timezone-aware. In the Store they are ISO 8601 strin
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from enum import Enum
 import hashlib
@@ -26,6 +26,8 @@ from .const import (
     CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
     CONF_GROUP,
+    CONF_HIDDEN_PATTERN,
+    CONF_HIDDEN_WORDS,
     CONF_MISSED_ENABLED,
     CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
@@ -33,6 +35,7 @@ from .const import (
     CONF_PAST_TEXT,
     CONF_RECIPIENTS,
     CONF_REMINDERS,
+    CONF_REPLACEMENTS,
     CONF_TIMED_IGNORED_LOG,
     CONF_TIMED_MODE,
     CONF_TITLE_TEXT,
@@ -72,6 +75,7 @@ from .const import (
     KindMode,
     Outcome,
 )
+from .titles import TitleRules
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -479,6 +483,7 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
         ongoing_text (str): Template of a reminder that arrives after the start.
         past_text (str): Template of a reminder that arrives after the end.
         missed_text (str): Template of the "missed" notice.
+        titles (TitleRules): The hidden words and pattern and the word replacements of the event titles.
 
     """
 
@@ -500,6 +505,7 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
     ongoing_text: str
     past_text: str
     missed_text: str
+    titles: TitleRules = field(default_factory=TitleRules)
 
     @property
     def expiry(self) -> timedelta:
@@ -582,6 +588,9 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
             ongoing_text=_as_text(options.get(CONF_ONGOING_TEXT), defaults.ongoing),
             past_text=_as_text(options.get(CONF_PAST_TEXT), defaults.past),
             missed_text=_as_text(options.get(CONF_MISSED_TEXT), defaults.missed),
+            titles=TitleRules.from_options(
+                options.get(CONF_HIDDEN_WORDS), options.get(CONF_HIDDEN_PATTERN), options.get(CONF_REPLACEMENTS)
+            ),
         )
 
     def rule_for(self, step_id: str) -> ReminderRule | AllDayRule | None:
@@ -631,6 +640,9 @@ def default_options(defaults: DefaultTexts) -> dict[str, Any]:
         CONF_ONGOING_TEXT: defaults.ongoing,
         CONF_PAST_TEXT: defaults.past,
         CONF_MISSED_TEXT: defaults.missed,
+        CONF_HIDDEN_WORDS: [],
+        CONF_HIDDEN_PATTERN: "",
+        CONF_REPLACEMENTS: [],
     }
 
 
