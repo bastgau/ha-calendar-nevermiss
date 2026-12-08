@@ -8,6 +8,22 @@ entry title from the calendar state name (13), read-window guard (7), coordinato
 per-delivery error handling: 5.2, 6, 6.1, 19), options flow checking only newly added recipients (13), helpers that
 were designed but not built (`as_utc`, `is_later_step`: 2, 4, 7); points not settled in 23.3.
 
+Revision 17 (2026-12-08): owner request to hide events and to replace words in their titles (`CLAUDE.md`, "Owner
+decisions on hiding events and replacing words"; rows W1 and W2 of section 23.11). Owner, verbatim: "Mettons en place
+deux fonctionnalités : 1. La possibilité de masquer des évènements. Par exemple : "poubelle" va ignorer tous les
+évènements dont le nom est "sortir les poubelles". On donne la possibilité de masquer des mots (avec un add pour
+plusieurs mots) ou un pattern (séparé). 2. On donne la possibilité de remplacer des mots. Par exemple : " -
+anniversaire" est remplacé par "". Mon événement "Bastien - anniversaire" deviens "Bastien"." **Specification, not
+yet built.** Revision 16 is built (`sample.py`, `config_flow.py` steps `test` / `test_result`,
+`sender.async_send_each`, `calendar_reader.calendar_name`) [VERIFIED by reading the source, not run]. Two new options
+pages in the menu, after `all_day` and before `texts`: `hide` ("Hide events" / "Masquer des événements": a list of
+words, one input each with an add button, and one optional Python regular expression) and `replace` ("Replace words"
+/ "Remplacer des mots": an `ObjectSelector` list of `{search, replace}` pairs). A hidden event is treated as absent
+from the calendar read (no step, no notice, its queued items and notices dropped at the reload); replacements change
+only the title shown in messages (`{event_name}`), never the event key, the stored copies, the entities, the bus
+events or the logs. New pure module `titles.py`; new stored options `hidden_words`, `hidden_pattern`,
+`replacements`. Spec: 13.6; also 1, 2, 3, 4, 6.1, 7, 8, 10, 13.2, 17, 18, 21, 22, 23.11.
+
 Revision 16 (2026-12-07): owner request to test a reminder from the options (`CLAUDE.md`, "Owner decision on testing
 reminders"; row T1 of section 23.10). Owner, verbatim: "Est-ce qu'il est possible de mettre un bouton pour tester une
 notification et envoyer un test." / "Il faut un bouton par rappel et pour un envoie le jour j ou a l'heure" / (told
@@ -271,7 +287,8 @@ reminder steps, retry undelivered ones per recipient until they expire, catch up
 reminder of an event is sent; no option since revision 15, K1), and send a "missed" notice when the **start** step of an event expired undelivered. State persists across
 restarts. Entities, four actions, three bus events, diagnostics, `en` and `fr` translations. HACS distribution.
 Since revision 16, the options flow can send one chosen reminder at once, rendered with a fictitious event, to check
-its text and its recipients (13.5).
+its text and its recipients (13.5). Since revision 17, events can be hidden by words or by a regular expression on
+their title, and words of the title can be replaced in the messages (13.6).
 
 **Out (and why).**
 
@@ -301,6 +318,7 @@ custom_components/calendar_nevermiss/
   validation.py       pure parsing and validation of options (reminder lines, texts, numbers)
   planner.py          pure read window, steps, status, text choice
   sample.py           pure (revision 16) choices and fictitious event of the "Test a reminder" page, its messages
+  titles.py           pure (revision 17) hidden events (words, pattern) and word replacements in event titles
   catchup.py          pure state machine: reconcile, expiry, catch-up, notices, deliveries, results
   store.py            HA   Store wrapper (schema v1)
   i18n.py             HA   loads the default texts of hass.config.language from the translation files
@@ -320,7 +338,7 @@ custom_components/calendar_nevermiss/
 
 Rules:
 
-- `const`, `models`, `templates`, `validation`, `planner`, `catchup`, `sample` import nothing from `homeassistant` (and not
+- `const`, `models`, `templates`, `validation`, `planner`, `catchup`, `sample`, `titles` import nothing from `homeassistant` (and not
   `probatio`). They get the time zone (`zoneinfo.ZoneInfo`/`tzinfo`), the language (`str`) and `now` (aware
   `datetime`) as arguments. Deviation from the plan, which put `templates.py` on the HA side: it needs nothing from HA,
   so it is pure and tested without an instance.
@@ -350,6 +368,10 @@ Rules:
   `validation` (`format_duration_minutes`, `format_days`); only `config_flow` imports it. `config_flow` also calls
   `sender.async_send_each` and `calendar_reader.calendar_name` directly, never the coordinator: the test page works
   when the entry is not loaded (13.5).
+- Revision 17 (13.6): `titles` imports `const` only (stdlib `re`, `unicodedata`); `models` imports `titles`
+  (`NotifierConfig.titles`), `validation` imports `titles` (word cleaning, pattern compilation). `planner`,
+  `catchup`, `templates` and `sample` use it only through `config.titles` (a `TitleRules` object), so they need no
+  new import except `templates` (the type of the `titles` argument of `build_context`, under `TYPE_CHECKING`).
 - Platforms, `services.py` and `diagnostics.py` only talk to the coordinator (via `entry.runtime_data`).
 - `repairs.py` imports `const` and `store` only, never the coordinator. An entry in error has no runtime data.
   `__init__.py` does not import `repairs.py`: it uses `homeassistant.helpers.issue_registry` and the ids in `const`.
@@ -373,6 +395,10 @@ CONF_MISSED_ENABLED = "missed_enabled"; CONF_GROUP = "group"
     # revision 15 (K1): CONF_CATCH_UP removed, with the CatchUp enum and DEFAULT_CATCH_UP
 CONF_TITLE_TEXT = "title_text"; CONF_ONGOING_TEXT = "ongoing_text"; CONF_PAST_TEXT = "past_text"
 CONF_MISSED_TEXT = "missed_text"
+# revision 17 (13.6): hide and replace pages; form field names equal the stored keys
+CONF_HIDDEN_WORDS = "hidden_words"; CONF_HIDDEN_PATTERN = "hidden_pattern"; CONF_REPLACEMENTS = "replacements"
+ITEM_SEARCH = "search"; ITEM_REPLACE = "replace"      # keys of one replacement, stored and in the form
+FILTER_TEXT_MAX_LEN = 200     # one hidden word, the pattern, one search, one replace (one cap: one {max} per page)
 # no OPTION_KEYS constant: the stored option keys are the keys of models.default_options (section 4)
 
 class KindMode(StrEnum): IGNORE = "ignore"; NOTIFY = "notify"   # one enum for timed_mode and all_day_mode
@@ -505,6 +531,8 @@ class NotifierConfig:
     ongoing_text: str
     past_text: str
     missed_text: str
+    titles: TitleRules = TitleRules()        # revision 17 (13.6): hidden words / pattern, replacements; last field,
+                                             # with a default so that every direct construction (tests) still works
     @property
     def expiry(self) -> timedelta: ...           # timedelta(minutes=expiry_minutes)
     @property
@@ -671,6 +699,12 @@ simply dropped and its default applies. Since revision 13 the general page is st
 | `all_day_time`                                           | `"HH:MM:SS"`                    | `08:00:00`                  | `all_day`           |
 | `all_day_reminders`                                      | `list[{"days": int, "text"}]`   | `1`, `0` (language texts)   | `all_day`           |
 | `title_text`, `ongoing_text`, `past_text`, `missed_text` | `str`                           | language defaults (4.4)     | `texts`             |
+| `hidden_words` (revision 17)                             | `list[str]`                     | `[]`                        | `hide`              |
+| `hidden_pattern` (revision 17)                           | `str` (`""` = none)             | `""`                        | `hide`              |
+| `replacements` (revision 17)                             | `list[{"search", "replace"}]`   | `[]`                        | `replace`           |
+
+The three revision 17 keys are language-free: `strip_defaults` does not touch them (stored as submitted, like the
+numbers and booleans), and `default_options` holds them with their empty defaults so that `save` keeps them (13.6).
 
 ### 4.1 Response shape of `calendar.get_events`
 
@@ -737,6 +771,10 @@ change of the HA time zone does not re-key all-day events). Because `uid` never 
 title change re-keys the event: pending steps of the old key are cancelled and still-due steps of the new key are
 added, i.e. a re-notification **only** if the title changes while a step is due (accepted, decision Q1). A time change re-keys too, as
 the plan wants. sha256 rather than md5 avoids ruff `S324`.
+
+Revision 17 (13.6): the key is always built from the **original** `summary` as read. Word replacements change only
+the rendered `{event_name}`; hiding never changes a key. Changing the replacements therefore never re-keys an event
+and never re-sends anything.
 
 ### 4.4 Default texts follow the Home Assistant language
 
@@ -1051,6 +1089,10 @@ As built, `tz = dt_util.get_default_time_zone()` and `lang = self.hass.config.la
      more (see 23.5, O-b). Its size is bounded by the events seen in the read windows of one setup [DEDUCED,
      acceptable]. The events are those of the **normal** read window, which is not widened for an ignored kind
      (owner decision O8, section 7). Nothing is logged after a failed read.
+   - **Hidden events (revision 17, 13.6).** No new coordinator code: `build_steps` and `ignored_events` both skip an
+     event for which `config.titles.is_hidden(event.summary)` is true, so a hidden event gets no step (and its
+     queued steps are cancelled by `reconcile` like those of a vanished event) and is never logged as ignored. Hidden
+     events are not logged at all (23.11, H-b).
 2. **Reconcile.** `transitions = catchup.reconcile(state, steps, window, config, now)` — with `steps=None` only expiry
    runs, nothing is added nor cancelled (plan: "si la lecture échoue, rien n'est supprimé").
 3. **Select.** `deliveries = catchup.select_deliveries(state, config, now)`.
@@ -1092,6 +1134,11 @@ def is_start_step(step_id: str) -> bool: ...           # step_id in {"o0", "d0"}
 def event_status(event: CalendarEventData, now: datetime) -> EventStatus: ...
 def choose_text(step_id: str, status: EventStatus, config: NotifierConfig) -> str: ...
 ```
+
+**Hidden events (revision 17, 13.6).** `build_steps` and `ignored_events` start their loop with `if
+config.titles.is_hidden(event.summary): continue`, before the kind is looked at: hiding applies to timed and all-day
+events alike, and a hidden event of an ignored kind is not logged either. `read_window` is unchanged (hidden events
+are read, then dropped; the window does not depend on titles).
 
 **Step order (as built).** The designed `planner.is_later_step(step_id, than)` was not built. "Later step" is decided
 by a private `catchup._step_order(step_id) -> int`: the offset for `o<n>`, minus the days for `d<n>` (so `d1` <
@@ -1197,7 +1244,9 @@ class TemplateError(ValueError):
 def validate_template(text: str, allowed: frozenset[str] = KNOWN_MARKERS) -> None: ...
 def render(text: str, context: Mapping[str, str]) -> str: ...          # never raises
 def build_context(event: CalendarEventData, now: datetime, tz: tzinfo, calendar_name: str, lang: str,
-                  missed_by: Sequence[str] = ()) -> dict[str, str]: ...
+                  missed_by: Sequence[str] = (), *, titles: TitleRules = TitleRules()) -> dict[str, str]: ...
+    # revision 17 (13.6): new keyword-only `titles`; "event_name" = titles.display(event.summary). Callers:
+    # coordinator._render_delivery (both calls) and sample.sample_messages (both calls) pass titles=config.titles.
 def humanize_minutes(minutes: int, lang: str) -> str: ...
 def humanize_days(days: int, lang: str) -> str: ...
 def format_when(value: datetime, all_day: bool, tz: tzinfo, lang: str) -> str: ...
@@ -1216,7 +1265,7 @@ a missing value renders as `""`.
 
 | marker              | value                                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `event_name`        | `summary`                                                                                                          |
+| `event_name`        | `titles.display(summary)` (revision 17: replacements applied; `summary` itself when there are none)                |
 | `event_date`        | timed: `humanize_minutes(round(abs(start - now) / 60 s))`; all-day: `humanize_days(abs(start_date - today_local))` |
 | `event_start`       | `format_when(start)`; all-day → date only                                                                          |
 | `event_end`         | `format_when(end)`; all-day → **last day** (`end - 1 day`) because end is exclusive                                |
@@ -1837,6 +1886,8 @@ class SendResult:
     error: str | None = None            # truncated to STATE_MAX_LEN
 
 def apply_config(state: NotifierState, config: NotifierConfig) -> None: ...
+    # revision 17 (13.6): also drops every pending item and every notice (own and fallback) whose stored event copy
+    # is hidden: config.titles.is_hidden(item.event.summary). No ledger entry, no transition, as for the other drops.
 def reconcile(state: NotifierState, steps: Sequence[Step] | None, window: ReadWindow | None,
               config: NotifierConfig, now: datetime) -> list[Transition]: ...
 def select_deliveries(state: NotifierState, config: NotifierConfig, now: datetime) -> list[Delivery]: ...
@@ -2363,6 +2414,7 @@ _STEP_TEXTS: Final = "texts"          # unchanged
 _STEP_SAVE: Final = "save"            # menu option only, never a form of its own
 _MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_TEXTS, _STEP_SAVE)
 # revision 16 (13.5): _STEP_TEST ("test") is inserted between _STEP_TEXTS and _STEP_SAVE
+# revision 17 (13.6): _STEP_HIDE ("hide") and _STEP_REPLACE ("replace") are inserted between _STEP_ALL_DAY and _STEP_TEXTS
 # fields of the two pages that save may reopen with a cross-rule error
 _PAGE_FIELDS: Final = {
     _STEP_REMINDERS: frozenset({CONF_TIMED_MODE, CONF_REMINDERS}),
@@ -2889,6 +2941,253 @@ the service accepted the message, not that it reached the device (fact 0.1.3).
   `{event_location}` render empty (8). T-e.
 - Changing the `test_notification` action: unchanged by decision; it keeps its generic test message.
 
+### 13.6 Hide events and replace words (revision 17, specification)
+
+Owner request (verbatim, French): "Mettons en place deux fonctionnalités : 1. La possibilité de masquer des
+évènements. Par exemple : "poubelle" va ignorer tous les évènements dont le nom est "sortir les poubelles". On donne
+la possibilité de masquer des mots (avec un add pour plusieurs mots) ou un pattern (séparé). 2. On donne la
+possibilité de remplacer des mots. Par exemple : " - anniversaire" est remplacé par "". Mon événement "Bastien -
+anniversaire" deviens "Bastien"." Scope decided by the main session, owner informed (`CLAUDE.md`, "Owner decisions on
+hiding events and replacing words"; rows W1 and W2 of 23.11).
+
+**Goal and scope.** In: (W1) a page `hide` with a list of words and one optional regular expression; an event whose
+title matches is treated as absent from the calendar, timed and all-day alike. (W2) a page `replace` with an ordered
+list of `{search, replace}` pairs applied to the title shown in messages. Out, and why: matching on the description
+or the location (the owner spoke of the title only; one more field per rule for no stated need); accent-insensitive
+replacement (the positions of a match in a decomposed title do not map back to the original text without extra
+code; case-insensitive is enough for the owner's example); regular expressions in replacements (literal text answers
+the request; one pattern field already exists for hiding); a per-event preview of the filters (no form can show it
+without a test title field; the README gives examples); logging of hidden events (H-b).
+
+**Facts.**
+
+- `TextSelectorConfig` has `multiple: bool` (default `False`); with `multiple`, `TextSelector.__call__` requires a
+  `list` (else `Invalid("Value should be a list")`) and checks each item with `probatio.Schema(str)`, returning the
+  list unchanged; an empty list and empty strings pass [VERIFIED: installed `.venv/lib/python3.14/site-packages/
+  homeassistant/helpers/selector.py` (2026.11.2), lines 2257-2318, read, not run].
+- Frontend: `ha-selector-text` with `multiple` renders `ha-input-multi`: one input per item, a remove (trash) button
+  per item, and an add button below whose label is the localised `ui.components.multi-textfield.add_item` with the
+  field label as `{item}` (else "Add"); adding appends `""`; **empty strings are kept** in the emitted list
+  [VERIFIED for the frontend `dev` branch: `src/components/ha-selector/ha-selector-text.ts` and
+  `src/components/input/ha-input-multi.ts`, read through a fetch summary (stored copies of 2026-12-04); DEDUCED for
+  the frontend shipped with 2026.11.2, not read]. This is the owner's "avec un add pour plusieurs mots"; our code
+  drops the blank items.
+- The `ObjectSelector` facts of 13 (revision 11) apply to the replacements list unchanged.
+- Python's `re`: `compile(pattern, flags=0)` and `search(pattern, string, flags=0)` take **no timeout**; `re.sub`
+  processes backslash escapes and group references (`\n`, `\1`) in a **string** `repl`; a function `repl` "returns
+  the replacement string" (used as is [DEDUCED from the wording]); possessive quantifiers and atomic groups exist since
+  3.11 [VERIFIED: `https://raw.githubusercontent.com/python/cpython/3.13/Doc/library/re.rst`, read through a fetch
+  summary]. Consequences: a pathological pattern runs in the event loop for as long as it backtracks (guard below),
+  and replacements use a function `repl` so that a `\` typed by the user is inserted literally.
+- `unicodedata.normalize("NFKD", ...)` splits `é` into `e` + a combining accent, which `unicodedata.combining`
+  identifies; `œ`, `æ`, `ø` have no decomposition and stay as they are [DEDUCED from the Unicode data as
+  remembered; covered by `test_titles.py`].
+
+**Pure module `titles.py`** (imports `const` only, and the stdlib `re`, `unicodedata`, `logging`):
+
+```python
+@dataclass(frozen=True, slots=True)
+class Replacement:
+    search: str          # literal text, as typed (leading / trailing spaces kept), never blank
+    replace: str         # as typed, may be ""
+
+@dataclass(frozen=True, slots=True)
+class TitleRules:
+    words: tuple[str, ...] = ()                    # NORMALISED words (normalize_title), non-empty, unique
+    pattern: re.Pattern[str] | None = None         # compiled with re.IGNORECASE; None = no pattern
+    replacements: tuple[Replacement, ...] = ()     # in the order of the list
+    @classmethod
+    def from_options(cls, words: object, pattern: object, replacements: object) -> TitleRules: ...
+        # tolerant, never raises (stored values are written by our flow; O6: no tolerance beyond dropping):
+        # words -> hidden_words(words), each normalised, empties and duplicates dropped;
+        # pattern -> compile_pattern(pattern) when it is a str whose strip() is not empty; a value that does not
+        #   compile (hand-edited entry) -> None and one warning "The hidden pattern of ... cannot be used: ...";
+        # replacements -> replacement_list(replacements).
+        # Lengths are not checked here (the form checks them, as for the expiry bounds).
+    def is_hidden(self, title: str) -> bool: ...
+        # normalised = normalize_title(title)
+        # any(word in normalised for word in self.words)
+        #   or (self.pattern is not None and self.pattern.search(title) is not None)   # ORIGINAL title
+    def display(self, title: str) -> str: ...
+        # result = title; for each replacement in order:
+        #   result = re.sub(re.escape(r.search), <function returning r.replace>, result, flags=re.IGNORECASE)
+        #   result = result[:EVENT_FIELD_MAX_LEN]      # bounds growth (search >= 1 char, replace <= 200 chars)
+        # result = " ".join(result.split()); return result or title   # empty result -> the original title
+        # No replacement -> `title` unchanged (no whitespace collapsing either).
+
+def normalize_title(text: str) -> str: ...
+    # NFKD, drop the characters for which unicodedata.combining() is non-zero, casefold(), then " ".join(split()):
+    # "  Sortir les  Poubelles " -> "sortir les poubelles"; "Évènement" -> "evenement"; "Straße" -> "strasse"
+def hidden_words(raw: object) -> list[str]: ...
+    # stored / submitted shape: [] when raw is not a list or tuple; else its str items stripped, blank ones dropped,
+    # duplicates dropped on their normalised form (first kept, as typed), order kept; a word whose normalised form
+    # is empty (only combining marks) dropped. Used by from_options, validation and the form pre-fill.
+def replacement_list(raw: object) -> list[Replacement]: ...
+    # [] when raw is not a list or tuple; each item that is a Mapping whose ITEM_SEARCH is a str with a non-blank
+    # strip(); ITEM_REPLACE read as the str value, else "" (absent or not a str); other items dropped; order kept.
+def compile_pattern(text: str) -> re.Pattern[str]: ...
+    # re.compile(text, re.IGNORECASE); OverflowError / RecursionError are re-raised as re.error(str(err)) so the
+    # callers catch one exception type [DEDUCED: what re.compile may raise besides re.error on extreme input]
+```
+
+- Normalisation is applied to both sides of a word match: case, accents and repeated spaces never matter, and a word
+  matches **anywhere** in the title, also inside a longer word: `poubelle` hides "Sortir les poubelles" (the owner's
+  example), but `art` also hides "Départ" (23.11, H-a).
+- The pattern is searched (`re.search`, not `fullmatch`) in the **original** title, case-insensitive, accents as
+  they are. A user who wants the whole title writes `^...$`.
+- `display` is case-insensitive and literal: `" - anniversaire"` matches `" - Anniversaire"`, not `" - anniversaíre"`.
+  A function `repl` is required (fact above); a closure created in the loop trips ruff `B023`, so the developer
+  builds it once per replacement (for example a small module-level `_literal(text) -> Callable[[re.Match[str]], str]`).
+- Names: nothing public starts with `test` (13.5 rule).
+
+**Stored options and `NotifierConfig`** (`const.py`, `models.py`):
+
+- `CONF_HIDDEN_WORDS` (`list[str]`, the words **as typed**, cleaned by `hidden_words`), `CONF_HIDDEN_PATTERN` (`str`,
+  the pattern as typed, `""` = none), `CONF_REPLACEMENTS` (`list[{"search": str, "replace": str}]`, as typed, in
+  order). Defaults `[]`, `""`, `[]`, in `default_options` (so `save` keeps them, 13.2) and not in `strip_defaults`
+  (no language). The words are stored as typed, not normalised, so the form shows them back as written.
+- `NotifierConfig.titles: TitleRules = TitleRules()`, last field; `from_entry` sets it with
+  `TitleRules.from_options(options.get(CONF_HIDDEN_WORDS), options.get(CONF_HIDDEN_PATTERN),
+options.get(CONF_REPLACEMENTS))`. The default instance is frozen and hashable, so it is an allowed dataclass default
+  [DEDUCED from the `dataclasses` rule that refuses unhashable defaults].
+- The pattern is compiled **once per setup** (in `from_entry`), not per pass; the words are normalised once too.
+
+**Where hiding acts** (an event is hidden when `config.titles.is_hidden(event.summary)`):
+
+| place                                | effect                                                                                                                                                                                                                                 |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `planner.build_steps`                | the event gets no step, whatever its kind (7)                                                                                                                                                                                          |
+| `planner.ignored_events`             | the event is never logged as ignored (6.1)                                                                                                                                                                                             |
+| `catchup.reconcile`                  | nothing new: with no step, a queued step of the event is cancelled (`CANCELLED`) when the window covers it, as for a vanished event; and an unseen expired start step creates no notice (rule 4 needs a step)                          |
+| `catchup.apply_config` (every setup) | pending items **and** notices (own and fallback) whose stored event copy is hidden are dropped, without ledger entry nor transition (10). Needed for notices, which `reconcile` never cancels; it also drops the pending items at once |
+| `planner.read_window`                | unchanged: hidden events are read, then dropped                                                                                                                                                                                        |
+| `sample` (test page)                 | not applied: the test page always sends the chosen reminder, with the fixed "Test event" title                                                                                                                                         |
+
+An options save reloads the entry (`OptionsFlowWithReload`), so a newly hidden event is dropped by `apply_config` at
+that reload and by `build_steps` at every pass after it. **Un-hiding** (word removed, save, reload): the event is
+planned again at the next pass. A step dropped by `apply_config` left no ledger entry, and a step cancelled by
+`reconcile` left `CANCELLED`, which does not block re-queueing (F3), so a step **still due** is queued and sent
+(`attempts` from 0); a step sent before the event was hidden stays `SENT` and is not sent again; a step that became
+due and expired while the event was hidden is not recorded and creates no notice, because the passes kept scanning
+(`notify_at <= last_scan_at`, 10.1 rule 4) [DEDUCED from 10.1]. The event key does not depend on the filters, so
+nothing is re-keyed.
+
+**Where replacements act.** Only in `templates.build_context`: `"event_name": titles.display(event.summary)` through
+the new keyword-only argument `titles: TitleRules = TitleRules()`. So `{event_name}` in every text **and** in the
+title of a lone step (whose title context is the step's context, 6.1) shows the replaced title; grouped and notice
+titles carry no event (unchanged). Callers pass `titles=self._config.titles` (`coordinator._render_delivery`, both
+calls) and `titles=config.titles` (`sample.sample_messages`, both calls): the test page goes through the same path,
+so a replacement that matches "Test event" / "Événement de test" applies there too (accepted, R-d). **Not**
+replaced (original title kept): the event key and the stored event copies (4.3, 5.1), `Transition.event_name`, so the
+bus events (12), `ErrorInfo` / `SuccessInfo` and the `last_error` / `last_success` sensors, the `items` attribute of
+the `pending` sensor (15), the ignored-event log line (6.1). Reason: these identify the event in the source, for
+automations and debugging; the request is about the wording of the notification (R-a). `{event_description}` and
+`{event_location}` are not touched.
+
+**Options flow** (`config_flow.py`).
+
+```python
+_STEP_HIDE: Final = "hide"
+_STEP_REPLACE: Final = "replace"
+_MENU_OPTIONS: Final = (_STEP_GENERAL, _STEP_REMINDERS, _STEP_ALL_DAY, _STEP_HIDE, _STEP_REPLACE, _STEP_TEXTS,
+                        _STEP_TEST, _STEP_SAVE)
+```
+
+`async_step_hide(user_input=None)` / `async_step_replace(user_input=None)` follow the page pattern of 13.2 (defaults,
+effective pre-fill, validate, `_pending.update(...)`, back to the menu; on error the form again with the submitted
+values; form built by `_hide_form(suggested, errors, placeholders)` / `_replace_form(...)`, `last_step=False`). No
+cross-page rule involves them: `save` and `validate_combination` are unchanged, and `_PAGE_FIELDS` keeps its two
+entries (a combination error never reopens these pages).
+
+Page `hide`, fields in this order, both `probatio.Optional`:
+
+```python
+probatio.Optional(CONF_HIDDEN_WORDS): TextSelector(TextSelectorConfig(multiple=True)),
+probatio.Optional(CONF_HIDDEN_PATTERN): TextSelector(),
+```
+
+- Pre-fill: `{CONF_HIDDEN_WORDS: hidden_words(effective[CONF_HIDDEN_WORDS]), CONF_HIDDEN_PATTERN:
+effective[CONF_HIDDEN_PATTERN] if it is a str else ""}`.
+- Submit: `found = validate_hide(user_input)`; valid → `self._pending.update(hide_options(user_input))`. An absent
+  key reads as `[]` / `""` (the frontend may omit an emptied optional field [DEDUCED]).
+
+Page `replace`, one field:
+
+```python
+probatio.Optional(CONF_REPLACEMENTS): ObjectSelector(ObjectSelectorConfig(
+    multiple=True,
+    fields={
+        ITEM_SEARCH: {"required": True, "selector": TextSelector()},
+        ITEM_REPLACE: {"required": False, "selector": TextSelector()},
+    },
+    label_field=ITEM_SEARCH,          # the row shows the text searched ...
+    description_field=ITEM_REPLACE,   # ... and its replacement under it (nothing when empty)
+    translation_key=CONF_REPLACEMENTS,
+)),
+```
+
+- `replace` is **not** required: an empty replacement is the owner's example, and a required field may be refused
+  empty by the frontend [DEDUCED, U-a of 23.6]. `search` is required like the reminder durations; an item without
+  the key gives the untranslated `InvalidData` of the selector (13), an item with `""` reaches our `empty_search`.
+- Pre-fill: `[{ITEM_SEARCH: r.search, ITEM_REPLACE: r.replace} for r in replacement_list(effective[...])]`, in the
+  stored order (no sorting: order matters).
+- Submit: `found = validate_replacements(user_input)`; valid → `self._pending.update(replacement_options(user_input))`.
+
+**Validation** (`validation.py`, pure; new public codes in `__all__`):
+
+```python
+ERROR_INVALID_PATTERN: Final = "invalid_pattern"              # placeholder {error}
+ERROR_PATTERN_MATCHES_EMPTY: Final = "pattern_matches_empty"  # no placeholder
+ERROR_EMPTY_SEARCH: Final = "empty_search"                    # no placeholder
+
+def validate_hide(user_input: Mapping[str, Any]) -> list[FieldError]: ...
+def hide_options(user_input: Mapping[str, Any]) -> dict[str, Any]: ...
+    # {CONF_HIDDEN_WORDS: hidden_words(user_input.get(...)), CONF_HIDDEN_PATTERN: pattern or ""}; called once valid
+def validate_replacements(user_input: Mapping[str, Any]) -> list[FieldError]: ...
+def replacement_options(user_input: Mapping[str, Any]) -> dict[str, Any]: ...
+    # {CONF_REPLACEMENTS: [{"search": s, "replace": r}, ...]} as typed, blank rows dropped; called once valid
+```
+
+| check (in this order, per field)                                                                   | field            | code                                     |
+| -------------------------------------------------------------------------------------------------- | ---------------- | ---------------------------------------- |
+| a word (after `strip()`) longer than `FILTER_TEXT_MAX_LEN`                                         | `hidden_words`   | `text_too_long` `{max}` (`200`)          |
+| pattern: not a str or `strip()` empty → no pattern, no error (stored `""`)                         | —                | —                                        |
+| pattern longer than `FILTER_TEXT_MAX_LEN` (raw length, not compiled)                               | `hidden_pattern` | `text_too_long` `{max}` (`200`)          |
+| pattern does not compile (`compile_pattern` raises `re.error`)                                     | `hidden_pattern` | `invalid_pattern` `{error}` = `str(err)` |
+| pattern matches the empty text (`compiled.search("") is not None`: `x\|`, `.*`, `a?`, `^$`)        | `hidden_pattern` | `pattern_matches_empty`                  |
+| replacement item: not a mapping → skipped; `search` and `replace` both blank → skipped (empty row) | —                | —                                        |
+| replacement item: `search` blank (`strip()` empty), `replace` not blank                            | `replacements`   | `empty_search`                           |
+| replacement item: `search` or `replace` longer than `FILTER_TEXT_MAX_LEN`                          | `replacements`   | `text_too_long` `{max}` (`200`)          |
+
+- Words: blank items dropped and duplicates (normalised) merged **silently** (the frontend keeps empty inputs, fact
+  above); no "no words" error, an empty list is valid. Duplicate searches are allowed (applied in order; the second
+  usually finds nothing). An empty replacement list is valid.
+- The pattern is kept **as typed** (not stripped: spaces may be meaningful in a regular expression); only a blank
+  value means "none". The search is kept as typed too (leading and trailing spaces are part of it, as in the owner's
+  `" - anniversaire"`); whether the frontend trims an input is not verified (R-b).
+- `{error}` is Python's English message (`missing ), unterminated subpattern at position 0`), like the untranslated
+  send errors of the test page; placeholder values are never translated.
+- One cap for the four texts keeps a single `{max}` value per page (`_form_errors` merges the placeholders of all
+  fields shown).
+
+**Guard against slow patterns** (pragmatic, H-c). `re` has no timeout (fact above), and the pattern runs in the event
+loop for each event read, every minute. Guards: the pattern is at most 200 characters; titles are at most
+`EVENT_FIELD_MAX_LEN` (500) characters (4.2); the pattern is compiled once per setup; only an administrator can edit
+options; a pattern matching the empty text is refused (the common typo that would hide everything). Not guarded: a
+pattern with nested quantifiers such as `(a+)+$` can take exponential time on a crafted title. The README warns about
+it and suggests simple patterns (alternatives of plain words, anchors). Left out, as more code than the risk deserves
+for a single-household option: refusing nested quantifiers by a heuristic, or matching in an executor thread (a
+runaway match cannot be stopped there either).
+
+**Restart.** Nothing new is persisted outside the entry options: `TitleRules` is rebuilt from the options at every
+setup, and `apply_config` enforces the hiding on the stored queue at every setup (idempotent).
+
+**What the user sees.** Menu entries "Hide events" / "Masquer des événements" and "Replace words" / "Remplacer des
+mots" after the two reminder pages. The hide page: a list of word inputs with an add button and a trash button per
+word, then a single text field for the expression. The replace page: a list like the reminder lists, each row
+showing the text searched and its replacement. Hidden events never produce a message; replaced titles appear in the
+messages only.
+
 ## 14. Setup, unload, removal, restart (`__init__.py`)
 
 ```python
@@ -3092,6 +3391,9 @@ reminder" page of the options (13.5), which tests one configured reminder instea
 `homeassistant.components.diagnostics`]. No event titles (personal data). As built, `last_error` holds `at`,
 `step_id`, `event_key` and `message`, with every occurrence of the recipient's name in the message replaced by
 `REDACTED` (a send error usually names the service, e.g. "Service notify.alice not found").
+
+Revision 17 (13.6): `TO_REDACT` also holds `hidden_words`, `hidden_pattern` and `replacements`. They are written
+from event titles (for example "Bastien - anniversaire"), which the diagnostics already leave out as personal data.
 
 ## 18. Translations
 
@@ -3466,6 +3768,67 @@ message, which is what a real reminder would also show. 23.10, T-f.
 Unchanged: `services.test_notification` (name, description, field), `common.test_notification_title` /
 `test_notification_message`.
 
+**Hide events and replace words (revision 17, spec; 13.6).** Same keys in `strings.json`, `translations/en.json`,
+`translations/fr.json` (`strings.json` = English). Rules: double quotes escaped in JSON, `« »` in French, no single
+quotes around a placeholder, **no brace** in any example (a `{...}` in a translation is read as a placeholder; fact
+0.1.5), so the regular expression examples use only `^ $ ( | )`. Wording is a proposal; the owner may edit it without
+code change.
+
+- `options.step.init.menu_options`: `hide` "Hide events" / "Masquer des événements", `replace` "Replace words" /
+  "Remplacer des mots", between `all_day` and `texts` (the keys stay exactly `_MENU_OPTIONS`).
+- `options.step.hide.title`: "Hide events" / "Masquer des événements".
+- `options.step.hide.description`: "Events whose title contains one of these words, or matches the regular
+  expression, are treated as if they were not in the calendar: no reminder and no missed notice, and their reminders
+  already waiting are dropped when you save. This applies to timed and all-day events. For the words, case, accents
+  and repeated spaces do not matter, and a word also matches inside a longer word: poubelle hides \"Sortir les
+  poubelles\"." / "Les événements dont le titre contient l'un de ces mots, ou correspond à l'expression régulière,
+  sont traités comme s'ils n'étaient pas dans le calendrier : aucun rappel ni avis manqué, et leurs rappels déjà en
+  attente sont supprimés à l'enregistrement. Cela s'applique aux événements horaires et de journée entière. Pour les
+  mots, la casse, les accents et les espaces répétés sont sans importance, et un mot correspond aussi à l'intérieur
+  d'un mot plus long : poubelle masque « Sortir les poubelles »."
+- `options.step.hide.data.hidden_words`: "Words to hide" / "Mots à masquer".
+- `options.step.hide.data_description.hidden_words`: "One word or group of words per input; use the add button for
+  the next one. Empty inputs are ignored." / "Un mot ou groupe de mots par champ ; utilisez le bouton d'ajout pour le
+  suivant. Les champs vides sont ignorés."
+- `options.step.hide.data.hidden_pattern`: "Regular expression" / "Expression régulière".
+- `options.step.hide.data_description.hidden_pattern`: "Optional. A Python regular expression searched in the
+  title, whatever the case, for example `^(sortir|rentrer) les poubelles$`. Leave empty to hide by words only. Keep
+  it short and simple: it is checked against every event at every reading of the calendar." / "Facultatif. Une
+  expression régulière Python recherchée dans le titre, sans tenir compte de la casse, par exemple `^(sortir|rentrer)
+les poubelles$`. Laissez vide pour masquer par mots seulement. Gardez-la courte et simple : elle est testée sur
+  chaque événement à chaque lecture du calendrier."
+- `options.step.replace.title`: "Replace words" / "Remplacer des mots".
+- `options.step.replace.description`: "Change the title of the events in the messages. Each item replaces a text by
+  another, in the order of the list, whatever the case; leave the replacement empty to remove the text. For example
+  \" - anniversaire\" replaced by nothing turns \"Bastien - anniversaire\" into \"Bastien\". Repeated spaces are then
+  merged and the title is trimmed; if nothing is left, the original title is kept. Only the messages change: hiding,
+  the entities and the events of the integration use the original title." / "Modifie le titre des événements dans les
+  messages. Chaque élément remplace un texte par un autre, dans l'ordre de la liste, sans tenir compte de la casse ;
+  laissez le remplacement vide pour supprimer le texte. Par exemple « - anniversaire » remplacé par rien transforme
+  « Bastien - anniversaire » en « Bastien ». Les espaces répétés sont ensuite fusionnés et le titre est rogné ; s'il
+  ne reste rien, le titre d'origine est conservé. Seuls les messages changent : le masquage, les entités et les
+  événements de l'intégration utilisent le titre d'origine."
+- `options.step.replace.data.replacements`: "Replacements" / "Remplacements"; `data_description.replacements`: "One
+  item per replacement: the text to replace and its replacement (add one with the add button)." / "Un élément par
+  remplacement : le texte à remplacer et son remplacement (ajoutez-en un avec le bouton d'ajout)."
+- `selector.replacements.fields.search`: `{"name": "Text to replace", "description": "Searched in the title whatever
+the case; spaces at the start and at the end count."}` / `{"name": "Texte à remplacer", "description": "Recherché
+dans le titre sans tenir compte de la casse ; les espaces au début et à la fin comptent."}`.
+- `selector.replacements.fields.replace`: `{"name": "Replace with", "description": "Leave empty to remove the
+text."}` / `{"name": "Remplacer par", "description": "Laissez vide pour supprimer le texte."}`.
+- `options.error.invalid_pattern` (`{error}`): "This regular expression is not valid: {error}." / "Cette expression
+  régulière n'est pas valide : {error}."
+- `options.error.pattern_matches_empty`: "This regular expression also matches an empty text, so it would hide most
+  events, or all of them. Make it require at least one character." / "Cette expression régulière correspond aussi à
+  un texte vide : elle masquerait la plupart des événements, voire tous. Faites-lui exiger au moins un caractère."
+- `options.error.empty_search`: "Each replacement needs a text to replace: fill it in, or remove the item." /
+  "Chaque remplacement a besoin d'un texte à remplacer : remplissez-le, ou supprimez l'élément."
+- Reused: `options.error.text_too_long` (`{max}` = `200` on these pages).
+- `options.step.init.description`: unchanged (it names no page).
+
+The add button label of the word list comes from the frontend ("Add" plus the field label, [DEDUCED] from the fact
+of 13.6); "Words to hide" was chosen so that it reads well there. To check by the owner (R-e).
+
 ### 18.1 Default notification texts (`common`)
 
 Read at setup through `async_get_translations` (4.4); never shown by the frontend. Constraints from hassfest (fact
@@ -3512,6 +3875,9 @@ these strings without any code change.
 | action on unknown/unloaded entry                    | `services`         | `ServiceValidationError` with translation key               | translated error                                        |
 | test of a reminder fails for a service (rev. 16)    | `sender`           | `SendResult(False, msg)` in the result map, nothing retried | its line in the `test_result` menu (13.5)               |
 | test of a reminder with no recipient (rev. 16)      | `config_flow`      | form error `base: no_recipients`, nothing sent              | translated error on the `test` page                     |
+| hidden pattern invalid / too long / matches empty   | `validation`       | form error on `hidden_pattern` (rev. 17, 13.6)              | translated error, Python's message in `{error}`         |
+| stored hidden pattern does not compile (hand-edit)  | `titles`           | pattern ignored (words still apply), entry starts           | one warning log at setup                                |
+| replacement without a text to replace (rev. 17)     | `validation`       | form error `empty_search` on `replacements`                 | translated error on the `replace` page                  |
 
 No `ConfigEntryAuthFailed` (no authentication). `ConfigEntryNotReady` only for a store file that exists but cannot
 be read now (5.3, 14): a retry may succeed, and starting empty would re-send what the file records as sent.
@@ -3826,6 +4192,85 @@ so no client tests); `sample.py` is pure and tested without `hass`.
   reminders as written in the lists; a test arrives on the phone with the expected text and title; the result menu
   shows one line per service and its two options work; closing after a test and reopening shows the stored values.
 
+**Hide events and replace words (revision 17, spec): changes to the plan above.** Single `integration` scope (no
+client package, so no client tests); `titles.py` is pure and tested without `hass`.
+
+- `test_titles.py` (new, pure):
+  - `normalize_title`: case (`POUBELLES` → `poubelles`), accents (`Évènement` → `evenement`), `Straße` → `strasse`,
+    repeated and edge spaces, tabs and newlines collapsed; `œ` kept as `œ` (documents the limit).
+  - `hidden_words`: `None`, a string, a dict → `[]`; blanks and non-str items dropped; stripped; duplicates on the
+    normalised form (`Poubelle`, `poubelle `, `POUBELLE`) → first kept as typed; a word made only of a combining
+    accent dropped; order kept.
+  - `replacement_list`: non-list → `[]`; non-mapping, blank or non-str `search` dropped; missing or non-str `replace`
+    → `""`; spaces of `search` kept; order kept.
+  - `TitleRules.from_options`: empty → no word, no pattern, no replacement; a blank pattern → `None`; an invalid
+    stored pattern (`"("`) → `None` and one warning (`caplog`), words still used; compiled once (the object holds a
+    `re.Pattern` with `IGNORECASE`).
+  - `is_hidden`: owner example `poubelle` hides "Sortir les poubelles", "SORTIR LES POUBELLES", "sortir les
+    poubelles " and "Sortir les poubelles"; `evenement` hides "Événement"; word with inner spaces `les  poubelles`
+    hides "Sortir les poubelles"; a word inside a longer word hides (`art` / "Départ", documents H-a); no match →
+    False; pattern `^sortir` hides "Sortir les poubelles" (case-insensitive) and not "Ne pas sortir"; pattern on the
+    original title (accents not folded: `evenement` as a pattern does not hide "Événement"); words or pattern
+    either suffices; no rules → never hidden.
+  - `display`: owner example `" - anniversaire"` → `""` turns "Bastien - anniversaire" into "Bastien" and "Bastien
+    - Anniversaire" too; order matters (two replacements whose result differs when swapped); literal search (`.` and
+      `(` match only themselves); a replacement holding `\1` or `\n` inserted literally; every occurrence replaced;
+      result whitespace collapsed and stripped; empty result → original title unchanged; no replacement → title
+      returned unchanged (inner double spaces kept); growth bounded: 500 × `a` with `a` → 200 characters gives at most
+      `EVENT_FIELD_MAX_LEN` characters.
+  - `compile_pattern`: valid → `re.Pattern`; `"("` → `re.error`.
+- `test_validation.py` (pure): `validate_hide` / `hide_options`: empty input → no error, `{hidden_words: [],
+hidden_pattern: ""}`; blank and duplicate words dropped silently; a 201-character word → `text_too_long` on
+  `hidden_words` with `{max}` `200`, 200 accepted; pattern `"   "` → stored `""`; pattern `"("` → `invalid_pattern`
+  with a non-empty `{error}`; 201 characters → `text_too_long` (no compile attempted); `x|`, `.*`, `a?`, `^$` →
+  `pattern_matches_empty`; `^(sortir|rentrer) les poubelles$` → valid and stored as typed (leading / trailing spaces
+  of a pattern kept). `validate_replacements` / `replacement_options`: `[]`, absent, not a list → valid, `[]`
+  stored; an empty row skipped; `{"search": "  ", "replace": "x"}` → `empty_search`; `{"search": " - anniversaire",
+"replace": ""}` stored as typed; `replace` absent → `""`; 201 characters in either → `text_too_long`; non-mapping
+  item skipped; order kept; duplicates accepted.
+- `test_models.py`: `default_options` holds the three keys with `[]`, `""`, `[]`; `strip_defaults` keeps them;
+  `from_entry` builds `titles` from the options (words normalised, pattern compiled, replacements in order) and the
+  empty `TitleRules()` when they are absent; a `NotifierConfig` built without `titles` has the empty rules.
+- `test_planner.py`: `build_steps` gives no step to a hidden timed event nor to a hidden all-day event, and the
+  usual steps to the others in the same read; `ignored_events` never returns a hidden event (kind ignored, log on);
+  `read_window` unchanged by the rules.
+- `test_catchup.py`: `apply_config` drops the pending items and the notices (own and fallback) of a hidden event,
+  keeps those of others, writes no ledger entry; `reconcile` with the steps of a read where the event is hidden →
+  its queued step `CANCELLED`; then un-hidden while the step is due → re-queued with `attempts = 0`; a step `SENT`
+  before hiding is not re-queued after un-hiding; an `o0` that expired while hidden (passes kept scanning) creates no
+  notice after un-hiding.
+- `test_templates.py`: `build_context(..., titles=TitleRules(replacements=...))` → `event_name` replaced; default →
+  `summary`; `event_description` / `event_location` untouched.
+- `test_sample.py`: a configuration with a replacement matching the test event name → the sent `{event_name}` is
+  replaced; a hidden word matching the test event name → the test is still sent.
+- `test_coordinator.py` (hass, reader / sender patched): a hidden event in the read → nothing sent, no bus event, its
+  stored pending item gone after an options change and reload; replacement → the sent message and the lone-step
+  title hold the replaced name while the `calendar_nevermiss_sent` event data and the `last_success` sensor hold the
+  original summary; changing the replacements and reloading does not re-send a step already sent.
+- `test_config_flow.py` (hass, through the menu):
+  - `init` → `menu_options == ["general", "reminders", "all_day", "hide", "replace", "texts", "test", "save"]`.
+  - `hide` → `FORM`; the serialised schema shows `hidden_words` as `text` with `multiple: True` and
+    `hidden_pattern` as single `text`, both optional; pre-filled from the entry (words as typed, pattern).
+  - Submit words `["Poubelle", "", "poubelle ", "anniversaire"]` and a pattern → menu; `save` → `entry.options`
+    holds `hidden_words == ["Poubelle", "anniversaire"]` and the pattern; reload done.
+  - Each error code on its field (`text_too_long`, `invalid_pattern` with `{error}` in `description_placeholders`,
+    `pattern_matches_empty`); after an error the form shows the submitted values.
+  - `replace` → `FORM`; the schema serialises as `object`, `multiple: True`, `label_field` `search`,
+    `description_field` `replace`, `search` required, `replace` not required, `translation_key` `replacements`;
+    submit `[{"search": " - anniversaire", "replace": ""}]` → menu, `save` → stored as typed; an item without
+    `search` → `InvalidData`; `{"search": "", "replace": "x"}` → `empty_search`.
+  - Pending values survive navigation (reopen `hide` / `replace` → the pending values); closing before `save` →
+    options unchanged; the test page (13.5) uses the pending replacements.
+- `test_diagnostics.py`: `hidden_words`, `hidden_pattern`, `replacements` redacted.
+- `test_translations.py`: `menu_options` keys equal `_MENU_OPTIONS`; `options.step.hide` (`title`, `description`,
+  `data` / `data_description` of both fields), `options.step.replace` (`title`, `description`,
+  `data.replacements`, `data_description.replacements`), `selector.replacements.fields.{search,replace}` with
+  `name`, `options.error.{invalid_pattern,pattern_matches_empty,empty_search}` in the three files;
+  `invalid_pattern` holds exactly `{error}`; no other placeholder (no `{` at all) in the hide and replace keys.
+- Manual (owner, French and English): the word list shows one input per word with add and remove buttons and a
+  readable add label; the replacement list shows its rows; a hidden event of the real calendar sends nothing; a
+  replaced title arrives on the phone; leading space of a search kept (R-b).
+
 As built (revision 5), the suite also has `test_store.py` (the store wrapper through `hass_storage`),
 `test_translations.py` (keys and placeholders of `strings.json`, `en.json`, `fr.json`, including
 `exceptions.storage_unreadable`) and `test_integration_loads.py`. `test_init.py` covers the unreadable store
@@ -3983,6 +4428,36 @@ after its item:
     fictitious event "Test event", using the values of the window even if not saved; nothing is recorded; the result
     lists each service ("ok" = accepted by the service, not necessarily delivered); "Back to the menu, send nothing"
     leaves the page. Mention that the `test_notification` action still sends the generic test message. No test file.
+
+**Hide events and replace words (revision 17, owner decisions W1 and W2; spec, not built).** One commit each, test
+file after its item:
+
+41. `const.py` + `titles.py` — `CONF_HIDDEN_WORDS`, `CONF_HIDDEN_PATTERN`, `CONF_REPLACEMENTS`, `ITEM_SEARCH`,
+    `ITEM_REPLACE`, `FILTER_TEXT_MAX_LEN`; `Replacement`, `TitleRules` (`from_options`, `is_hidden`, `display`),
+    `normalize_title`, `hidden_words`, `replacement_list`, `compile_pattern` (13.6) (→ `test_titles.py`).
+42. `models.py` — `NotifierConfig.titles` (last field, default `TitleRules()`), read in `from_entry`; the three keys
+    in `default_options` (→ `test_models.py`).
+43. `planner.py` + `catchup.py` — hidden events skipped by `build_steps` and `ignored_events`; `apply_config` drops
+    the pending items and notices of hidden events (7, 10) (→ `test_planner.py`, `test_catchup.py`).
+44. `templates.py` + `coordinator.py` + `sample.py` — `build_context(..., *, titles=...)`, `event_name` through
+    `titles.display`; the four calls pass the config's `titles` (8, 13.6) (→ `test_templates.py`,
+    `test_sample.py`, `test_coordinator.py`).
+45. `validation.py` — `ERROR_INVALID_PATTERN`, `ERROR_PATTERN_MATCHES_EMPTY`, `ERROR_EMPTY_SEARCH`, `validate_hide`,
+    `hide_options`, `validate_replacements`, `replacement_options` (13.6) (→ `test_validation.py`).
+46. `config_flow.py` + `diagnostics.py` + `strings.json` / `en.json` / `fr.json` — `_STEP_HIDE`, `_STEP_REPLACE`,
+    the new `_MENU_OPTIONS`, `async_step_hide` / `_hide_form`, `async_step_replace` / `_replace_form`; `TO_REDACT`
+    with the three keys; the keys of 18 (revision 17) (→ `test_config_flow.py`, `test_diagnostics.py`,
+    `test_translations.py`).
+47. `README.md` — in "Options", two entries after "3. Reminders - All-day events": "4. Hide events" (words: one per
+    input with the add button, case / accents / spaces ignored, matched anywhere in the title including inside a
+    longer word, example `poubelle`; regular expression: optional, Python syntax, searched in the title whatever the
+    case, example `^(sortir|rentrer) les poubelles$`, keep it simple, a pattern matching an empty text is refused;
+    hidden events get no reminder and no missed notice, their waiting reminders are dropped at save, un-hiding
+    brings back the reminders still due) and "5. Replace words" (ordered pairs, case-insensitive literal text, empty
+    replacement removes, example "Bastien - anniversaire" → "Bastien", spaces merged, empty result keeps the
+    original, only the messages change, not the entities, the bus events nor the hiding); "Texts" becomes 6 and
+    "Test a reminder" 7 (it notes that replacements apply to the test and hiding does not); "Default values" gains
+    three rows (none). No test file.
 
 Matching test files, one commit each after their item: `test_const.py` is not needed (constants are covered through
 the others); 2 → `test_models.py`, 3 → `test_templates.py`, 4 → `test_validation.py`, 5 → `test_planner.py`,
@@ -4311,3 +4786,49 @@ Open questions (the spec takes the option marked "proposed"; each is cheap to ch
   single-language household [DEDUCED]. Acceptable?
 - **T-g — Waiting while sending.** The submit waits for the sends (at most 20 s, in parallel), with no progress
   screen. Add a progress step if the wait is noticeable on your phone services?
+
+### 23.11 Hide events and replace words (revision 17)
+
+Owner request (verbatim): "Mettons en place deux fonctionnalités : 1. La possibilité de masquer des évènements. Par
+exemple : "poubelle" va ignorer tous les évènements dont le nom est "sortir les poubelles". On donne la possibilité de
+masquer des mots (avec un add pour plusieurs mots) ou un pattern (séparé). 2. On donne la possibilité de remplacer des
+mots. Par exemple : " - anniversaire" est remplacé par "". Mon événement "Bastien - anniversaire" deviens "Bastien"."
+Recorded in `CLAUDE.md`, "Owner decisions on hiding events and replacing words".
+
+| #   | question        | decision (main session, owner informed)                                                                                                                                                                                                                                                                                                                                      | sections                          |
+| --- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| W1  | hiding events   | Options page `hide` after `all_day`: a list of words (one input each, add button) and one optional Python regular expression. Words matched in the normalised title (case, accents, spaces ignored; substring); the pattern searched case-insensitively in the original title. A hidden event is absent from the read: no step, no notice, queued items and notices dropped. | 2, 3, 4, 6.1, 7, 10, 13.6, 18, 21 |
+| W2  | replacing words | Options page `replace` after `hide`: an ordered list of `{search, replace}`, case-insensitive literal, applied to `{event_name}` only; spaces merged, empty result keeps the original. Event key, stored copies, entities, bus events and logs keep the original title.                                                                                                      | 4.3, 8, 13.6, 18, 21              |
+
+Open questions (the spec takes the option marked "proposed"; each is cheap to change, in `titles.py` or the flow):
+
+- **H-a — Word match inside longer words.** Proposed: substring of the normalised title, so `poubelle` hides "Sortir
+  les poubelles" (the owner's example needs it: singular word, plural title), but `art` also hides "Départ".
+  Alternative: whole words only (then `poubelle` would not hide "poubelles"). Keep substrings?
+- **H-b — Logging hidden events.** Proposed: not logged at all (the user asked to hide them; the "log ignored
+  events" options are about ignored kinds). Alternative: reuse those options, or a debug line. Keep silent?
+- **H-c — Slow regular expressions.** Proposed guards: 200 characters at most, titles at most 500, compiled once per
+  setup, a pattern matching an empty text refused, a warning in the README. Not guarded: nested quantifiers such as
+  `(a+)+$`, which can block Home Assistant on a crafted title (Python's `re` has no timeout). Enough for a
+  single-household option, or do you want a heuristic refusal of nested quantifiers?
+- **H-d — Pattern on the original title.** Proposed: case-insensitive, accents as typed in the calendar (the
+  regular expression is the precise tool; the words are the forgiving one). Alternative: search it in the normalised
+  title (lower case, no accents), which would also change what `[A-Z]` or `É` mean in it. Keep the original?
+- **H-e — Title only.** Proposed: hiding and replacing look at the title only, not the description or the location.
+  Wanted elsewhere?
+- **R-a — Where the replaced title appears.** Proposed: only in the messages (`{event_name}`, also in the title of a
+  lone reminder). The entities (`pending` items, `last_success`, `last_error`), the bus events and the logs keep the
+  calendar's title, so automations and debugging see the real event. Alternative: replace everywhere (one more call
+  in `catchup` for `Transition.event_name`, and the stored copies would still hold the original). Keep messages only?
+- **R-b — Spaces of the text to replace.** Proposed: kept as typed (`" - anniversaire"` with its leading space, as in
+  your example; it also allows `" de "` to match a whole word). Not verified: whether your frontend trims an input.
+  If it does, `"- anniversaire"` still gives "Bastien" because the result is trimmed.
+- **R-c — Empty result.** Proposed: when every word of the title is replaced away, the original title is used, so a
+  message never says `Event "" is starting.` Acceptable?
+- **R-d — Test page.** Proposed: replacements apply to the test (same render path, no special case), hiding does not
+  (the test always sends the chosen reminder). The test event title is fixed, so a replacement is visible there only
+  if it matches "Test event" / "Événement de test". A field to type a sample title on the test page would show the
+  replacements better; add it later if wanted?
+- **R-e — Rendering, to check on your Home Assistant.** The word list (one input per word, add and trash buttons, the
+  add label "Add Words to hide" or similar) [VERIFIED on the frontend `dev` branch, DEDUCED for your version], and
+  the replacement list (rows showing the text and its replacement, an empty replacement accepted by the item form).
