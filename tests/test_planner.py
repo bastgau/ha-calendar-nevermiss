@@ -14,6 +14,7 @@ from custom_components.calendar_nevermiss.planner import (
     is_start_step,
     read_window,
 )
+from custom_components.calendar_nevermiss.titles import TitleRules
 import pytest
 
 from .helpers import CALENDAR, TZ, make_config, make_event
@@ -853,3 +854,64 @@ LATE_CONFIG = make_config(reminders=(ReminderRule(-15, "before"), ReminderRule(0
 def test_choose_text(step_id: str, status: EventStatus, expected: str) -> None:
     """The text is the rule's, the ongoing text for an early reminder after the start, the past text after the end."""
     assert choose_text(step_id, status, LATE_CONFIG) == expected
+
+
+# --- hidden events (revision 17) -------------------------------------------------------------------------------------
+
+HIDING = TitleRules.from_options(["poubelle"], "", [])
+BIN_TIMED = make_event(datetime(2027, 3, 12, 9, 0, tzinfo=TZ), summary="Sortir les poubelles")
+BIN_ALL_DAY = make_event(date(2027, 3, 12), all_day=True, summary="Poubelles jaunes")
+
+
+def test_build_steps_gives_no_step_to_a_hidden_event_of_either_kind() -> None:
+    """A hidden timed event and a hidden all-day event are planned for nobody; the others in the read keep their steps."""
+    steps = build_steps([BIN_TIMED, TIMED_EVENT, BIN_ALL_DAY, ALL_DAY_EVENT], make_config(titles=HIDING), TZ)
+
+    assert {step.event for step in steps} == {TIMED_EVENT, ALL_DAY_EVENT}
+    assert [step.step_id for step in steps if step.event == TIMED_EVENT] == ["o-15", "o0"]
+    assert [step.step_id for step in steps if step.event == ALL_DAY_EVENT] == ["d1", "d0"]
+
+
+def test_build_steps_hides_by_pattern_too() -> None:
+    """The hidden regular expression hides an event as the words do."""
+    rules = TitleRules.from_options([], "^sortir", [])
+
+    steps = build_steps([BIN_TIMED, TIMED_EVENT], make_config(titles=rules), TZ)
+
+    assert {step.event for step in steps} == {TIMED_EVENT}
+
+
+def test_build_steps_a_replacement_does_not_hide_nor_change_the_event() -> None:
+    """Replacements act on the messages only: the steps carry the original event."""
+    rules = TitleRules.from_options([], "", [{"search": "Dentist", "replace": "D"}])
+
+    steps = build_steps([TIMED_EVENT], make_config(titles=rules), TZ)
+
+    assert {step.event.summary for step in steps} == {"Dentist"}
+
+
+def test_ignored_events_never_picks_a_hidden_event() -> None:
+    """A hidden event of an ignored, logged kind is not logged; the others still are."""
+    config = make_config(
+        timed_mode=KindMode.IGNORE,
+        timed_ignored_log=True,
+        all_day_mode=KindMode.IGNORE,
+        all_day_ignored_log=True,
+        titles=HIDING,
+    )
+    seen: set[str] = set()
+
+    picked = ignored_events([BIN_TIMED, TIMED_EVENT, BIN_ALL_DAY, ALL_DAY_EVENT], config, seen)
+
+    assert picked == [TIMED_EVENT, ALL_DAY_EVENT]
+    assert seen == {event_key(CALENDAR, TIMED_EVENT), event_key(CALENDAR, ALL_DAY_EVENT)}
+
+
+def test_read_window_is_the_same_with_title_rules() -> None:
+    """Hidden events are read and dropped later: the window does not depend on the rules."""
+    last_scan = NOW - timedelta(hours=3)
+
+    plain = read_window(make_config(), NOW, last_scan, TZ)
+    hiding = read_window(make_config(titles=HIDING), NOW, last_scan, TZ)
+
+    assert plain == hiding
