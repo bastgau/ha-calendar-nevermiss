@@ -10,6 +10,8 @@ from custom_components.calendar_nevermiss.const import (
     ISSUE_UNSUPPORTED_STORAGE,
     ITEM_DAYS,
     ITEM_OFFSET,
+    ITEM_REPLACE,
+    ITEM_SEARCH,
     ITEM_TEXT,
     SERVICE_CLEAR_QUEUE,
     SERVICE_RESEND,
@@ -42,7 +44,7 @@ ENTITY_NAMES = {
 }
 # The menu that opens the options flow (its options are step ids), and the forms behind it with the fields each one
 # shows (the form field names are the stored keys). ``save`` is a menu option only: it has no form.
-MENU_OPTIONS = ["general", "reminders", "all_day", "texts", "test", "save"]
+MENU_OPTIONS = ["general", "reminders", "all_day", "hide", "replace", "texts", "test", "save"]
 OPTIONS_STEPS = {
     "general": {
         "recipients",
@@ -61,6 +63,8 @@ OPTIONS_STEPS = {
         "same_day_text",
         "all_day_reminders",
     },
+    "hide": {"hidden_words", "hidden_pattern"},
+    "replace": {"replacements"},
     "texts": {"title_text", "ongoing_text", "past_text", "missed_text"},
     "test": {"reminder"},
 }
@@ -224,8 +228,8 @@ def test_every_translation_key_raised_by_the_code_exists() -> None:
 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
-def test_options_steps_are_the_menu_and_the_five_forms_with_their_fields(name: str) -> None:
-    """The options flow has the menu init, the forms general, reminders, all_day, texts and test, and the result menu."""
+def test_options_steps_are_the_menu_and_the_seven_forms_with_their_fields(name: str) -> None:
+    """The options flow has the menu init, the seven forms (general ... test), and the result menu."""
     steps = load_translation(name)["options"]["step"]
 
     assert set(steps) == {"init", "test_result", *OPTIONS_STEPS}
@@ -409,10 +413,10 @@ def test_the_reminder_selector_strings_have_no_placeholder(name: str, selector: 
 
 @pytest.mark.parametrize("name", TRANSLATIONS)
 def test_the_selectors_of_the_options_flow_are_all_translated(name: str) -> None:
-    """The translated selectors are the two modes and the two reminder lists, nothing else."""
+    """The translated selectors are the two modes, the two reminder lists and the replacement list, nothing else."""
     selectors = load_translation(name)["selector"]
 
-    assert set(selectors) == {"timed_mode", "all_day_mode", *REMINDER_SELECTORS}
+    assert set(selectors) == {"timed_mode", "all_day_mode", "replacements", *REMINDER_SELECTORS}
 
 
 # --- the start reminder boxes (revision 14) ---------------------------------------------------------------------------
@@ -465,3 +469,43 @@ def test_the_start_reminder_fields_have_the_same_placeholders_in_every_file(key:
             for section in ("data", "data_description"):
                 if key in english[section]:
                     assert _placeholders(other[section][key]) == _placeholders(english[section][key]), (step, key)
+
+
+# --- hide events and replace words (revision 17) ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_the_replacement_selector_names_and_describes_its_two_fields(name: str) -> None:
+    """The replacement list translates the text to replace and its replacement, with a name and a description each."""
+    translated = load_translation(name)["selector"]["replacements"]
+
+    assert set(translated) == {"fields"}
+    assert set(translated["fields"]) == {ITEM_SEARCH, ITEM_REPLACE}
+    for field, texts in translated["fields"].items():
+        assert set(texts) == {"name", "description"}, field
+        assert texts["name"].strip(), field
+        assert texts["description"].strip(), field
+        assert not _placeholders(texts["name"] + texts["description"]), field
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+@pytest.mark.parametrize("step", ["hide", "replace"])
+def test_the_hide_and_replace_pages_have_no_placeholder(name: str, step: str) -> None:
+    """Nothing is filled into the texts of the two pages (no brace at all): they show the same text everywhere."""
+    page = load_translation(name)["options"]["step"][step]
+
+    for path, text in _flatten(page, step).items():
+        assert not {"{", "}"} & set(text), path
+
+
+@pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
+def test_the_hide_and_replace_errors_are_translated(name: str) -> None:
+    """The three new errors have a message; ``invalid_pattern`` holds exactly ``{error}``, the others no placeholder."""
+    errors = load_translation(name)["options"]["error"]
+
+    assert _placeholders(errors["invalid_pattern"]) == {"error"}
+    assert errors["invalid_pattern"].count("{") == 1
+    for code in ("pattern_matches_empty", "empty_search"):
+        assert errors[code].strip(), code
+        assert not _placeholders(errors[code]), code
+    assert _placeholders(errors["text_too_long"]) == {"max"}
