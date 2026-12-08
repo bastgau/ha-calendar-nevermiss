@@ -1,7 +1,8 @@
 """Diagnostics of the Calendar NeverMiss integration.
 
-The report holds the configuration and the counters of the queue. The recipients are redacted, and neither the titles of
-the events nor the recipient of the last error appear: they are personal data.
+The report holds the configuration and the counters of the queue. The recipients and the hide and replace options (written
+from event titles) are redacted, and neither the titles of the events nor the recipient of the last error appear: they are
+personal data.
 """
 
 from __future__ import annotations
@@ -10,14 +11,26 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.diagnostics import REDACTED, async_redact_data  # pyright: ignore[reportUnknownVariableType]
 
-from .const import CONF_FALLBACK_RECIPIENTS, CONF_RECIPIENTS
+from .const import (
+    CONF_FALLBACK_RECIPIENTS,
+    CONF_HIDDEN_PATTERN,
+    CONF_HIDDEN_WORDS,
+    CONF_RECIPIENTS,
+    CONF_REPLACEMENTS,
+)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .coordinator import NeverMissConfigEntry
 
-TO_REDACT = {CONF_RECIPIENTS, CONF_FALLBACK_RECIPIENTS}
+TO_REDACT = {
+    CONF_RECIPIENTS,
+    CONF_FALLBACK_RECIPIENTS,
+    CONF_HIDDEN_WORDS,
+    CONF_HIDDEN_PATTERN,
+    CONF_REPLACEMENTS,
+}
 
 
 async def async_get_config_entry_diagnostics(
