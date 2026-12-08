@@ -21,6 +21,8 @@ from .const import (
     CONF_ALL_DAY_REMINDERS,
     CONF_EXPIRY_MINUTES,
     CONF_FALLBACK_RECIPIENTS,
+    CONF_HIDDEN_PATTERN,
+    CONF_HIDDEN_WORDS,
     CONF_MISSED_ENABLED,
     CONF_MISSED_EXPIRY_MINUTES,
     CONF_MISSED_TEXT,
@@ -28,6 +30,7 @@ from .const import (
     CONF_PAST_TEXT,
     CONF_RECIPIENTS,
     CONF_REMINDERS,
+    CONF_REPLACEMENTS,
     CONF_TIMED_MODE,
     CONF_TITLE_TEXT,
     DAYS_MAX,
@@ -37,12 +40,15 @@ from .const import (
     DEFAULT_TIMED_MODE,
     EXPIRY_MINUTES_MAX,
     EXPIRY_MINUTES_MIN,
+    FILTER_TEXT_MAX_LEN,
     FORM_SAME_DAY_REMINDER,
     FORM_SAME_DAY_TEXT,
     FORM_START_REMINDER,
     FORM_START_TEXT,
     ITEM_DAYS,
     ITEM_OFFSET,
+    ITEM_REPLACE,
+    ITEM_SEARCH,
     ITEM_TEXT,
     MINUTES_PER_DAY,
     MINUTES_PER_HOUR,
@@ -53,6 +59,7 @@ from .const import (
 )
 from .models import AllDayRule, ReminderRule, service_names
 from .templates import KNOWN_MARKERS, MISSED_MARKERS, TemplateError, truncate, validate_template
+from .titles import compile_pattern, hidden_words, replacement_list
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -60,6 +67,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ERROR_DUPLICATE_DAYS",
     "ERROR_DUPLICATE_OFFSET",
+    "ERROR_EMPTY_SEARCH",
     "ERROR_EMPTY_TEXT",
     "ERROR_FALLBACK_OVERLAP",
     "ERROR_INVALID_DAYS",
@@ -67,6 +75,7 @@ __all__ = [
     "ERROR_INVALID_EXPIRY",
     "ERROR_INVALID_LINE",
     "ERROR_INVALID_OFFSET",
+    "ERROR_INVALID_PATTERN",
     "ERROR_INVALID_TEMPLATE",
     "ERROR_MISSED_REQUIRES_DAY0",
     "ERROR_MISSED_REQUIRES_START",
@@ -74,6 +83,7 @@ __all__ = [
     "ERROR_NOTHING_TO_NOTIFY",
     "ERROR_NO_RECIPIENTS",
     "ERROR_NO_REMINDERS",
+    "ERROR_PATTERN_MATCHES_EMPTY",
     "ERROR_SAME_DAY_IN_LIST",
     "ERROR_START_IN_LIST",
     "ERROR_TEXT_TOO_LONG",
@@ -84,16 +94,20 @@ __all__ = [
     "format_days",
     "format_duration_minutes",
     "format_reminders",
+    "hide_options",
     "parse_all_day_page",
     "parse_days",
     "parse_duration_minutes",
     "parse_expiry_minutes",
     "parse_timed_page",
+    "replacement_options",
     "start_rule_text",
     "validate_all_day",
     "validate_combination",
     "validate_general",
+    "validate_hide",
     "validate_missed_enabled",
+    "validate_replacements",
     "validate_texts",
     "validate_timed",
 ]
@@ -134,6 +148,9 @@ ERROR_NO_RECIPIENTS: Final = "no_recipients"
 ERROR_FALLBACK_OVERLAP: Final = "fallback_overlap"
 ERROR_START_IN_LIST: Final = "start_in_list"
 ERROR_SAME_DAY_IN_LIST: Final = "same_day_in_list"
+ERROR_INVALID_PATTERN: Final = "invalid_pattern"
+ERROR_PATTERN_MATCHES_EMPTY: Final = "pattern_matches_empty"
+ERROR_EMPTY_SEARCH: Final = "empty_search"
 
 
 @dataclass(frozen=True, slots=True)
@@ -865,3 +882,154 @@ def validate_texts(user_input: Mapping[str, Any]) -> list[FieldError]:
         if key in user_input:
             errors.extend(_text_errors(key, str(user_input[key] or ""), allowed))
     return errors
+
+
+def _too_long(field_name: str) -> FieldError:
+    """Return the "text too long" error of a field of the hide or replace page.
+
+    Args:
+        field_name (str): The option key of the field.
+
+    Returns:
+        FieldError: The error, with the cap of these pages as ``{max}``.
+
+    """
+    return FieldError(field_name, ERROR_TEXT_TOO_LONG, {"max": str(FILTER_TEXT_MAX_LEN)})
+
+
+def _submitted_pattern(user_input: Mapping[str, Any]) -> str:
+    """Return the submitted hidden pattern, as typed.
+
+    Args:
+        user_input (Mapping[str, Any]): The submitted values of the hide page.
+
+    Returns:
+        str: The pattern as typed; ``""`` when it is absent, not a string or blank (no pattern).
+
+    """
+    pattern = user_input.get(CONF_HIDDEN_PATTERN)
+    return pattern if isinstance(pattern, str) and pattern.strip() else ""
+
+
+def _pattern_errors(pattern: str) -> list[FieldError]:
+    """Check the hidden pattern: not too long, compiles, does not match an empty text.
+
+    Args:
+        pattern (str): The pattern as typed; ``""`` for none.
+
+    Returns:
+        list[FieldError]: At most one error, on ``hidden_pattern``.
+
+    """
+    if not pattern:
+        return []
+    if len(pattern) > FILTER_TEXT_MAX_LEN:
+        return [_too_long(CONF_HIDDEN_PATTERN)]
+    try:
+        compiled = compile_pattern(pattern)
+    except re.error as err:
+        return [FieldError(CONF_HIDDEN_PATTERN, ERROR_INVALID_PATTERN, {"error": str(err)})]
+    if compiled.search("") is not None:
+        return [FieldError(CONF_HIDDEN_PATTERN, ERROR_PATTERN_MATCHES_EMPTY)]
+    return []
+
+
+def validate_hide(user_input: Mapping[str, Any]) -> list[FieldError]:
+    """Validate the hide page: the hidden words and the hidden pattern.
+
+    Blank words are dropped and duplicates merged silently; an absent field reads as empty.
+
+    Args:
+        user_input (Mapping[str, Any]): The submitted values.
+
+    Returns:
+        list[FieldError]: The errors found, at most one per field; empty when the values are valid.
+
+    """
+    errors: list[FieldError] = []
+    if any(len(word) > FILTER_TEXT_MAX_LEN for word in hidden_words(user_input.get(CONF_HIDDEN_WORDS))):
+        errors.append(_too_long(CONF_HIDDEN_WORDS))
+    errors.extend(_pattern_errors(_submitted_pattern(user_input)))
+    return errors
+
+
+def hide_options(user_input: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the options of a valid hide page, in their stored form.
+
+    Args:
+        user_input (Mapping[str, Any]): The submitted values, already validated.
+
+    Returns:
+        dict[str, Any]: The words as typed (stripped, without blanks nor duplicates) and the pattern as typed (``""``
+        for none).
+
+    """
+    return {
+        CONF_HIDDEN_WORDS: hidden_words(user_input.get(CONF_HIDDEN_WORDS)),
+        CONF_HIDDEN_PATTERN: _submitted_pattern(user_input),
+    }
+
+
+def _replacement_error(item: object) -> FieldError | None:
+    """Check one submitted replacement.
+
+    Args:
+        item (object): One item of the replacement list.
+
+    Returns:
+        FieldError | None: The error of the item, or None when it is valid or an empty row (skipped).
+
+    """
+    if not isinstance(item, Mapping):
+        return None
+    row = cast("Mapping[str, Any]", item)
+    search = row.get(ITEM_SEARCH)
+    replace = row.get(ITEM_REPLACE)
+    search_text = search if isinstance(search, str) else ""
+    replace_text = replace if isinstance(replace, str) else ""
+    if not search_text.strip():
+        return FieldError(CONF_REPLACEMENTS, ERROR_EMPTY_SEARCH) if replace_text.strip() else None
+    if len(search_text) > FILTER_TEXT_MAX_LEN or len(replace_text) > FILTER_TEXT_MAX_LEN:
+        return _too_long(CONF_REPLACEMENTS)
+    return None
+
+
+def validate_replacements(user_input: Mapping[str, Any]) -> list[FieldError]:
+    """Validate the replace page: the list of replacements.
+
+    An empty row (text to replace and replacement both blank) is skipped; an empty list is valid; duplicates are
+    allowed (applied in order).
+
+    Args:
+        user_input (Mapping[str, Any]): The submitted values.
+
+    Returns:
+        list[FieldError]: At most one error, on ``replacements`` (the first item in error); empty when valid.
+
+    """
+    items = user_input.get(CONF_REPLACEMENTS)
+    if not isinstance(items, list | tuple):
+        return []
+    for item in cast("list[Any]", items):
+        error = _replacement_error(item)
+        if error is not None:
+            return [error]
+    return []
+
+
+def replacement_options(user_input: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the options of a valid replace page, in their stored form.
+
+    Args:
+        user_input (Mapping[str, Any]): The submitted values, already validated.
+
+    Returns:
+        dict[str, Any]: The replacements as typed, in their order, without the empty rows.
+
+    """
+    return {
+        CONF_REPLACEMENTS: [
+            {ITEM_SEARCH: replacement.search, ITEM_REPLACE: replacement.replace}
+            for replacement in replacement_list(user_input.get(CONF_REPLACEMENTS))
+        ]
+    }
