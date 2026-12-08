@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Final
 from .const import MESSAGE_MAX_LEN, MINUTES_PER_DAY, MINUTES_PER_HOUR, TITLE_MAX_LEN
 from .models import local_midnight
 from .planner import event_status
+from .titles import TitleRules
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -36,6 +37,8 @@ KNOWN_MARKERS: Final = frozenset(
         "status",
     }
 )
+# No hidden word, no pattern, no replacement: the default of build_context.
+_NO_TITLE_RULES: Final = TitleRules()
 # Only the missed text may use {missed_by}.
 MISSED_MARKERS: Final = KNOWN_MARKERS | {"missed_by"}
 
@@ -266,13 +269,15 @@ def render_message(text: str, context: Mapping[str, str]) -> str:
     return truncate(render(text, context), MESSAGE_MAX_LEN)
 
 
-def build_context(  # noqa: PLR0913, PLR0917
+def build_context(  # noqa: PLR0913, PLR0917  # pylint: disable=too-many-arguments
     event: CalendarEventData,
     now: datetime,
     tz: tzinfo,
     calendar_name: str,
     lang: str,
     missed_by: Sequence[str] = (),
+    *,
+    titles: TitleRules = _NO_TITLE_RULES,
 ) -> dict[str, str]:
     """Build the value of every marker for an event.
 
@@ -283,6 +288,7 @@ def build_context(  # noqa: PLR0913, PLR0917
         calendar_name (str): The name of the calendar.
         lang (str): The language of Home Assistant.
         missed_by (Sequence[str]): The recipients who missed the start step (notices only); the marker exists only if not empty.
+        titles (TitleRules): The word replacements applied to the title shown (``event_name``); none by default.
 
     Returns:
         dict[str, str]: The value of each marker, as text.
@@ -304,7 +310,7 @@ def build_context(  # noqa: PLR0913, PLR0917
         event_end = format_when(event.end, all_day=False, tz=tz, lang=lang)
 
     context = {
-        "event_name": event.summary,
+        "event_name": titles.display(event.summary),
         "event_date": event_date,
         "event_start": format_when(event.start, event.all_day, tz, lang),
         "event_end": event_end,
