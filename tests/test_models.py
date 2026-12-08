@@ -57,9 +57,10 @@ from custom_components.calendar_nevermiss.models import (
     step_kind,
     strip_defaults,
 )
+from custom_components.calendar_nevermiss.titles import Replacement, TitleRules
 import pytest
 
-from .helpers import CALENDAR, DEFAULT_TEXTS, TZ, load_fixture, make_event
+from .helpers import CALENDAR, DEFAULT_TEXTS, TZ, load_fixture, make_config, make_event
 
 ENTRY_DATA = {CONF_CALENDAR_ENTITY: CALENDAR}
 NOW = datetime(2027, 3, 10, 12, 0, tzinfo=UTC)
@@ -1133,3 +1134,47 @@ def test_step_ids_of_the_rules_are_read_back() -> None:
     """The identifiers built by the rules are the ones ``parse_step_id`` reads, with the kind constants."""
     assert parse_step_id(ReminderRule(-15, "x").step_id) == (STEP_TIMED, -15)
     assert parse_step_id(AllDayRule(2, "x").step_id) == (STEP_ALL_DAY, 2)
+
+
+# --- hide events and replace words (revision 17) ---------------------------------------------------------------------
+
+
+def test_default_options_hold_the_three_empty_title_options() -> None:
+    """The hide and replace options exist in the defaults, empty, so that ``save`` keeps them."""
+    options = default_options(DEFAULT_TEXTS)
+
+    assert not options["hidden_words"]
+    assert options["hidden_pattern"] == ""
+    assert not options["replacements"]
+
+
+def test_strip_defaults_keeps_the_title_options() -> None:
+    """The three title options have no language: they are stored as submitted, even when empty."""
+    stripped = strip_defaults(default_options(DEFAULT_TEXTS), DEFAULT_TEXTS)
+
+    assert not stripped["hidden_words"]
+    assert stripped["hidden_pattern"] == ""
+    assert not stripped["replacements"]
+
+
+def test_from_entry_builds_the_title_rules_from_the_options() -> None:
+    """Words are normalised, the pattern is compiled once, replacements keep their order."""
+    options = {
+        "hidden_words": ["Poubelle", " Évènement "],
+        "hidden_pattern": "^golf",
+        "replacements": [{"search": " - anniversaire", "replace": ""}, {"search": "a", "replace": "b"}],
+    }
+
+    config = NotifierConfig.from_entry(ENTRY_DATA, options, DEFAULT_TEXTS)
+
+    assert config.titles.words == ("poubelle", "evenement")
+    assert config.titles.pattern is not None
+    assert config.titles.pattern.search("GOLF")
+    assert config.titles.replacements == (Replacement(" - anniversaire", ""), Replacement("a", "b"))
+
+
+def test_from_entry_without_title_options_has_the_empty_rules() -> None:
+    """Absent options give the empty rules; so does a configuration built without ``titles``."""
+    assert NotifierConfig.from_entry(ENTRY_DATA, {}, DEFAULT_TEXTS).titles == TitleRules()
+    assert make_config().titles == TitleRules()
+    assert not make_config().titles.is_hidden("anything")
