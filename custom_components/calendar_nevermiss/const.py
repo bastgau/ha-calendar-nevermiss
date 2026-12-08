@@ -40,11 +40,18 @@ CONF_TITLE_TEXT: Final = "title_text"
 CONF_ONGOING_TEXT: Final = "ongoing_text"
 CONF_PAST_TEXT: Final = "past_text"
 CONF_MISSED_TEXT: Final = "missed_text"
+# Hide and replace pages; the form field names equal the stored keys.
+CONF_HIDDEN_WORDS: Final = "hidden_words"
+CONF_HIDDEN_PATTERN: Final = "hidden_pattern"
+CONF_REPLACEMENTS: Final = "replacements"
 
 # Keys of one reminder, in the stored rules and in the items of the reminder lists of the forms (object selectors).
 ITEM_OFFSET: Final = "offset"
 ITEM_DAYS: Final = "days"
 ITEM_TEXT: Final = "text"
+# Keys of one word replacement, stored and in the items of the replacement list of the form.
+ITEM_SEARCH: Final = "search"
+ITEM_REPLACE: Final = "replace"
 
 # Form-only fields of the reminder pages (never stored keys): the start reminder is set by a box and its text, outside
 # the list, and folded into the stored rules as the entry at offset 0 (timed) or at 0 days (all-day).
@@ -188,6 +195,8 @@ SEND_TIMEOUT_S: Final = 20
 SAVE_DELAY_S: Final = 5
 # Per stored text option.
 TEXT_MAX_LEN: Final = 1000
+# One hidden word, the hidden pattern, one text to replace, one replacement (one cap: one {max} per page).
+FILTER_TEXT_MAX_LEN: Final = 200
 # Summary, description and location kept in snapshots.
 EVENT_FIELD_MAX_LEN: Final = 500
 MESSAGE_MAX_LEN: Final = 4000
