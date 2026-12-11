@@ -1,0 +1,360 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a notifier",
+        "description": "Choose the calendar to watch and the notify services that receive its reminders. The reminders, texts and delays take sensible defaults; change them afterwards from the options of the notifier.",
+        "data": {
+          "calendar_entity": "Calendar",
+          "recipients": "Recipients",
+          "fallback_recipients": "Fallback recipients"
+        },
+        "data_description": {
+          "calendar_entity": "The calendar entity whose events are notified. One notifier per calendar.",
+          "recipients": "Notify services that receive the reminders. Choose one in the list, then use the add button for the next one. Only the notify services that exist are listed.",
+          "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event, chosen in the list like the recipients. A service cannot be both a recipient and a fallback."
+        }
+      }
+    },
+    "error": {
+      "no_recipients": "Choose at least one recipient.",
+      "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient."
+    },
+    "abort": {
+      "already_configured": "This calendar already has a notifier.",
+      "no_notify_services": "No notify service is available. Set up an integration that provides one (for example the mobile app), then add the notifier again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Notifier options",
+        "description": "Choose a page to edit. Each page comes back here once its values are valid. Test a reminder sends one reminder now, with the values of this window, saved or not. Nothing is saved until you choose Save; closing this window discards the changes.",
+        "menu_options": {
+          "general": "General",
+          "reminders": "Reminders - Timed events",
+          "all_day": "Reminders - All-day events",
+          "hide": "Hide events",
+          "replace": "Replace words",
+          "texts": "Texts",
+          "test": "Test a reminder",
+          "save": "Save"
+        }
+      },
+      "general": {
+        "title": "General",
+        "description": "Recipients, how long a reminder and a missed notice are retried, and how the messages are grouped.",
+        "data": {
+          "recipients": "Recipients",
+          "fallback_recipients": "Fallback recipients",
+          "expiry_minutes": "Expiry",
+          "missed_enabled": "Missed notices",
+          "missed_expiry_minutes": "Missed notice lifetime",
+          "group": "Group the messages"
+        },
+        "data_description": {
+          "recipients": "Notify services that receive the reminders. Choose one in the list, then use the add button for the next one. The list shows the notify services that exist and the ones already saved, even when their service is not registered right now.",
+          "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event, chosen in the list like the recipients. A service cannot be both a recipient and a fallback.",
+          "expiry_minutes": "How long a reminder is retried every minute after it was due. Write a duration with a unit, from 6min to 7d, for example 15min, 2h or 1d. A bare number is refused.",
+          "missed_enabled": "Send a notice when the start of an event could not be notified. Each kind of event that is notified then needs its \"Reminder at the start\" (timed events) or \"Reminder on the day\" (all-day events): tick it on its reminders page before turning this on. Turning it off drops the notices that are queued and not yet sent.",
+          "missed_expiry_minutes": "How long a missed notice is retried, written like the expiry, for example 12h or 1d (one day).",
+          "group": "Send one message per recipient that groups the due reminders of several events, instead of one message per event."
+        }
+      },
+      "reminders": {
+        "title": "Reminders - Timed events",
+        "description": "Choose whether timed events are notified, then set the reminders: the reminder at the start with its box and its text, and the other reminders in the list, one item per reminder with a duration and a text (add one with the add button). The duration is counted from the start of the event: with a minus sign before it, without a sign after it. It accepts -15min, 2h, 1d, 4h35 or 1j for example: d or j for days, h for hours, min for minutes, combinable (1d12h, -1d2h30min); a bare number is in minutes and spaces do not matter. When missed notices are on, the reminder at the start is required. Markers: {markers}.",
+        "data": {
+          "timed_mode": "Timed events",
+          "timed_ignored_log": "Log ignored events",
+          "start_reminder": "Reminder at the start",
+          "start_text": "Text of the reminder at the start",
+          "reminders": "Reminders of timed events"
+        },
+        "data_description": {
+          "timed_mode": "Notify timed events, or ignore them. When they are ignored, the reminders below are not required.",
+          "timed_ignored_log": "When timed events are ignored, write a line in the Home Assistant log, once per event, when one is detected (title and start only).",
+          "start_reminder": "Send a reminder when the event starts. Required when missed notices are on: a missed notice is sent when this reminder could not be delivered.",
+          "start_text": "The message sent at the start of the event. Used only when the box above is ticked. The markers listed in the description of the page are replaced.",
+          "reminders": "The other reminders, one item per reminder: a duration, for example -15min, -2h, 30min, 4h35 or 1j, then the text, for example: The event starts soon. The reminder at the start is set with the box above."
+        }
+      },
+      "all_day": {
+        "title": "Reminders - All-day events",
+        "description": "Choose whether all-day events are notified and the time of day at which their reminders are sent, then set the reminders: the reminder on the day with its box and its text, and the reminders of the days before in the list, one item per reminder with a number of days before the event and a text (add one with the add button). The days are a number from 1 to 7, or a number followed by d (or j), such as 1, 1d or 2j; hours and minutes are not accepted. When missed notices are on, the reminder on the day is required. Markers: {markers}.",
+        "data": {
+          "all_day_mode": "All-day events",
+          "all_day_ignored_log": "Log ignored events",
+          "all_day_time": "Time of the all-day reminders",
+          "same_day_reminder": "Reminder on the day",
+          "same_day_text": "Text of the reminder on the day",
+          "all_day_reminders": "Reminders of all-day events"
+        },
+        "data_description": {
+          "all_day_mode": "Notify all-day events, or ignore them. When they are ignored, the reminders below are not required.",
+          "all_day_ignored_log": "When all-day events are ignored, write a line in the Home Assistant log, once per event, when one is detected (title and start only).",
+          "all_day_time": "Time of day at which the all-day reminders are sent.",
+          "same_day_reminder": "Send a reminder on the first day of the event, at the time above. Required when missed notices are on: a missed notice is sent when this reminder could not be delivered.",
+          "same_day_text": "The message sent on the day of the event. Used only when the box above is ticked. The markers listed in the description of the page are replaced.",
+          "all_day_reminders": "The reminders of the days before, one item per reminder: the number of days before the event, for example 1d or 2, then the text, for example: The event is tomorrow. The reminder on the day is set with the box above."
+        }
+      },
+      "hide": {
+        "title": "Hide events",
+        "description": "Events whose title contains one of these words, or matches the regular expression, are treated as if they were not in the calendar: no reminder and no missed notice, and their reminders already waiting are dropped when you save. This applies to timed and all-day events. For the words, case, accents and repeated spaces do not matter, and a word also matches inside a longer word: poubelle hides \"Sortir les poubelles\".",
+        "data": {
+          "hidden_words": "Words to hide",
+          "hidden_pattern": "Regular expression"
+        },
+        "data_description": {
+          "hidden_words": "One word or group of words per input; use the add button for the next one. Empty inputs are ignored.",
+          "hidden_pattern": "Optional. A Python regular expression searched in the title, whatever the case, for example `^(sortir|rentrer) les poubelles$`. Leave empty to hide by words only. Keep it short and simple: it is checked against every event at every reading of the calendar."
+        }
+      },
+      "replace": {
+        "title": "Replace words",
+        "description": "Change the title of the events in the messages. Each item replaces a text by another, in the order of the list, whatever the case; leave the replacement empty to remove the text. For example \" - anniversaire\" replaced by nothing turns \"Bastien - anniversaire\" into \"Bastien\". Repeated spaces are then merged and the title is trimmed; if nothing is left, the original title is kept. Only the messages change: hiding, the entities and the events of the integration use the original title.",
+        "data": {
+          "replacements": "Replacements"
+        },
+        "data_description": {
+          "replacements": "One item per replacement: the text to replace and its replacement (add one with the add button)."
+        }
+      },
+      "texts": {
+        "title": "Texts",
+        "description": "The title and the global texts. Markers: {markers}. The missed text may also use {missed_by}, the name of the service that could not be notified.",
+        "data": {
+          "title_text": "Title",
+          "ongoing_text": "Text of an event that already started",
+          "past_text": "Text of an event that already ended",
+          "missed_text": "Text of the missed notice"
+        },
+        "data_description": {
+          "title_text": "Title of every message.",
+          "ongoing_text": "Used instead of a reminder when the event has already started.",
+          "past_text": "Used instead of a reminder when the event has already ended.",
+          "missed_text": "Sent when the start of an event could not be notified."
+        }
+      },
+      "test": {
+        "title": "Test a reminder",
+        "description": "Choose a reminder and submit: its message is built with a fictitious event placed so that the reminder is due now, and sent at once to the recipients (the missed notice also to the fallback recipients). The values of this window are used, even when they are not saved yet. Nothing is recorded: the queue and the history of sent reminders do not change. Only the reminders of the kinds of event that are notified are listed.",
+        "data": {
+          "reminder": "Reminder to test"
+        },
+        "data_description": {
+          "reminder": "Choose \"Back to the menu, send nothing\" to leave this page without sending."
+        }
+      },
+      "test_result": {
+        "title": "Test result",
+        "description": "Test of \"{reminder}\" sent with a fictitious event. Result per service:\n\n{results}\n\nok means that the service accepted the message, not that it reached the device.",
+        "menu_options": {
+          "test": "Test another reminder",
+          "init": "Back to the menu"
+        }
+      }
+    },
+    "error": {
+      "no_recipients": "Choose at least one recipient.",
+      "fallback_overlap": "\"{service}\" is both a recipient and a fallback recipient.",
+      "invalid_duration": "This duration cannot be read. Write a number followed by a unit, without a sign, for example 15min, 2h, 1h30 or 1d. A bare number is not accepted.",
+      "invalid_expiry": "The duration must be between {min} and {max}. Examples: 15min, 2h, 1d.",
+      "nothing_to_notify": "Timed events and all-day events would both be ignored, so nothing would be notified. Notify at least one of them: change the other page first if needed.",
+      "invalid_line": "This reminder cannot be read: {line}. The duration must be a number with a unit, for example -15min, 2h, 4h35, 1d or 1j (a bare number is in minutes), or for all-day events a number of days such as 1d or 2.",
+      "invalid_offset": "The offset {value} is out of bounds: it must be between -7d (-10080 minutes) and 7d (10080 minutes). Examples: -15min, -2h, 1d.",
+      "invalid_days": "The number of days {value} is out of bounds: in the list it must be between 1 and 7 (the day itself has its own box). Write for example 2 or 2d.",
+      "duplicate_offset": "The offset {value} is used twice.",
+      "duplicate_days": "The number of days {value} is used twice.",
+      "no_reminders": "Add at least one reminder: tick the box above the list, or add an item to the list.",
+      "empty_text": "The text must not be empty.",
+      "text_too_long": "The text is too long (at most {max} characters).",
+      "unknown_marker": "The marker {marker} does not exist.",
+      "invalid_template": "The text has an unbalanced or invalid brace.",
+      "missed_requires_start_reminder": "Missed notices are on: tick \"Reminder at the start\", or first turn missed notices off on the General page.",
+      "missed_requires_day0_reminder": "Missed notices are on: tick \"Reminder on the day\", or first turn missed notices off on the General page.",
+      "missed_requires_zero_reminders": "Missed notices need the reminder at the start of each kind of event that is notified: \"Reminder at the start\" for timed events, \"Reminder on the day\" for all-day events. Tick it on its reminders page first, or leave missed notices off.",
+      "start_in_list": "The reminder at the start is not set in the list: remove this item and tick \"Reminder at the start\" above the list.",
+      "same_day_in_list": "The reminder on the day is not set in the list: remove this item and tick \"Reminder on the day\" above the list.",
+      "invalid_pattern": "This regular expression is not valid: {error}.",
+      "pattern_matches_empty": "This regular expression also matches an empty text, so it would hide most events, or all of them. Make it require at least one character.",
+      "empty_search": "Each replacement needs a text to replace: fill it in, or remove the item."
+    }
+  },
+  "common": {
+    "default_reminder_before": "Event \"{event_name}\" starts in {event_date}.",
+    "default_reminder_start": "Event \"{event_name}\" is starting.",
+    "default_all_day_before": "Event \"{event_name}\" is in {event_date}.",
+    "default_all_day_start": "Event \"{event_name}\" is today.",
+    "default_ongoing": "Event \"{event_name}\" started {event_date} ago.",
+    "default_past": "Event \"{event_name}\" has ended.",
+    "default_missed": "Event \"{event_name}\" could not be notified to {missed_by}.",
+    "test_notification_title": "Calendar NeverMiss",
+    "test_notification_message": "Test notification for {calendar_name}.",
+    "test_event_name": "Test event",
+    "test_label_timed_before": "Timed events: {duration} before",
+    "test_label_timed_start": "Timed events: reminder at the start",
+    "test_label_timed_after": "Timed events: {duration} after the start",
+    "test_label_all_day_before": "All-day events: {duration} before",
+    "test_label_all_day_same_day": "All-day events: reminder on the day",
+    "test_label_missed": "Missed notice",
+    "test_label_back": "Back to the menu, send nothing"
+  },
+  "entity": {
+    "sensor": {
+      "pending": {
+        "name": "Pending reminders"
+      },
+      "last_error": {
+        "name": "Last error"
+      },
+      "last_success": {
+        "name": "Last reminder sent"
+      }
+    },
+    "binary_sensor": {
+      "send_problem": {
+        "name": "Send problem"
+      }
+    }
+  },
+  "exceptions": {
+    "entry_not_found": {
+      "message": "No Calendar NeverMiss notifier has the id {entry_id}."
+    },
+    "entry_not_loaded": {
+      "message": "The notifier \"{title}\" is not loaded."
+    },
+    "nothing_to_resend": {
+      "message": "Nothing to resend: no record of this reminder was found."
+    },
+    "storage_unreadable": {
+      "message": "The stored data of this notifier ({storage_key}) cannot be read for now. Home Assistant will try again."
+    },
+    "unsupported_storage_version": {
+      "message": "The stored data of this notifier ({storage_key}) was written by a newer version of the integration and cannot be read. Install that version again, or purge the data from Settings > Repairs."
+    }
+  },
+  "services": {
+    "run_now": {
+      "name": "Run now",
+      "description": "Reads the calendar and sends what is due now, without waiting for the next minute.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notifier",
+          "description": "The notifier to run. Every loaded notifier runs when left empty."
+        }
+      }
+    },
+    "resend": {
+      "name": "Resend a reminder",
+      "description": "Forgets that a reminder was handled so that it is sent again, if it is still due.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notifier",
+          "description": "The notifier that sent the reminder."
+        },
+        "event_key": {
+          "name": "Event key",
+          "description": "The key of the event, as shown in the attributes of the pending reminders sensor or in the bus events."
+        },
+        "step_id": {
+          "name": "Reminder",
+          "description": "The identifier of the reminder, for example o-15 (15 minutes before) or d0 (all-day event, same day)."
+        },
+        "recipient": {
+          "name": "Recipient",
+          "description": "The notify service, without the notify. prefix. Every recipient when left empty."
+        }
+      }
+    },
+    "clear_queue": {
+      "name": "Clear the queue",
+      "description": "Removes every pending reminder and every missed notice. The reminders removed are not queued again.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notifier",
+          "description": "The notifier whose queue is cleared."
+        }
+      }
+    },
+    "test_notification": {
+      "name": "Send a test notification",
+      "description": "Sends a test message to every recipient and fallback recipient, outside the queue, and returns the result for each one.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notifier",
+          "description": "The notifier to test."
+        }
+      }
+    }
+  },
+  "issues": {
+    "unsupported_storage_version": {
+      "title": "{title}: stored data from a newer version",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Purge the stored data",
+            "description": "The notifier \"{title}\" cannot start: its stored data ({storage_key}) was written by a newer version of Calendar NeverMiss. Install that version again to keep the data, or submit to delete it. The pending reminders, the missed notices and the history of sent reminders are lost, and reminders that are still due may be sent again."
+          }
+        },
+        "abort": {
+          "entry_not_found": "This notifier no longer exists.",
+          "not_in_error": "This notifier has started since; its data was kept."
+        }
+      }
+    }
+  },
+  "selector": {
+    "all_day_mode": {
+      "options": {
+        "ignore": "Ignore",
+        "notify": "Notify"
+      }
+    },
+    "all_day_reminders": {
+      "fields": {
+        "days": {
+          "name": "Days before",
+          "description": "Number of days before the event, from 1 to 7: 1, 1d, 2 or 2j. Hours and minutes are not accepted. The reminder on the day has its own box."
+        },
+        "text": {
+          "name": "Text",
+          "description": "The message sent. The markers listed in the description of the page are replaced."
+        }
+      }
+    },
+    "reminders": {
+      "fields": {
+        "offset": {
+          "name": "Duration",
+          "description": "Counted from the start of the event: -15min or -2h (before), 30min, 2h or 4h35 (after), 1d or 1j. Units: d or j, h, min. The reminder at the start has its own box."
+        },
+        "text": {
+          "name": "Text",
+          "description": "The message sent. The markers listed in the description of the page are replaced."
+        }
+      }
+    },
+    "replacements": {
+      "fields": {
+        "search": {
+          "name": "Text to replace",
+          "description": "Searched in the title whatever the case; spaces at the start and at the end count."
+        },
+        "replace": {
+          "name": "Replace with",
+          "description": "Leave empty to remove the text."
+        }
+      }
+    },
+    "timed_mode": {
+      "options": {
+        "ignore": "Ignore",
+        "notify": "Notify"
+      }
+    }
+  }
+}

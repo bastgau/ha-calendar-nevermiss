@@ -1,0 +1,22 @@
+{
+  "calendar.test": {
+    "events": [
+      {
+        "summary": "Public holiday",
+        "start": "2027-03-12",
+        "end": "2027-03-13"
+      },
+      {
+        "summary": "Conference",
+        "start": "2027-03-15",
+        "end": "2027-03-18",
+        "location": "Lyon"
+      },
+      {
+        "summary": "Zero length",
+        "start": "2027-03-20",
+        "end": "2027-03-20"
+      }
+    ]
+  }
+}
