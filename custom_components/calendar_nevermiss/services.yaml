@@ -1,0 +1,46 @@
+run_now:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: calendar_nevermiss
+
+resend:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: calendar_nevermiss
+    event_key:
+      required: true
+      example: "3f2a9c1b7d5e4a60"
+      selector:
+        text:
+    step_id:
+      required: true
+      example: "o-15"
+      selector:
+        text:
+    recipient:
+      required: false
+      example: "mobile_app_pixel"
+      selector:
+        text:
+
+clear_queue:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: calendar_nevermiss
+
+test_notification:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: calendar_nevermiss

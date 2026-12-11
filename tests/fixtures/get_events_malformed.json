@@ -1,0 +1,31 @@
+{
+  "calendar.test": {
+    "events": [
+      "not an event",
+      { "summary": "No end", "start": "2027-03-10T09:00:00+01:00" },
+      {
+        "summary": "Mixed",
+        "start": "2027-03-10",
+        "end": "2027-03-10T10:00:00+01:00"
+      },
+      { "summary": "Bad date", "start": "2027-13-45", "end": "2027-13-46" },
+      {
+        "summary": "Bad datetime",
+        "start": "2027-03-10Tzz",
+        "end": "2027-03-10T10:00:00"
+      },
+      {
+        "summary": "Cancelled",
+        "status": "CANCELLED",
+        "start": "2027-03-10T09:00:00+01:00",
+        "end": "2027-03-10T10:00:00+01:00"
+      },
+      {
+        "summary": "Untitled",
+        "start": "2027-03-10T11:00:00+01:00",
+        "end": "2027-03-10T12:00:00+01:00",
+        "description": null
+      }
+    ]
+  }
+}

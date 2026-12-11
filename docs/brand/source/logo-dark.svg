@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 240"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#19C2AE"/><stop offset="1" stop-color="#0C6B64"/></linearGradient><clipPath id="c"><rect y="56" width="512" height="456" rx="84"/></clipPath></defs><g transform="scale(0.46875)"><rect y="56" width="512" height="456" rx="84" fill="url(#g)"/>
+<rect y="56" width="512" height="138" fill="#083F3B" clip-path="url(#c)"/>
+<rect x="128" y="0" width="52" height="120" rx="26" fill="#FBBF24"/>
+<rect x="332" y="0" width="52" height="120" rx="26" fill="#FBBF24"/>
+<path d="M148 346L226 424L376 270" fill="none" stroke="#FFFFFF" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/></g><g font-family="Inter, sans-serif"><text x="278" y="90" font-size="56" font-weight="500" letter-spacing="1" fill="#FFFFFF" opacity="0.72">Calendar</text><text x="272" y="190" font-size="104" font-weight="800" letter-spacing="-2" fill="#FFFFFF">Never<tspan fill="#FFFFFF">Miss</tspan></text></g></svg>

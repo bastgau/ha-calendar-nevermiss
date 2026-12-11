@@ -1,0 +1,360 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ajouter un notificateur",
+        "description": "Choisissez l'agenda à surveiller et les services notify qui reçoivent ses rappels. Les rappels, les textes et les délais ont des valeurs par défaut ; modifiez-les ensuite dans les options du notificateur.",
+        "data": {
+          "calendar_entity": "Agenda",
+          "recipients": "Destinataires",
+          "fallback_recipients": "Destinataires de secours"
+        },
+        "data_description": {
+          "calendar_entity": "L'entité agenda dont les événements sont notifiés. Un notificateur par agenda.",
+          "recipients": "Services notify qui reçoivent les rappels. Choisissez-en un dans la liste, puis utilisez le bouton d'ajout pour le suivant. Seuls les services notify existants sont proposés.",
+          "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisis dans la liste comme les destinataires. Un service ne peut pas être à la fois destinataire et de secours."
+        }
+      }
+    },
+    "error": {
+      "no_recipients": "Choisissez au moins un destinataire.",
+      "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours."
+    },
+    "abort": {
+      "already_configured": "Cet agenda a déjà un notificateur.",
+      "no_notify_services": "Aucun service notify n'est disponible. Configurez d'abord une intégration qui en fournit un (par exemple l'application mobile), puis ajoutez de nouveau le notificateur."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options du notificateur",
+        "description": "Choisissez une page à modifier. Chaque page revient ici une fois ses valeurs valides. Tester un rappel envoie tout de suite un rappel, avec les valeurs de cette fenêtre, enregistrées ou non. Rien n'est enregistré avant de choisir Enregistrer ; fermer cette fenêtre abandonne les modifications.",
+        "menu_options": {
+          "general": "Général",
+          "reminders": "Rappels - Événements horaires",
+          "all_day": "Rappels - Événements de journée entière",
+          "hide": "Masquer des événements",
+          "replace": "Remplacer des mots",
+          "texts": "Textes",
+          "test": "Tester un rappel",
+          "save": "Enregistrer"
+        }
+      },
+      "general": {
+        "title": "Général",
+        "description": "Les destinataires, la durée pendant laquelle un rappel et un avis manqué sont réessayés, et le regroupement des messages.",
+        "data": {
+          "recipients": "Destinataires",
+          "fallback_recipients": "Destinataires de secours",
+          "expiry_minutes": "Expiration",
+          "missed_enabled": "Avis manqués",
+          "missed_expiry_minutes": "Durée de vie de l'avis manqué",
+          "group": "Grouper les messages"
+        },
+        "data_description": {
+          "recipients": "Services notify qui reçoivent les rappels. Choisissez-en un dans la liste, puis utilisez le bouton d'ajout pour le suivant. La liste propose les services notify existants et ceux déjà enregistrés, même si leur service n'est pas disponible en ce moment.",
+          "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisis dans la liste comme les destinataires. Un service ne peut pas être à la fois destinataire et de secours.",
+          "expiry_minutes": "Durée pendant laquelle un rappel est réessayé chaque minute après son échéance. Écrivez une durée avec une unité, de 6min à 7j, par exemple 15min, 2h ou 1j. Un nombre seul est refusé.",
+          "missed_enabled": "Envoyer un avis quand le début d'un événement n'a pas pu être notifié. Chaque type d'événement notifié doit alors avoir son « Rappel au début » (événements horaires) ou son « Rappel le jour même » (événements de journée entière) : cochez-le dans sa page de rappels avant d'activer cette option. Désactiver cette option supprime les avis en file d'attente et pas encore envoyés.",
+          "missed_expiry_minutes": "Durée pendant laquelle un avis manqué est réessayé, écrite comme l'expiration, par exemple 12h ou 1j (un jour).",
+          "group": "Envoyer un message par destinataire qui regroupe les rappels dus de plusieurs événements, au lieu d'un message par événement."
+        }
+      },
+      "reminders": {
+        "title": "Rappels - Événements horaires",
+        "description": "Choisissez si les événements horaires sont notifiés, puis réglez les rappels : le rappel au début avec sa case et son texte, et les autres rappels dans la liste, un élément par rappel avec une durée et un texte (ajoutez-en un avec le bouton d'ajout). La durée est comptée depuis le début de l'événement : avec un signe moins avant, sans signe après. Elle accepte par exemple -15min, 2h, 1j, 4h35 ou 1d : j ou d pour les jours, h pour les heures, min pour les minutes, combinables (1j12h, -1j2h30min) ; un nombre seul est en minutes et les espaces sont sans importance. Quand les avis manqués sont activés, le rappel au début est obligatoire. Marqueurs : {markers}.",
+        "data": {
+          "timed_mode": "Événements horaires",
+          "timed_ignored_log": "Journaliser les événements ignorés",
+          "start_reminder": "Rappel au début",
+          "start_text": "Texte du rappel au début",
+          "reminders": "Rappels des événements horaires"
+        },
+        "data_description": {
+          "timed_mode": "Notifier les événements horaires, ou les ignorer. Quand ils sont ignorés, les rappels ci-dessous ne sont pas obligatoires.",
+          "timed_ignored_log": "Quand les événements horaires sont ignorés, écrire une ligne dans le journal de Home Assistant, une fois par événement, quand l'un d'eux est détecté (titre et début seulement).",
+          "start_reminder": "Envoyer un rappel au moment où l'événement commence. Obligatoire quand les avis manqués sont activés : un avis manqué est envoyé quand ce rappel n'a pas pu être remis.",
+          "start_text": "Le message envoyé au début de l'événement. Utilisé seulement quand la case ci-dessus est cochée. Les marqueurs listés dans la description de la page sont remplacés.",
+          "reminders": "Les autres rappels, un élément par rappel : une durée, par exemple -15min, -2h, 30min, 4h35 ou 1j, puis le texte, par exemple : L'événement commence bientôt. Le rappel au début se règle avec la case ci-dessus."
+        }
+      },
+      "all_day": {
+        "title": "Rappels - Événements de journée entière",
+        "description": "Choisissez si les événements de journée entière sont notifiés et l'heure à laquelle leurs rappels sont envoyés, puis réglez les rappels : le rappel le jour même avec sa case et son texte, et les rappels des jours précédents dans la liste, un élément par rappel avec un nombre de jours avant l'événement et un texte (ajoutez-en un avec le bouton d'ajout). Les jours sont un nombre de 1 à 7, ou un nombre suivi de j (ou d), comme 1, 1j ou 2d ; les heures et les minutes ne sont pas acceptées. Quand les avis manqués sont activés, le rappel le jour même est obligatoire. Marqueurs : {markers}.",
+        "data": {
+          "all_day_mode": "Événements de journée entière",
+          "all_day_ignored_log": "Journaliser les événements ignorés",
+          "all_day_time": "Heure des rappels de journée entière",
+          "same_day_reminder": "Rappel le jour même",
+          "same_day_text": "Texte du rappel le jour même",
+          "all_day_reminders": "Rappels des événements de journée entière"
+        },
+        "data_description": {
+          "all_day_mode": "Notifier les événements de journée entière, ou les ignorer. Quand ils sont ignorés, les rappels ci-dessous ne sont pas obligatoires.",
+          "all_day_ignored_log": "Quand les événements de journée entière sont ignorés, écrire une ligne dans le journal de Home Assistant, une fois par événement, quand l'un d'eux est détecté (titre et début seulement).",
+          "all_day_time": "Heure à laquelle les rappels des événements de journée entière sont envoyés.",
+          "same_day_reminder": "Envoyer un rappel le premier jour de l'événement, à l'heure ci-dessus. Obligatoire quand les avis manqués sont activés : un avis manqué est envoyé quand ce rappel n'a pas pu être remis.",
+          "same_day_text": "Le message envoyé le jour de l'événement. Utilisé seulement quand la case ci-dessus est cochée. Les marqueurs listés dans la description de la page sont remplacés.",
+          "all_day_reminders": "Les rappels des jours précédents, un élément par rappel : le nombre de jours avant l'événement, par exemple 1j ou 2, puis le texte, par exemple : L'événement a lieu demain. Le rappel le jour même se règle avec la case ci-dessus."
+        }
+      },
+      "hide": {
+        "title": "Masquer des événements",
+        "description": "Les événements dont le titre contient l'un de ces mots, ou correspond à l'expression régulière, sont traités comme s'ils n'étaient pas dans le calendrier : aucun rappel ni avis manqué, et leurs rappels déjà en attente sont supprimés à l'enregistrement. Cela s'applique aux événements horaires et de journée entière. Pour les mots, la casse, les accents et les espaces répétés sont sans importance, et un mot correspond aussi à l'intérieur d'un mot plus long : poubelle masque « Sortir les poubelles ».",
+        "data": {
+          "hidden_words": "Mots à masquer",
+          "hidden_pattern": "Expression régulière"
+        },
+        "data_description": {
+          "hidden_words": "Un mot ou groupe de mots par champ ; utilisez le bouton d'ajout pour le suivant. Les champs vides sont ignorés.",
+          "hidden_pattern": "Facultatif. Une expression régulière Python recherchée dans le titre, sans tenir compte de la casse, par exemple `^(sortir|rentrer) les poubelles$`. Laissez vide pour masquer par mots seulement. Gardez-la courte et simple : elle est testée sur chaque événement à chaque lecture du calendrier."
+        }
+      },
+      "replace": {
+        "title": "Remplacer des mots",
+        "description": "Modifie le titre des événements dans les messages. Chaque élément remplace un texte par un autre, dans l'ordre de la liste, sans tenir compte de la casse ; laissez le remplacement vide pour supprimer le texte. Par exemple « - anniversaire » remplacé par rien transforme « Bastien - anniversaire » en « Bastien ». Les espaces répétés sont ensuite fusionnés et le titre est rogné ; s'il ne reste rien, le titre d'origine est conservé. Seuls les messages changent : le masquage, les entités et les événements de l'intégration utilisent le titre d'origine.",
+        "data": {
+          "replacements": "Remplacements"
+        },
+        "data_description": {
+          "replacements": "Un élément par remplacement : le texte à remplacer et son remplacement (ajoutez-en un avec le bouton d'ajout)."
+        }
+      },
+      "texts": {
+        "title": "Textes",
+        "description": "Le titre et les textes globaux. Marqueurs : {markers}. Le texte de l'avis manqué peut aussi utiliser {missed_by}, le nom du service qui n'a pas pu être notifié.",
+        "data": {
+          "title_text": "Titre",
+          "ongoing_text": "Texte d'un événement déjà commencé",
+          "past_text": "Texte d'un événement déjà terminé",
+          "missed_text": "Texte de l'avis manqué"
+        },
+        "data_description": {
+          "title_text": "Titre de chaque message.",
+          "ongoing_text": "Utilisé à la place d'un rappel quand l'événement a déjà commencé.",
+          "past_text": "Utilisé à la place d'un rappel quand l'événement est déjà terminé.",
+          "missed_text": "Envoyé quand le début d'un événement n'a pas pu être notifié."
+        }
+      },
+      "test": {
+        "title": "Tester un rappel",
+        "description": "Choisissez un rappel et validez : son message est construit avec un événement fictif placé pour que le rappel soit dû maintenant, et envoyé tout de suite aux destinataires (l'avis manqué aussi aux destinataires de secours). Les valeurs de cette fenêtre sont utilisées, même si elles ne sont pas encore enregistrées. Rien n'est conservé : la file d'attente et l'historique des rappels envoyés ne changent pas. Seuls les rappels des types d'événement notifiés sont proposés.",
+        "data": {
+          "reminder": "Rappel à tester"
+        },
+        "data_description": {
+          "reminder": "Choisissez « Retour au menu, sans envoi » pour quitter cette page sans envoyer."
+        }
+      },
+      "test_result": {
+        "title": "Résultat du test",
+        "description": "Test de « {reminder} » envoyé avec un événement fictif. Résultat par service :\n\n{results}\n\nok signifie que le service a accepté le message, pas qu'il est arrivé sur l'appareil.",
+        "menu_options": {
+          "test": "Tester un autre rappel",
+          "init": "Retour au menu"
+        }
+      }
+    },
+    "error": {
+      "no_recipients": "Choisissez au moins un destinataire.",
+      "fallback_overlap": "« {service} » est à la fois destinataire et destinataire de secours.",
+      "invalid_duration": "Cette durée est illisible. Écrivez un nombre suivi d'une unité, sans signe, par exemple 15min, 2h, 1h30 ou 1j. Un nombre seul n'est pas accepté.",
+      "invalid_expiry": "La durée doit être comprise entre {min} et {max}. Exemples : 15min, 2h, 1j.",
+      "nothing_to_notify": "Les événements horaires et les événements de journée entière seraient tous deux ignorés : rien ne serait notifié. Notifiez-en au moins un, en modifiant d'abord l'autre page si besoin.",
+      "invalid_line": "Ce rappel est illisible : {line}. La durée doit être un nombre avec une unité, par exemple -15min, 2h, 4h35, 1j ou 1d (un nombre seul est en minutes), ou pour les événements de journée entière un nombre de jours comme 1j ou 2.",
+      "invalid_offset": "Le décalage {value} est hors limites : il doit être compris entre -7j (-10080 minutes) et 7j (10080 minutes). Exemples : -15min, -2h, 1j.",
+      "invalid_days": "Le nombre de jours {value} est hors limites : dans la liste il doit être compris entre 1 et 7 (le jour même a sa propre case). Écrivez par exemple 2 ou 2j.",
+      "duplicate_offset": "Le décalage {value} est utilisé deux fois.",
+      "duplicate_days": "Le nombre de jours {value} est utilisé deux fois.",
+      "no_reminders": "Ajoutez au moins un rappel : cochez la case au-dessus de la liste, ou ajoutez un élément à la liste.",
+      "empty_text": "Le texte ne doit pas être vide.",
+      "text_too_long": "Le texte est trop long ({max} caractères au maximum).",
+      "unknown_marker": "Le marqueur {marker} n'existe pas.",
+      "invalid_template": "Le texte contient une accolade invalide ou non appariée.",
+      "missed_requires_start_reminder": "Les avis manqués sont activés : cochez « Rappel au début », ou désactivez d'abord les avis manqués dans la page Général.",
+      "missed_requires_day0_reminder": "Les avis manqués sont activés : cochez « Rappel le jour même », ou désactivez d'abord les avis manqués dans la page Général.",
+      "missed_requires_zero_reminders": "Les avis manqués exigent le rappel au début de chaque type d'événement notifié : « Rappel au début » pour les événements horaires, « Rappel le jour même » pour les événements de journée entière. Cochez-le d'abord dans sa page de rappels, ou laissez les avis manqués désactivés.",
+      "start_in_list": "Le rappel au début ne se règle pas dans la liste : supprimez cet élément et cochez « Rappel au début » au-dessus de la liste.",
+      "same_day_in_list": "Le rappel le jour même ne se règle pas dans la liste : supprimez cet élément et cochez « Rappel le jour même » au-dessus de la liste.",
+      "invalid_pattern": "Cette expression régulière n'est pas valide : {error}.",
+      "pattern_matches_empty": "Cette expression régulière correspond aussi à un texte vide : elle masquerait la plupart des événements, voire tous. Faites-lui exiger au moins un caractère.",
+      "empty_search": "Chaque remplacement a besoin d'un texte à remplacer : remplissez-le, ou supprimez l'élément."
+    }
+  },
+  "common": {
+    "default_reminder_before": "L'événement « {event_name} » se déroulera dans {event_date}.",
+    "default_reminder_start": "L'événement « {event_name} » commence.",
+    "default_all_day_before": "L'événement « {event_name} » aura lieu dans {event_date}.",
+    "default_all_day_start": "L'événement « {event_name} » a lieu aujourd'hui.",
+    "default_ongoing": "L'événement « {event_name} » a commencé il y a {event_date}.",
+    "default_past": "L'événement « {event_name} » est terminé.",
+    "default_missed": "L'événement « {event_name} » n'a pas pu être notifié à {missed_by}.",
+    "test_notification_title": "Calendar NeverMiss",
+    "test_notification_message": "Notification de test pour {calendar_name}.",
+    "test_event_name": "Événement de test",
+    "test_label_timed_before": "Événements horaires : {duration} avant",
+    "test_label_timed_start": "Événements horaires : rappel au début",
+    "test_label_timed_after": "Événements horaires : {duration} après le début",
+    "test_label_all_day_before": "Événements de journée entière : {duration} avant",
+    "test_label_all_day_same_day": "Événements de journée entière : rappel le jour même",
+    "test_label_missed": "Avis manqué",
+    "test_label_back": "Retour au menu, sans envoi"
+  },
+  "entity": {
+    "sensor": {
+      "pending": {
+        "name": "Rappels en attente"
+      },
+      "last_error": {
+        "name": "Dernière erreur"
+      },
+      "last_success": {
+        "name": "Dernier rappel envoyé"
+      }
+    },
+    "binary_sensor": {
+      "send_problem": {
+        "name": "Problème d'envoi"
+      }
+    }
+  },
+  "exceptions": {
+    "entry_not_found": {
+      "message": "Aucun notificateur Calendar NeverMiss n'a l'identifiant {entry_id}."
+    },
+    "entry_not_loaded": {
+      "message": "Le notificateur « {title} » n'est pas chargé."
+    },
+    "nothing_to_resend": {
+      "message": "Rien à renvoyer : aucune trace de ce rappel n'a été trouvée."
+    },
+    "storage_unreadable": {
+      "message": "Les données enregistrées de ce notificateur ({storage_key}) sont illisibles pour le moment. Home Assistant va réessayer."
+    },
+    "unsupported_storage_version": {
+      "message": "Les données enregistrées de ce notificateur ({storage_key}) ont été écrites par une version plus récente de l'intégration et ne peuvent pas être lues. Réinstallez-la, ou purgez les données depuis Paramètres > Réparations."
+    }
+  },
+  "services": {
+    "run_now": {
+      "name": "Exécuter maintenant",
+      "description": "Lit l'agenda et envoie ce qui est dû maintenant, sans attendre la minute suivante.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notificateur",
+          "description": "Le notificateur à exécuter. Tous les notificateurs chargés s'exécutent si ce champ est vide."
+        }
+      }
+    },
+    "resend": {
+      "name": "Renvoyer un rappel",
+      "description": "Oublie qu'un rappel a été traité pour qu'il soit renvoyé, s'il est encore dû.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notificateur",
+          "description": "Le notificateur qui a envoyé le rappel."
+        },
+        "event_key": {
+          "name": "Clé de l'événement",
+          "description": "La clé de l'événement, visible dans les attributs du capteur des rappels en attente ou dans les événements du bus."
+        },
+        "step_id": {
+          "name": "Rappel",
+          "description": "L'identifiant du rappel, par exemple o-15 (15 minutes avant) ou d0 (événement de journée entière, le jour même)."
+        },
+        "recipient": {
+          "name": "Destinataire",
+          "description": "Le service notify, sans le préfixe notify. Tous les destinataires si ce champ est vide."
+        }
+      }
+    },
+    "clear_queue": {
+      "name": "Vider la file d'attente",
+      "description": "Supprime tous les rappels en attente et tous les avis manqués. Les rappels supprimés ne sont pas remis en file d'attente.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notificateur",
+          "description": "Le notificateur dont la file d'attente est vidée."
+        }
+      }
+    },
+    "test_notification": {
+      "name": "Envoyer une notification de test",
+      "description": "Envoie un message de test à chaque destinataire et destinataire de secours, hors de la file d'attente, et renvoie le résultat pour chacun.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Notificateur",
+          "description": "Le notificateur à tester."
+        }
+      }
+    }
+  },
+  "issues": {
+    "unsupported_storage_version": {
+      "title": "{title} : données enregistrées par une version plus récente",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Purger les données enregistrées",
+            "description": "Le notificateur « {title} » ne peut pas démarrer : ses données enregistrées ({storage_key}) ont été écrites par une version plus récente de Calendar NeverMiss. Réinstallez-la pour les conserver, ou validez pour les supprimer. Les rappels en attente, les avis manqués et l'historique des rappels envoyés sont perdus, et des rappels encore dus peuvent être renvoyés."
+          }
+        },
+        "abort": {
+          "entry_not_found": "Ce notificateur n'existe plus.",
+          "not_in_error": "Ce notificateur a démarré entre-temps ; ses données ont été conservées."
+        }
+      }
+    }
+  },
+  "selector": {
+    "all_day_mode": {
+      "options": {
+        "ignore": "Ignorer",
+        "notify": "Notifier"
+      }
+    },
+    "all_day_reminders": {
+      "fields": {
+        "days": {
+          "name": "Jours avant",
+          "description": "Nombre de jours avant l'événement, de 1 à 7 : 1, 1j, 2 ou 2d. Les heures et les minutes ne sont pas acceptées. Le rappel le jour même a sa propre case."
+        },
+        "text": {
+          "name": "Texte",
+          "description": "Le message envoyé. Les marqueurs listés dans la description de la page sont remplacés."
+        }
+      }
+    },
+    "reminders": {
+      "fields": {
+        "offset": {
+          "name": "Durée",
+          "description": "Comptée depuis le début de l'événement : -15min ou -2h (avant), 30min, 2h ou 4h35 (après), 1j ou 1d. Unités : j ou d, h, min. Le rappel au début a sa propre case."
+        },
+        "text": {
+          "name": "Texte",
+          "description": "Le message envoyé. Les marqueurs listés dans la description de la page sont remplacés."
+        }
+      }
+    },
+    "replacements": {
+      "fields": {
+        "search": {
+          "name": "Texte à remplacer",
+          "description": "Recherché dans le titre sans tenir compte de la casse ; les espaces au début et à la fin comptent."
+        },
+        "replace": {
+          "name": "Remplacer par",
+          "description": "Laissez vide pour supprimer le texte."
+        }
+      }
+    },
+    "timed_mode": {
+      "options": {
+        "ignore": "Ignorer",
+        "notify": "Notifier"
+      }
+    }
+  }
+}
