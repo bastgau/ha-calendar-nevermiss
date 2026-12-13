@@ -4,7 +4,7 @@ The config flow has one step: the calendar and the recipients; every other optio
 options flow opens on a menu of six pages (general, timed events, all-day events, hidden events, word replacements,
 texts), a page to test a reminder and a save option: each page, once valid, keeps its values in the flow and returns to the menu; only save writes the
 entry. Parsing and validation are done by ``validation.py`` and the test messages are built by ``sample.py``; this
-module only adds what needs Home Assistant (the real notify services, the selectors, the translations, the sends).
+module only adds what needs Home Assistant (the notify entities, the selectors, the translations, the sends).
 """
 
 from __future__ import annotations
@@ -69,13 +69,14 @@ from .const import (
     ITEM_REPLACE,
     ITEM_SEARCH,
     ITEM_TEXT,
+    NOTIFY_DOMAIN,
     TEST_CHOICE_BACK,
     KindMode,
 )
 from .i18n import async_load_default_texts, async_load_sample_labels
-from .models import DefaultTexts, NotifierConfig, SampleLabels, default_options, service_names, strip_defaults
+from .models import DefaultTexts, NotifierConfig, SampleLabels, default_options, recipient_ids, strip_defaults
 from .sample import sample_choices, sample_messages
-from .sender import async_send_each, available_notify_services
+from .sender import async_send_each, recipient_name
 from .templates import KNOWN_MARKERS
 from .titles import hidden_words, replacement_list
 from .validation import (
@@ -134,29 +135,15 @@ _PAGE_FIELDS: Final = {
 }
 _TEXT_KEYS: Final = (CONF_TITLE_TEXT, CONF_ONGOING_TEXT, CONF_PAST_TEXT, CONF_MISSED_TEXT)
 _RECIPIENT_KEYS: Final = (CONF_RECIPIENTS, CONF_FALLBACK_RECIPIENTS)
+# The recipients and the fallback recipients: notify entities, picked one after the other; no free typing.
+_RECIPIENT_SELECTOR: Final = EntitySelector(  # pyright: ignore[reportUnknownVariableType]
+    EntitySelectorConfig(domain=NOTIFY_DOMAIN, multiple=True)
+)
 # The two expiries: stored as integer minutes, edited as a text duration, under the same keys.
 _EXPIRY_DEFAULTS: Final = {
     CONF_EXPIRY_MINUTES: DEFAULT_EXPIRY_MINUTES,
     CONF_MISSED_EXPIRY_MINUTES: DEFAULT_MISSED_EXPIRY_MINUTES,
 }
-
-
-def _service_selector(options: list[str]) -> Selector[Any]:
-    """Build the pick list of notify services: choose one, then add the next; no free typing.
-
-    No dedicated notify selector exists, so a multiple dropdown of the offered names. Without ``custom_value`` the
-    selector itself refuses a name that is not offered.
-
-    Args:
-        options (list[str]): The names to offer, sorted.
-
-    Returns:
-        Selector[Any]: A multiple-choice dropdown limited to the offered names.
-
-    """
-    return SelectSelector(  # pyright: ignore[reportUnknownVariableType]
-        SelectSelectorConfig(options=options, multiple=True, mode=SelectSelectorMode.DROPDOWN)
-    )
 
 
 def _mode_selector(key: str) -> Selector[Any]:
@@ -231,11 +218,11 @@ def _with_recipient_lists(user_input: Mapping[str, Any]) -> dict[str, Any]:
         user_input (Mapping[str, Any]): The submitted values.
 
     Returns:
-        dict[str, Any]: A copy where ``recipients`` and ``fallback_recipients`` are lists of service names (see
-        ``service_names``); an absent fallback list becomes empty.
+        dict[str, Any]: A copy where ``recipients`` and ``fallback_recipients`` are lists of notify entity ids (see
+        ``recipient_ids``); an absent fallback list becomes empty.
 
     """
-    return {**user_input, **{key: service_names(user_input.get(key)) for key in _RECIPIENT_KEYS}}
+    return {**user_input, **{key: recipient_ids(user_input.get(key)) for key in _RECIPIENT_KEYS}}
 
 
 def _form_errors(errors: list[FieldError]) -> tuple[dict[str, str], dict[str, str]]:
@@ -262,16 +249,16 @@ def _form_errors(errors: list[FieldError]) -> tuple[dict[str, str], dict[str, st
 
 
 def _results_text(results: Mapping[str, str]) -> str:
-    """Write the result of a test, one Markdown list line per service.
+    """Write the result of a test, one Markdown list line per notify entity.
 
     Args:
-        results (Mapping[str, str]): ``ok`` or the error, per service, in the order of the sends.
+        results (Mapping[str, str]): ``ok`` or the error, per entity id, in the order of the sends.
 
     Returns:
-        str: E.g. ``- `mobile_app_pixel`: ok``; the names in backticks so that Markdown keeps their underscores.
+        str: E.g. ``- `notify.mobile_app_pixel`: ok``; the ids in backticks so that Markdown keeps their underscores.
 
     """
-    return "\n".join(f"- `{name}`: {result}" for name, result in results.items())
+    return "\n".join(f"- `{entity_id}`: {result}" for entity_id, result in results.items())
 
 
 def _markers_text(markers: frozenset[str]) -> str:
@@ -296,20 +283,20 @@ class NeverMissConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for the calendar and the recipients.
 
-        The recipients are chosen from the notify services that exist; with none, the flow aborts before the form. The
-        names are stored; every other option is absent, i.e. at its default, resolved at setup.
+        The recipients are notify entities picked with an entity selector; with no notify entity at all, the flow
+        aborts before the form. The entity ids are stored; every other option is absent, i.e. at its default, resolved
+        at setup.
 
         Args:
             user_input (dict[str, Any] | None): The submitted values, or None to show the form.
 
         Returns:
-            ConfigFlowResult: The form (with errors if any), an abort when no notify service exists or when the calendar
+            ConfigFlowResult: The form (with errors if any), an abort when no notify entity exists or when the calendar
             already has a notifier, or the new entry.
 
         """
-        services = available_notify_services(self.hass)
-        if not services:
-            return self.async_abort(reason="no_notify_services")
+        if not self.hass.states.async_entity_ids(NOTIFY_DOMAIN):
+            return self.async_abort(reason="no_notify_entities")
         errors: dict[str, str] = {}
         placeholders: dict[str, str] = {}
         if user_input is not None:
@@ -330,8 +317,8 @@ class NeverMissConfigFlow(ConfigFlow, domain=DOMAIN):
         schema = probatio.Schema(
             {
                 probatio.Required(CONF_CALENDAR_ENTITY): EntitySelector(EntitySelectorConfig(domain=CALENDAR_DOMAIN)),
-                probatio.Required(CONF_RECIPIENTS): _service_selector(services),
-                probatio.Optional(CONF_FALLBACK_RECIPIENTS): _service_selector(services),
+                probatio.Required(CONF_RECIPIENTS): _RECIPIENT_SELECTOR,
+                probatio.Optional(CONF_FALLBACK_RECIPIENTS): _RECIPIENT_SELECTOR,
             }
         )
         return self.async_show_form(
@@ -490,8 +477,8 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Show the general page.
 
-        The dropdown of the recipients offers the notify services that exist, the names stored in the entry and the
-        names accepted earlier in this flow.
+        The recipients are picked among the notify entities; a stored entity that is missing right now stays
+        pre-filled and is accepted unchanged (the selector does not check the state machine).
 
         Args:
             suggested (Mapping[str, Any]): The values to pre-fill, in form shape.
@@ -502,16 +489,10 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
             ConfigFlowResult: The form of the general page.
 
         """
-        effective = self._effective()
-        services = sorted(
-            set(available_notify_services(self.hass)).union(
-                *(self._current[key] for key in _RECIPIENT_KEYS), *(effective[key] for key in _RECIPIENT_KEYS)
-            )
-        )
         schema = probatio.Schema(
             {
-                probatio.Required(CONF_RECIPIENTS): _service_selector(services),
-                probatio.Optional(CONF_FALLBACK_RECIPIENTS): _service_selector(services),
+                probatio.Required(CONF_RECIPIENTS): _RECIPIENT_SELECTOR,
+                probatio.Optional(CONF_FALLBACK_RECIPIENTS): _RECIPIENT_SELECTOR,
                 probatio.Required(CONF_EXPIRY_MINUTES): TextSelector(),
                 probatio.Required(CONF_MISSED_ENABLED): BooleanSelector(),
                 probatio.Required(CONF_MISSED_EXPIRY_MINUTES): TextSelector(),
@@ -995,9 +976,10 @@ class NeverMissOptionsFlow(OptionsFlowWithReload):
                 calendar_name(self.hass, config.calendar_entity_id),
                 self.hass.config.language,
                 labels.event_name,
+                names={recipient: recipient_name(self.hass, recipient) for recipient in config.recipients},
             )
             if messages:
-                results = await async_send_each(self.hass, [(m.service, m.title, m.message) for m in messages])
+                results = await async_send_each(self.hass, [(m.recipient, m.title, m.message) for m in messages])
                 self._test_report = {"reminder": dict(choices)[value], "results": _results_text(results)}
                 return await self.async_step_test_result()
             errors = {"base": "no_recipients"}
