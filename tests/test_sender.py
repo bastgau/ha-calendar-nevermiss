@@ -1,4 +1,4 @@
-"""Tests of the sender: the ``notify.<service>`` call, its error mapping and the service listing."""
+"""Tests of the sender: the ``notify.send_message`` call on a notify entity, its pre-check and its error mapping."""
 
 import asyncio
 from typing import Any
@@ -7,147 +7,168 @@ from unittest.mock import patch
 from custom_components.calendar_nevermiss import sender
 from custom_components.calendar_nevermiss.catchup import SendResult
 from custom_components.calendar_nevermiss.const import STATE_MAX_LEN
-from custom_components.calendar_nevermiss.sender import async_send, async_send_each, available_notify_services
+from custom_components.calendar_nevermiss.sender import async_send, async_send_each, recipient_name
 import pytest
 
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.components.notify import NotifyEntityFeature
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import HomeAssistant
+
+from .ha_helpers import FakeNotify, FakeNotifyEntity, SentMessage, record_events
+
+ALICE = "notify.alice"
+BOB = "notify.bob"
 
 
-def _register(hass: HomeAssistant, name: str, calls: list[ServiceCall] | None = None, handler: Any = None) -> None:
-    """Register a fake ``notify.<name>``, recording its calls."""
-
-    async def default_handler(call: ServiceCall) -> None:
-        """Accept the call."""
-        if calls is not None:
-            calls.append(call)
-
-    hass.services.async_register("notify", name, handler or default_handler)
-
-
-async def test_send_success(hass: HomeAssistant) -> None:
-    """The service receives the message and the title; the result is ``ok``."""
-    calls: list[ServiceCall] = []
-    _register(hass, "alice", calls)
-    _register(hass, "bob")
-
-    result = await async_send(hass, "alice", "Title", "Message")
+async def test_send_success(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """The entity receives the message and the title through ``notify.send_message``; the result is ``ok``."""
+    result = await async_send(hass, ALICE, "Title", "Message")
 
     assert result == SendResult(ok=True)
+    assert notify.messages == [SentMessage(ALICE, "Title", "Message")]
+
+
+async def test_send_targets_the_entity_only(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """The other notify entities receive nothing."""
+    await async_send(hass, BOB, "T", "M")
+
+    assert [message.entity_id for message in notify.messages] == [BOB]
+
+
+async def test_send_calls_the_entity_service_with_the_target(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """The call is ``notify.send_message`` with ``message`` and ``title`` as data and the entity as target."""
+    calls = record_events(hass, "call_service")
+
+    await async_send(hass, ALICE, "Title", "Message")
+    await hass.async_block_till_done()
+
     assert len(calls) == 1
-    assert dict(calls[0].data) == {"message": "Message", "title": "Title"}
+    data = calls[0].data
+    assert (data["domain"], data["service"]) == ("notify", "send_message")
+    assert data["service_data"] == {"message": "Message", "title": "Title", "entity_id": ALICE}
 
 
-async def test_send_empty_title_is_sent_as_empty_string(hass: HomeAssistant) -> None:
-    """An empty title is passed on as an empty string."""
-    calls: list[ServiceCall] = []
-    _register(hass, "alice", calls)
-
-    result = await async_send(hass, "alice", "", "Message")
+async def test_send_empty_title_is_not_sent(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """An empty title is left out: the entity gets no title."""
+    result = await async_send(hass, ALICE, "", "Message")
 
     assert result.ok
-    assert calls[0].data["title"] == ""
+    assert notify.messages == [SentMessage(ALICE, None, "Message")]
 
 
-async def test_send_service_not_found(hass: HomeAssistant) -> None:
-    """A missing service is a failed result naming it, not an exception."""
-    result = await async_send(hass, "ghost", "T", "M")
+async def test_send_title_is_dropped_by_an_entity_without_the_title_feature(hass: HomeAssistant) -> None:
+    """Home Assistant silently drops the title for an entity that does not support it (accepted, decision N-b)."""
+    fake = FakeNotify()
+    await fake.register(hass, (ALICE,), NotifyEntityFeature(0))
 
-    assert result == SendResult(ok=False, error="Service notify.ghost not found")
+    result = await async_send(hass, ALICE, "Title", "Message")
+
+    assert result.ok
+    assert fake.messages == [SentMessage(ALICE, None, "Message")]
+
+
+@pytest.mark.parametrize("entity_id", ["alice", "light.alice", "notify.ghost", "", "send_message"])
+async def test_send_entity_not_found_calls_nothing(hass: HomeAssistant, notify: FakeNotify, entity_id: str) -> None:
+    """A bare name, another domain or an entity without state is a failed result, and nothing is sent."""
+    hass.states.async_set("light.alice", "on")
+
+    result = await async_send(hass, entity_id, "T", "M")
+
+    assert result == SendResult(ok=False, error=f"Notify entity {entity_id} not found")
+    assert not notify.messages
+
+
+async def test_send_unavailable_entity_calls_nothing(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """An unavailable entity is a failed result, not a silent skip counted as delivered."""
+    notify.set_available(ALICE, available=False)
+    assert hass.states.get(ALICE).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
+
+    result = await async_send(hass, ALICE, "T", "M")
+
+    assert result == SendResult(ok=False, error=f"Notify entity {ALICE} is unavailable")
+    assert not notify.messages
+
+
+async def test_send_works_again_when_the_entity_comes_back(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """The check follows the current state."""
+    notify.set_available(ALICE, available=False)
+    notify.set_available(ALICE, available=True)
+
+    assert (await async_send(hass, ALICE, "T", "M")).ok
+    assert len(notify.messages) == 1
+
+
+async def test_send_unknown_state_is_sent(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """``unknown`` is the normal state of a notify entity that never notified: it is sent through."""
+    assert hass.states.get(ALICE).state == "unknown"  # type: ignore[union-attr]
+
+    assert (await async_send(hass, ALICE, "T", "M")).ok
+    assert len(notify.messages) == 1
 
 
 @pytest.mark.parametrize(
     ("error", "expected"),
-    [
-        (HomeAssistantError("device offline"), "HomeAssistantError: device offline"),
-        (RuntimeError("boom"), "RuntimeError: boom"),
-        (ValueError(), "ValueError: "),
-    ],
+    [("device offline", "HomeAssistantError: device offline"), ("", "HomeAssistantError: ")],
 )
-async def test_send_handler_error(hass: HomeAssistant, error: Exception, expected: str) -> None:
-    """Any error of the handler is a failed result with the type and the message."""
+async def test_send_entity_error(hass: HomeAssistant, notify: FakeNotify, error: str, expected: str) -> None:
+    """An error raised by the entity is a failed result with the type and the message."""
+    notify.failing[ALICE] = error
 
-    async def handler(call: ServiceCall) -> None:
-        """Fail with the parametrized error."""
-        raise error
-
-    _register(hass, "alice", handler=handler)
-
-    result = await async_send(hass, "alice", "T", "M")
-
-    assert result == SendResult(ok=False, error=expected)
+    assert await async_send(hass, ALICE, "T", "M") == SendResult(ok=False, error=expected)
 
 
-async def test_send_timeout(hass: HomeAssistant) -> None:
-    """A handler slower than ``SEND_TIMEOUT_S`` is a failed result mentioning the timeout."""
+async def test_send_unexpected_error_is_reported(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """Any exception of the call is a failed result, never raised."""
+    with patch.object(FakeNotifyEntity, "async_send_message", side_effect=RuntimeError("boom")):
+        result = await async_send(hass, ALICE, "T", "M")
 
-    async def handler(call: ServiceCall) -> None:
+    assert result == SendResult(ok=False, error="RuntimeError: boom")
+
+
+async def test_send_timeout(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """A send slower than ``SEND_TIMEOUT_S`` is a failed result mentioning the timeout."""
+
+    async def slow(*args: Any, **kwargs: Any) -> None:
         """Never answer in time."""
         await asyncio.sleep(10)
 
-    _register(hass, "alice", handler=handler)
-
-    with patch.object(sender, "SEND_TIMEOUT_S", 0.01):
-        result = await async_send(hass, "alice", "T", "M")
+    with patch.object(sender, "SEND_TIMEOUT_S", 0.01), patch.object(FakeNotifyEntity, "async_send_message", new=slow):
+        result = await async_send(hass, ALICE, "T", "M")
 
     assert result == SendResult(ok=False, error="Timeout after 0.01 s")
 
 
-async def test_send_error_is_truncated(hass: HomeAssistant) -> None:
-    """A long error message is cut to ``STATE_MAX_LEN`` characters."""
+async def test_send_error_is_truncated(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """A long error message is cut to ``STATE_MAX_LEN`` characters, and so is the "not found" text."""
+    notify.failing[ALICE] = "x" * 1000
 
-    async def handler(call: ServiceCall) -> None:
-        """Fail with a very long message."""
-        msg = "x" * 1000
-        raise HomeAssistantError(msg)
-
-    _register(hass, "alice", handler=handler)
-
-    result = await async_send(hass, "alice", "T", "M")
+    result = await async_send(hass, ALICE, "T", "M")
+    missing = await async_send(hass, "notify." + "y" * 400, "T", "M")
 
     assert not result.ok
     assert result.error is not None
     assert len(result.error) == STATE_MAX_LEN == 255
     assert result.error.startswith("HomeAssistantError: xxx")
+    assert missing.error is not None
+    assert len(missing.error) == STATE_MAX_LEN
 
 
-async def test_send_cancellation_propagates(hass: HomeAssistant) -> None:
+async def test_send_cancellation_propagates(hass: HomeAssistant, notify: FakeNotify) -> None:
     """The cancellation of the task is not swallowed."""
     started = asyncio.Event()
 
-    async def handler(call: ServiceCall) -> None:
+    async def wait(*args: Any, **kwargs: Any) -> None:
         """Wait to be cancelled."""
         started.set()
         await asyncio.sleep(10)
 
-    _register(hass, "alice", handler=handler)
+    with patch.object(FakeNotifyEntity, "async_send_message", new=wait):
+        task = hass.async_create_task(async_send(hass, ALICE, "T", "M"))
+        await started.wait()
+        task.cancel()
 
-    task = hass.async_create_task(async_send(hass, "alice", "T", "M"))
-    await started.wait()
-    task.cancel()
-
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-
-async def test_available_notify_services_sorted_and_filtered(hass: HomeAssistant) -> None:
-    """The names are sorted and the entity-targeted ``send_message`` is left out."""
-    for name in ("zoe", "send_message", "alice", "mobile_app_pixel"):
-        _register(hass, name)
-
-    assert available_notify_services(hass) == ["alice", "mobile_app_pixel", "zoe"]
-
-
-async def test_available_notify_services_empty(hass: HomeAssistant) -> None:
-    """No notify service gives an empty list."""
-    assert available_notify_services(hass) == []
-
-
-async def test_available_notify_services_only_excluded(hass: HomeAssistant) -> None:
-    """A domain holding only ``send_message`` gives an empty list."""
-    _register(hass, "send_message")
-
-    assert available_notify_services(hass) == []
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 # --- async_send_each --------------------------------------------------------------------------------------------------
@@ -158,63 +179,53 @@ async def test_send_each_without_a_message_is_empty(hass: HomeAssistant) -> None
     assert await async_send_each(hass, []) == {}
 
 
-async def test_send_each_answers_ok_or_the_error_in_the_order_of_the_messages(hass: HomeAssistant) -> None:
-    """One entry per service in the order of the messages; a failing service does not stop the other."""
-    calls: list[ServiceCall] = []
+async def test_send_each_answers_ok_or_the_error_in_the_order_of_the_messages(
+    hass: HomeAssistant, notify: FakeNotify
+) -> None:
+    """One entry per entity id in the order of the messages; a failing entity does not stop the other."""
+    notify.failing[BOB] = "down"
 
-    async def failing(call: ServiceCall) -> None:
-        """Fail like a broken integration."""
-        msg = "down"
-        raise HomeAssistantError(msg)
+    results = await async_send_each(
+        hass, [(BOB, "T1", "M1"), (ALICE, "T2", "M2"), ("notify.ghost", "T3", "M3"), ("alice", "T4", "M4")]
+    )
 
-    _register(hass, "alice", calls)
-    _register(hass, "bob", handler=failing)
-
-    results = await async_send_each(hass, [("bob", "T1", "M1"), ("alice", "T2", "M2"), ("ghost", "T3", "M3")])
-
-    assert list(results) == ["bob", "alice", "ghost"]
+    assert list(results) == [BOB, ALICE, "notify.ghost", "alice"]
     assert results == {
-        "bob": "HomeAssistantError: down",
-        "alice": "ok",
-        "ghost": "Service notify.ghost not found",
+        BOB: "HomeAssistantError: down",
+        ALICE: "ok",
+        "notify.ghost": "Notify entity notify.ghost not found",
+        "alice": "Notify entity alice not found",
     }
-    assert [dict(call.data) for call in calls] == [{"message": "M2", "title": "T2"}]
+    assert notify.messages == [SentMessage(ALICE, "T2", "M2")]
 
 
-async def test_send_each_sends_a_service_once_with_its_first_message(hass: HomeAssistant) -> None:
-    """A service met twice is skipped the second time; its position is that of its first message."""
-    calls: list[ServiceCall] = []
-    _register(hass, "alice", calls)
-    _register(hass, "bob", calls)
+async def test_send_each_sends_an_entity_once_with_its_first_message(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """An entity met twice is skipped the second time; its position is that of its first message."""
+    results = await async_send_each(hass, [(ALICE, "T1", "first"), (BOB, "T2", "other"), (ALICE, "T3", "second")])
 
-    results = await async_send_each(hass, [("alice", "T1", "first"), ("bob", "T2", "other"), ("alice", "T3", "second")])
+    assert results == {ALICE: "ok", BOB: "ok"}
+    assert list(results) == [ALICE, BOB]
+    assert sorted((message.entity_id, message.message) for message in notify.messages) == [
+        (ALICE, "first"),
+        (BOB, "other"),
+    ]
 
-    assert results == {"alice": "ok", "bob": "ok"}
-    assert list(results) == ["alice", "bob"]
-    assert sorted((call.service, call.data["message"]) for call in calls) == [("alice", "first"), ("bob", "other")]
 
+async def test_send_each_runs_the_sends_concurrently(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """Each send waits for the other to start: sent one after the other, they would deadlock until the timeout."""
+    started = {ALICE: asyncio.Event(), BOB: asyncio.Event()}
+    other = {ALICE: BOB, BOB: ALICE}
 
-async def test_send_each_runs_the_sends_concurrently(hass: HomeAssistant) -> None:
-    """Each handler waits for the other to start: sent one after the other, they would deadlock until the timeout."""
-    started = {"alice": asyncio.Event(), "bob": asyncio.Event()}
+    async def call(self: FakeNotifyEntity, message: str, title: str | None = None) -> None:
+        """Signal the start, then wait for the other entity."""
+        started[self.entity_id].set()
+        async with asyncio.timeout(5):
+            await started[other[self.entity_id]].wait()
 
-    def waiting_for(own: str, other: str) -> Any:
-        """Return a handler that signals its start, then needs the other one to have started."""
+    with patch.object(FakeNotifyEntity, "async_send_message", new=call):
+        results = await async_send_each(hass, [(ALICE, "T", "M"), (BOB, "T", "M")])
 
-        async def handler(call: ServiceCall) -> None:
-            """Signal, then wait for the other service."""
-            started[own].set()
-            async with asyncio.timeout(5):
-                await started[other].wait()
-
-        return handler
-
-    _register(hass, "alice", handler=waiting_for("alice", "bob"))
-    _register(hass, "bob", handler=waiting_for("bob", "alice"))
-
-    results = await async_send_each(hass, [("alice", "T", "M"), ("bob", "T", "M")])
-
-    assert results == {"alice": "ok", "bob": "ok"}
+    assert results == {ALICE: "ok", BOB: "ok"}
 
 
 @pytest.mark.parametrize("error", [None, ""])
@@ -223,6 +234,33 @@ async def test_send_each_names_a_failure_without_a_message_unknown_error(
 ) -> None:
     """A failed result with no error text is reported as ``Unknown error``."""
     with patch.object(sender, "async_send", return_value=SendResult(ok=False, error=error)):
-        results = await async_send_each(hass, [("alice", "T", "M")])
+        results = await async_send_each(hass, [(ALICE, "T", "M")])
 
-    assert results == {"alice": "Unknown error"}
+    assert results == {ALICE: "Unknown error"}
+
+
+# --- recipient_name ---------------------------------------------------------------------------------------------------
+
+
+async def test_recipient_name_is_the_friendly_name(hass: HomeAssistant, notify: FakeNotify) -> None:
+    """The friendly name of the entity, read again at each call."""
+    assert recipient_name(hass, ALICE) == "Alice"
+
+    notify.rename(ALICE, "Alice's phone")
+
+    assert recipient_name(hass, ALICE) == "Alice's phone"
+
+
+@pytest.mark.parametrize("attributes", [{}, {"friendly_name": ""}, {"friendly_name": 5}, {"friendly_name": None}])
+async def test_recipient_name_without_a_usable_friendly_name_is_the_entity_id(
+    hass: HomeAssistant, attributes: dict[str, Any]
+) -> None:
+    """No friendly name, an empty one or one that is not text gives the entity id."""
+    hass.states.async_set("notify.nameless", "unknown", attributes)
+
+    assert recipient_name(hass, "notify.nameless") == "notify.nameless"
+
+
+async def test_recipient_name_without_a_state_is_the_entity_id(hass: HomeAssistant) -> None:
+    """An entity that has no state shows as its id."""
+    assert recipient_name(hass, "notify.ghost") == "notify.ghost"
