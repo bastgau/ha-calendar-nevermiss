@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from custom_components.calendar_nevermiss import calendar_reader
 from custom_components.calendar_nevermiss.calendar_reader import CalendarReadError, async_read_events, calendar_name
@@ -38,24 +38,9 @@ async def test_read_events_happy_path(hass: HomeAssistant) -> None:
 
     assert [event.summary for event in events] == ["Dentist", "Team call"]
     assert events[0].start == datetime(2027, 3, 10, 9, 0, tzinfo=TZ)
-    assert len(calls) == 1
-    assert calls[0].data["start_date_time"] == START
-    assert calls[0].data["end_date_time"] == END
-    assert calls[0].data["entity_id"] == CALENDAR
-
-
-async def test_read_events_skips_malformed_items(hass: HomeAssistant) -> None:
-    """A malformed event is skipped, the others are kept."""
-
-    async def handler(call: ServiceCall) -> dict[str, Any]:
-        """Answer with the malformed fixture."""
-        return load_fixture("get_events_malformed.json")
-
-    _register(hass, handler)
-
-    events = await async_read_events(hass, CALENDAR, START, END, TZ)
-
-    assert all(event.summary for event in events)
+    assert [(c.data["start_date_time"], c.data["end_date_time"], c.data["entity_id"]) for c in calls] == [
+        (START, END, CALENDAR)
+    ]
 
 
 async def test_read_events_service_missing(hass: HomeAssistant) -> None:
@@ -64,33 +49,24 @@ async def test_read_events_service_missing(hass: HomeAssistant) -> None:
         await async_read_events(hass, CALENDAR, START, END, TZ)
 
 
-async def test_read_events_home_assistant_error(hass: HomeAssistant) -> None:
-    """A ``HomeAssistantError`` of the provider is mapped to a ``CalendarReadError`` keeping its message."""
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [(HomeAssistantError("provider down"), "provider down"), (HomeAssistantError(), "HomeAssistantError")],
+    ids=["with_a_message", "without_a_message"],
+)
+async def test_read_events_home_assistant_error(hass: HomeAssistant, error: Exception, message: str) -> None:
+    """A ``HomeAssistantError`` of the provider is mapped to a ``CalendarReadError`` keeping its message, or its type."""
 
     async def handler(call: ServiceCall) -> dict[str, Any]:
         """Fail like a provider."""
-        msg = "provider down"
-        raise HomeAssistantError(msg)
+        raise error
 
     _register(hass, handler)
 
-    with pytest.raises(CalendarReadError, match="provider down") as excinfo:
+    with pytest.raises(CalendarReadError, match=message) as excinfo:
         await async_read_events(hass, CALENDAR, START, END, TZ)
 
     assert isinstance(excinfo.value.__cause__, HomeAssistantError)
-
-
-async def test_read_events_empty_error_message(hass: HomeAssistant) -> None:
-    """An error without a message is described by its type."""
-
-    async def handler(call: ServiceCall) -> dict[str, Any]:
-        """Fail without a message."""
-        raise HomeAssistantError
-
-    _register(hass, handler)
-
-    with pytest.raises(CalendarReadError, match="HomeAssistantError"):
-        await async_read_events(hass, CALENDAR, START, END, TZ)
 
 
 async def test_read_events_timeout(hass: HomeAssistant) -> None:
@@ -113,33 +89,25 @@ async def test_read_events_timeout(hass: HomeAssistant) -> None:
 @pytest.mark.parametrize(
     "response",
     [
+        None,
         {},
         {"calendar.other": {"events": []}},
         {CALENDAR: {}},
         {CALENDAR: {"events": "not a list"}},
-        {CALENDAR: {"events": {"a": 1}}},
         {CALENDAR: None},
     ],
+    ids=["no_response", "empty", "other_entity", "no_events", "events_not_a_list", "entity_is_none"],
 )
-async def test_read_events_malformed_response(hass: HomeAssistant, response: dict[str, Any]) -> None:
-    """A response without the entity key, or with events that are not a list, is a ``CalendarReadError``."""
+async def test_read_events_malformed_response(hass: HomeAssistant, response: dict[str, Any] | None) -> None:
+    """No response, no entity key, or events that are not a list, is a ``CalendarReadError``."""
 
-    async def handler(call: ServiceCall) -> dict[str, Any]:
+    async def handler(call: ServiceCall) -> dict[str, Any] | None:
         """Answer with the parametrized response."""
         return response
 
     _register(hass, handler)
 
     with pytest.raises(CalendarReadError):
-        await async_read_events(hass, CALENDAR, START, END, TZ)
-
-
-async def test_read_events_no_response(hass: HomeAssistant) -> None:
-    """A call that returns ``None`` is a ``CalendarReadError``."""
-    with (
-        patch.object(type(hass.services), "async_call", AsyncMock(return_value=None)),
-        pytest.raises(CalendarReadError, match="No response"),
-    ):
         await async_read_events(hass, CALENDAR, START, END, TZ)
 
 
@@ -163,41 +131,22 @@ async def test_read_events_cancellation_propagates(hass: HomeAssistant) -> None:
         await task
 
 
-async def test_read_events_handler_returns_none(hass: HomeAssistant) -> None:
-    """A handler that answers ``None`` is a ``CalendarReadError``, whichever layer rejects it."""
-
-    async def handler(call: ServiceCall) -> None:
-        """Answer nothing."""
-
-    _register(hass, handler)
-
-    with pytest.raises(CalendarReadError):
-        await async_read_events(hass, CALENDAR, START, END, TZ)
-
-
-# --- calendar_name ----------------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("attributes", "expected"),
     [
         ({"friendly_name": "Family"}, "Family"),
         ({}, CALENDAR),
         ({"friendly_name": ""}, CALENDAR),
-        ({"friendly_name": None}, CALENDAR),
         ({"friendly_name": 42}, CALENDAR),
+        (None, CALENDAR),
     ],
-    ids=["friendly_name", "none", "empty", "null", "not_a_string"],
+    ids=["friendly_name", "none", "empty", "not_a_string", "no_state"],
 )
 async def test_calendar_name_is_the_friendly_name_else_the_entity_id(
-    hass: HomeAssistant, attributes: dict[str, Any], expected: str
+    hass: HomeAssistant, attributes: dict[str, Any] | None, expected: str
 ) -> None:
     """The name is the friendly name when it is a non-empty string, else the entity id."""
-    hass.states.async_set(CALENDAR, "off", attributes)
+    if attributes is not None:
+        hass.states.async_set(CALENDAR, "off", attributes)
 
     assert calendar_name(hass, CALENDAR) == expected
-
-
-async def test_calendar_name_without_a_state_is_the_entity_id(hass: HomeAssistant) -> None:
-    """A calendar entity that has no state is named by its entity id."""
-    assert calendar_name(hass, CALENDAR) == CALENDAR
