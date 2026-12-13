@@ -212,8 +212,8 @@ SERVICE_RUN_NOW: Final = "run_now"
 SERVICE_RESEND: Final = "resend"
 SERVICE_CLEAR_QUEUE: Final = "clear_queue"
 SERVICE_TEST_NOTIFICATION: Final = "test_notification"
-# Entity-targeted, needs an entity_id: never offered as a recipient.
-EXCLUDED_NOTIFY_SERVICES: Final = frozenset({"send_message"})
+# The entity service of the notify domain through which every message is sent.
+NOTIFY_SERVICE_SEND_MESSAGE: Final = "send_message"
 
 # Repairs: the issue opened when the stored data was written by a newer version. Pure, so that __init__.py and
 # repairs.py share them without importing each other.
