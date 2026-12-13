@@ -38,7 +38,6 @@ T_EARLY = "2027-03-10 07:30:00+00:00"
 T_BEFORE = "2027-03-10 07:50:00+00:00"
 T_START = "2027-03-10 08:00:30+00:00"
 NOTIFY_AT = at("2027-03-10 07:45:00+00:00")
-EXPIRE_AT = at("2027-03-10 08:15:00+00:00")
 
 # Texts that name their kind, so that a message tells which text was chosen.
 BASE_OPTIONS: dict[str, Any] = {
