@@ -68,7 +68,7 @@ async def async_get_config_entry_diagnostics(
                     "at": error.at.isoformat(),
                     "step_id": error.step_id,
                     "event_key": error.event_key,
-                    # The message of a failed send usually names the service ("Service notify.alice not found").
+                    # The message of a failed send usually names the entity ("Notify entity notify.alice not found").
                     "message": error.message.replace(error.recipient, REDACTED) if error.recipient else error.message,
                 }
                 if error is not None

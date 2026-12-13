@@ -18,6 +18,8 @@ from .templates import build_context, render_message, render_title
 from .validation import format_days, format_duration_minutes
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from .models import NotifierConfig, SampleLabels
 
 _EVENT_LENGTH: Final = timedelta(hours=1)
@@ -25,16 +27,16 @@ _EVENT_LENGTH: Final = timedelta(hours=1)
 
 @dataclass(frozen=True, slots=True)
 class SampleMessage:
-    """One message of a test, for one service.
+    """One message of a test, for one recipient.
 
     Attributes:
-        service (str): The bare notify service name.
+        recipient (str): The notify entity id.
         title (str): The rendered title.
         message (str): The rendered message.
 
     """
 
-    service: str
+    recipient: str
     title: str
     message: str
 
@@ -205,11 +207,14 @@ def sample_messages(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-argume
     calendar_name: str,
     lang: str,
     event_name: str,
+    *,
+    names: Mapping[str, str],
 ) -> list[SampleMessage]:
     """Render the messages of a test, as a real delivery of this single item would be.
 
     A reminder goes to each recipient; the missed notice goes to each recipient (naming that recipient) and to each
-    fallback recipient (naming every recipient). A value that is not offered by ``sample_choices`` for this
+    fallback recipient (naming every recipient). The names in ``{missed_by}`` come from ``names``, the entity id
+    when absent. A value that is not offered by ``sample_choices`` for this
     configuration raises the ``ValueError`` of ``sample_event``.
 
     Args:
@@ -220,9 +225,10 @@ def sample_messages(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-argume
         calendar_name (str): The name of the calendar.
         lang (str): The language of Home Assistant.
         event_name (str): The summary of the fictitious event.
+        names (Mapping[str, str]): The display name of each notify entity id, for ``{missed_by}``.
 
     Returns:
-        list[SampleMessage]: One message per service; empty when nobody would receive it.
+        list[SampleMessage]: One message per recipient; empty when nobody would receive it.
 
     """
     now = now.astimezone(UTC).replace(second=0, microsecond=0)
@@ -230,20 +236,28 @@ def sample_messages(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-argume
     calendar_context = {"calendar_name": calendar_name}
     if value == TEST_CHOICE_MISSED:
         title = render_title(config.title_text, calendar_context)
-        targets: list[tuple[str, tuple[str, ...]]] = [(name, (name,)) for name in config.recipients]
-        targets.extend((name, config.recipients) for name in config.fallback_recipients)
+        targets: list[tuple[str, tuple[str, ...]]] = [(recipient, (recipient,)) for recipient in config.recipients]
+        targets.extend((recipient, config.recipients) for recipient in config.fallback_recipients)
         return [
             SampleMessage(
-                service=name,
+                recipient=recipient,
                 title=title,
                 message=render_message(
                     config.missed_text,
-                    build_context(event, now, tz, calendar_name, lang, missed_by, titles=config.titles),
+                    build_context(
+                        event,
+                        now,
+                        tz,
+                        calendar_name,
+                        lang,
+                        tuple(names.get(missed, missed) for missed in missed_by),
+                        titles=config.titles,
+                    ),
                 ),
             )
-            for name, missed_by in targets
+            for recipient, missed_by in targets
         ]
     context = build_context(event, now, tz, calendar_name, lang, titles=config.titles)
     title = render_title(config.title_text, calendar_context if config.group else context)
     message = render_message(choose_text(value, event_status(event, now), config), context)
-    return [SampleMessage(service=name, title=title, message=message) for name in config.recipients]
+    return [SampleMessage(recipient=recipient, title=title, message=message) for recipient in config.recipients]
