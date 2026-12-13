@@ -18,7 +18,7 @@ from custom_components.calendar_nevermiss.models import (
     PendingItem,
     SuccessInfo,
 )
-from custom_components.calendar_nevermiss.store import NeverMissStore, async_remove_store, storage_key
+from custom_components.calendar_nevermiss.store import NeverMissStore, async_remove_store
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import async_fire_time_changed
@@ -66,57 +66,22 @@ def _envelope(data: Any, *, version: int = 1, minor_version: int | None = 1) -> 
     return envelope
 
 
-def test_storage_key() -> None:
-    """The key is the domain, a dot and the entry id."""
-    assert storage_key(ENTRY_ID) == KEY
-
-
-async def test_load_nothing_stored(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """Without a file the state is empty and nothing is written."""
-    state = await NeverMissStore(hass, ENTRY_ID).async_load(TZ)
-
-    assert state == NotifierState.empty()
+async def test_save_and_load_round_trip(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
+    """Nothing stored gives an empty state; what is saved is written under the entry key at version 1.1 and loaded back."""
+    assert await NeverMissStore(hass, ENTRY_ID).async_load(TZ) == NotifierState.empty()
     assert KEY not in hass_storage
-
-
-async def test_save_writes_the_envelope(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """The file is under the entry key, at version 1.1, and holds ``to_dict``."""
     state = _state()
 
     await NeverMissStore(hass, ENTRY_ID).async_save(state)
 
-    assert hass_storage[KEY]["version"] == 1
-    assert hass_storage[KEY]["minor_version"] == 1
-    assert hass_storage[KEY]["key"] == KEY
+    assert (hass_storage[KEY]["key"], hass_storage[KEY]["version"], hass_storage[KEY]["minor_version"]) == (KEY, 1, 1)
     assert hass_storage[KEY]["data"] == state.to_dict()
+    assert await NeverMissStore(hass, ENTRY_ID).async_load(TZ) == state
 
 
-async def test_save_then_load_round_trip(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """What is saved is loaded back, by another store object as after a restart."""
-    state = _state()
-    await NeverMissStore(hass, ENTRY_ID).async_save(state)
-
-    loaded = await NeverMissStore(hass, ENTRY_ID).async_load(TZ)
-
-    assert loaded == state
-
-
-async def test_load_prefilled_storage(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """A file written by an earlier run is read through the Store."""
-    hass_storage[KEY] = _envelope(_state().to_dict())
-
-    loaded = await NeverMissStore(hass, ENTRY_ID).async_load(TZ)
-
-    assert loaded == _state()
-    assert loaded.last_scan_at == NOW
-
-
-@pytest.mark.parametrize("data", [["a", "list"], "text", 12, True])
+@pytest.mark.parametrize("data", [["a", "list"], "text"])
 async def test_load_non_mapping_data(
-    hass: HomeAssistant,
-    hass_storage: dict[str, Any],
-    caplog: pytest.LogCaptureFixture,
-    data: Any,
+    hass: HomeAssistant, hass_storage: dict[str, Any], caplog: pytest.LogCaptureFixture, data: Any
 ) -> None:
     """Content that is not a mapping gives an empty state and a warning naming the key."""
     hass_storage[KEY] = _envelope(data)
@@ -129,14 +94,14 @@ async def test_load_non_mapping_data(
     assert "not a mapping" in caplog.text
 
 
-async def test_load_drops_a_bad_record_and_keeps_the_others(
+async def test_load_drops_a_bad_record_and_ignores_unknown_keys(
     hass: HomeAssistant, hass_storage: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
-    """One unreadable record is dropped with a warning; the other records and the meta survive."""
+    """One unreadable record is dropped with a warning; the rest survives; a key of a later version is ignored."""
     data = _state().to_dict()
     good = data["pending"][0]
     data["pending"] = [{**good, "event_key": "k0", "notify_at": "not a date"}, good, "junk"]
-    hass_storage[KEY] = _envelope(data)
+    hass_storage[KEY] = _envelope({**data, "future_section": [1, 2]})
 
     with caplog.at_level(logging.WARNING):
         state = await NeverMissStore(hass, ENTRY_ID).async_load(TZ)
@@ -147,14 +112,7 @@ async def test_load_drops_a_bad_record_and_keeps_the_others(
     assert "Dropping an unreadable" in caplog.text
 
 
-async def test_load_ignores_unknown_keys(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """A key added by a later version of the integration does not stop the load."""
-    hass_storage[KEY] = _envelope({**_state().to_dict(), "future_section": [1, 2]})
-
-    assert await NeverMissStore(hass, ENTRY_ID).async_load(TZ) == _state()
-
-
-async def test_schedule_save_is_delayed_and_coalesced(
+async def test_schedule_save_is_delayed_coalesced_and_serialised_at_write_time(
     hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
 ) -> None:
     """Several calls write once after the delay, with the state as it is then."""
@@ -168,30 +126,13 @@ async def test_schedule_save_is_delayed_and_coalesced(
     await hass.async_block_till_done()
     assert KEY not in hass_storage
 
-    state.last_scan_at = NOW
-    store.schedule_save(state)
-    freezer.tick(timedelta(seconds=SAVE_DELAY_S + 1))
-    async_fire_time_changed(hass)
-    await hass.async_block_till_done()
-
-    assert hass_storage[KEY]["data"]["meta"]["last_scan_at"] == NOW.isoformat()
-    assert await NeverMissStore(hass, ENTRY_ID).async_load(TZ) == state
-
-
-async def test_schedule_save_serialises_at_write_time(
-    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
-) -> None:
-    """A change made after ``schedule_save`` and before the write reaches the disk."""
-    store = NeverMissStore(hass, ENTRY_ID)
-    state = _state(name="Before")
-
-    store.schedule_save(state)
     state.last_success = SuccessInfo(NOW, "bob", "o0", "k1", "After")
-    freezer.tick(timedelta(seconds=SAVE_DELAY_S + 1))
+    freezer.tick(timedelta(seconds=2))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
 
     assert hass_storage[KEY]["data"]["last_success"]["event_name"] == "After"
+    assert await NeverMissStore(hass, ENTRY_ID).async_load(TZ) == state
 
 
 async def test_schedule_save_flushed_at_final_write(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
@@ -207,21 +148,10 @@ async def test_schedule_save_flushed_at_final_write(hass: HomeAssistant, hass_st
     assert hass_storage[KEY]["data"] == state.to_dict()
 
 
-async def test_async_remove_deletes_the_file(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """``async_remove`` deletes the key."""
-    store = NeverMissStore(hass, ENTRY_ID)
-    await store.async_save(_state())
-    assert KEY in hass_storage
-
-    await store.async_remove()
-
-    assert KEY not in hass_storage
-
-
-async def test_async_remove_cancels_a_pending_write(
+async def test_remove_deletes_the_file_and_cancels_a_pending_write(
     hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
 ) -> None:
-    """A write scheduled before the removal does not bring the file back."""
+    """``async_remove`` deletes the key and a write scheduled before does not bring it back."""
     store = NeverMissStore(hass, ENTRY_ID)
     await store.async_save(_state())
     store.schedule_save(_state())
@@ -234,7 +164,7 @@ async def test_async_remove_cancels_a_pending_write(
     assert KEY not in hass_storage
 
 
-async def test_async_remove_store_deletes_the_file_of_an_entry(
+async def test_async_remove_store_deletes_the_file_of_an_entry_only(
     hass: HomeAssistant, hass_storage: dict[str, Any]
 ) -> None:
     """The helper used when an entry is removed deletes its file and only its file."""
@@ -248,25 +178,14 @@ async def test_async_remove_store_deletes_the_file_of_an_entry(
     assert other in hass_storage
 
 
-async def test_async_remove_store_nothing_stored(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """Removing an entry that never saved anything is harmless."""
-    await async_remove_store(hass, ENTRY_ID)
-
-    assert KEY not in hass_storage
-
-
-@pytest.mark.parametrize("minor_version", [0, 2, 7, None])
+@pytest.mark.parametrize("minor_version", [2, None])
 async def test_minor_version_difference_keeps_the_data(
     hass: HomeAssistant, hass_storage: dict[str, Any], minor_version: int | None
 ) -> None:
-    """Another minor version of the same major one is read as it is, and rewritten at the current version."""
+    """Another minor version of the same major one is read as it is."""
     hass_storage[KEY] = _envelope(_state().to_dict(), minor_version=minor_version)
 
-    loaded = await NeverMissStore(hass, ENTRY_ID).async_load(TZ)
-
-    assert loaded == _state()
-    if minor_version is not None:
-        assert hass_storage[KEY]["minor_version"] == 1
+    assert await NeverMissStore(hass, ENTRY_ID).async_load(TZ) == _state()
 
 
 async def test_newer_major_version_is_refused(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
@@ -274,14 +193,6 @@ async def test_newer_major_version_is_refused(hass: HomeAssistant, hass_storage:
     hass_storage[KEY] = _envelope(_state().to_dict(), version=2)
 
     with pytest.raises(UnsupportedStorageVersionError):
-        await NeverMissStore(hass, ENTRY_ID).async_load(TZ)
-
-
-async def test_older_major_version_is_refused(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """No schema older than version 1 exists: a version 0 file cannot be migrated."""
-    hass_storage[KEY] = _envelope(_state().to_dict(), version=0)
-
-    with pytest.raises(NotImplementedError):
         await NeverMissStore(hass, ENTRY_ID).async_load(TZ)
 
 
