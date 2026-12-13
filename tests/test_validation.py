@@ -733,19 +733,19 @@ def test_all_day_reminders_round_trip_on_the_whole_range() -> None:
     "user_input",
     [
         {
-            CONF_RECIPIENTS: ["alice", "notify.bob"],
-            CONF_FALLBACK_RECIPIENTS: ["carol"],
+            CONF_RECIPIENTS: ["notify.alice", "notify.bob"],
+            CONF_FALLBACK_RECIPIENTS: ["notify.carol"],
             CONF_EXPIRY_MINUTES: "30min",
             CONF_MISSED_EXPIRY_MINUTES: "1d",
         },
-        {CONF_RECIPIENTS: ["Mobile_App_2", "notify.a1"], CONF_FALLBACK_RECIPIENTS: ["_x_"]},
-        {CONF_RECIPIENTS: ["alice", "a-b.c d"], CONF_FALLBACK_RECIPIENTS: ["carol"]},
-        {CONF_RECIPIENTS: ["alice"], CONF_FALLBACK_RECIPIENTS: ["Alice", "notify.alice"]},
+        {CONF_RECIPIENTS: ["notify.mobile_app_2", "notify.a1"], CONF_FALLBACK_RECIPIENTS: ["notify.x"]},
+        {CONF_RECIPIENTS: ["notify.alice", "a-b.c d"], CONF_FALLBACK_RECIPIENTS: ["notify.carol"]},
+        {CONF_RECIPIENTS: ["notify.alice"], CONF_FALLBACK_RECIPIENTS: ["Notify.Alice", "alice"]},
     ],
-    ids=["recipients_and_expiries", "names_in_any_case", "names_are_not_checked", "overlap_is_on_exact_names"],
+    ids=["recipients_and_expiries", "entity_ids", "values_are_not_checked", "overlap_is_on_exact_ids"],
 )
 def test_validate_general_ok(user_input: dict[str, Any]) -> None:
-    """Recipients and expiries give no error: the names come from a list of offered services and are not checked."""
+    """Recipients and expiries give no error: the entity selector checks the ids, not the validation."""
     assert not validate_general(user_input)
 
 
@@ -754,11 +754,11 @@ def test_validate_general_ok(user_input: dict[str, Any]) -> None:
     [
         {},
         {CONF_RECIPIENTS: []},
-        {CONF_RECIPIENTS: "alice"},
+        {CONF_RECIPIENTS: "notify.alice"},
         {CONF_RECIPIENTS: None},
         {CONF_RECIPIENTS: [""]},
         {CONF_RECIPIENTS: ["", 3]},
-        {CONF_FALLBACK_RECIPIENTS: ["carol"]},
+        {CONF_FALLBACK_RECIPIENTS: ["notify.carol"]},
     ],
     ids=["absent", "empty_list", "not_a_list", "none", "empty_name", "no_string", "fallback_only"],
 )
@@ -771,21 +771,21 @@ def test_validate_general_no_recipients(user_input: dict[str, Any]) -> None:
 
 
 def test_validate_general_fallback_overlap() -> None:
-    """A fallback recipient that is also a recipient is an error, once per service, on the exact names."""
+    """A fallback recipient that is also a recipient is an error, once per entity, on the exact ids."""
     user_input = {
-        CONF_RECIPIENTS: ["alice", "bob"],
-        CONF_FALLBACK_RECIPIENTS: ["alice", "Alice", "carol", "bob", "alice"],
+        CONF_RECIPIENTS: ["notify.alice", "notify.bob"],
+        CONF_FALLBACK_RECIPIENTS: ["notify.alice", "Notify.Alice", "notify.carol", "notify.bob", "notify.alice"],
     }
 
     assert validate_general(user_input) == [
-        FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_FALLBACK_OVERLAP, {"service": "alice"}),
-        FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_FALLBACK_OVERLAP, {"service": "bob"}),
+        FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_FALLBACK_OVERLAP, {"service": "notify.alice"}),
+        FieldError(CONF_FALLBACK_RECIPIENTS, ERROR_FALLBACK_OVERLAP, {"service": "notify.bob"}),
     ]
 
 
 def test_validate_general_no_recipients_hides_the_overlap() -> None:
     """With no recipient there is nothing to overlap with: only ``no_recipients`` is reported."""
-    user_input = {CONF_RECIPIENTS: [], CONF_FALLBACK_RECIPIENTS: ["alice", "alice"]}
+    user_input = {CONF_RECIPIENTS: [], CONF_FALLBACK_RECIPIENTS: ["notify.alice", "notify.alice"]}
 
     assert validate_general(user_input) == [FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS)]
 

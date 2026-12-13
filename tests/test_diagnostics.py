@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 from .ha_helpers import T_BEFORE, FakeCalendar, FakeNotify, setup_notifier
 from .helpers import CALENDAR
 
-OPTIONS: dict[str, Any] = {"recipients": ["alice", "bob"], "fallback_recipients": ["backup"]}
+OPTIONS: dict[str, Any] = {"recipients": ["notify.alice", "notify.bob"], "fallback_recipients": ["notify.backup"]}
 
 
 async def test_report_holds_the_configuration_with_the_recipients_redacted(
@@ -35,9 +35,9 @@ async def test_report_holds_the_configuration_with_the_recipients_redacted(
     assert options["reminders"] == entry.options["reminders"]
     assert options["title_text"] == "{calendar_name}"
     # The entry itself is left as it was.
-    assert entry.options["recipients"] == ["alice", "bob"]
+    assert entry.options["recipients"] == ["notify.alice", "notify.bob"]
     dump = json.dumps(report)
-    for name in ("alice", "bob", "backup"):
+    for name in ("notify.alice", "notify.bob", "notify.backup"):
         assert f'"{name}"' not in dump
 
 
@@ -64,7 +64,7 @@ async def test_report_counts_a_queued_step(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """A step that keeps failing is counted as pending, and the read status follows the calendar."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     calendar.error = "calendar is gone"
     entry, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
     calendar.error = None
@@ -98,7 +98,7 @@ async def test_report_has_no_event_title(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """Whatever is queued, sent or failed, the title of the event ("Meeting") appears nowhere in the report."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     entry, _ = await setup_notifier(hass, freezer, T_BEFORE)
     assert entry.runtime_data.state.last_error is not None
     assert entry.runtime_data.state.last_error.event_name == "Meeting"
@@ -112,7 +112,7 @@ async def test_last_error_hides_the_recipient_and_the_event(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """The last error keeps when, which step and which event key; the recipient is masked in its message."""
-    notify.failing["alice"] = "alice is unreachable"
+    notify.failing["notify.alice"] = "notify.alice is unreachable"
     entry, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
     error = coordinator.state.last_error
     assert error is not None
@@ -125,17 +125,17 @@ async def test_last_error_hides_the_recipient_and_the_event(
         "event_key": error.event_key,
         "message": f"HomeAssistantError: {REDACTED} is unreachable",
     }
-    assert "alice" not in json.dumps(report)
+    assert "notify.alice" not in json.dumps(report)
 
 
 @pytest.mark.parametrize(
     ("recipient", "message", "expected"),
     [
-        ("alice", "Service notify.alice not found", f"Service notify.{REDACTED} not found"),
-        ("alice", "alice and alice again", f"{REDACTED} and {REDACTED} again"),
-        ("alice", "something else", "something else"),
+        ("notify.alice", "Notify entity notify.alice not found", f"Notify entity {REDACTED} not found"),
+        ("notify.alice", "notify.alice and notify.alice again", f"{REDACTED} and {REDACTED} again"),
+        ("notify.alice", "something else", "something else"),
         # No recipient to look for: the message is left as it is.
-        ("", "Service notify. not found", "Service notify. not found"),
+        ("", "Notify entity  not found", "Notify entity  not found"),
     ],
 )
 async def test_recipient_is_masked_wherever_the_message_names_it(

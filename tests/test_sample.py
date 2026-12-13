@@ -1,6 +1,7 @@
 """Tests of the "Test a reminder" page's pure part: its choices, its fictitious event and its messages."""
 
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -48,8 +49,8 @@ EVENT = "Test event"
 def _config(**changes: Any) -> Any:
     """Return a configuration whose every reminder text holds every marker."""
     base: dict[str, Any] = {
-        "recipients": ("alice", "bob"),
-        "fallback_recipients": ("backup",),
+        "recipients": ("notify.alice", "notify.bob"),
+        "fallback_recipients": ("notify.backup",),
         "reminders": (ReminderRule(-15, ALL_MARKERS), ReminderRule(0, ALL_MARKERS), ReminderRule(30, ALL_MARKERS)),
         "all_day_reminders": (AllDayRule(1, ALL_MARKERS), AllDayRule(0, ALL_MARKERS)),
         "missed_text": MISSED_MARKERS,
@@ -57,9 +58,14 @@ def _config(**changes: Any) -> Any:
     return make_config(**{**base, **changes})
 
 
-def _messages(value: str, config: Any = None, *, now: datetime = NOW, tz: Any = TZ) -> list[SampleMessage]:
+NAMES = MappingProxyType({"notify.alice": "Alice", "notify.bob": "Bob"})
+
+
+def _messages(
+    value: str, config: Any = None, *, now: datetime = NOW, tz: Any = TZ, names: Any = NAMES
+) -> list[SampleMessage]:
     """Render the messages of a value for the family calendar, in English."""
-    return sample_messages(value, config or _config(), now, tz, FAMILY, "en", EVENT)
+    return sample_messages(value, config or _config(), now, tz, FAMILY, "en", EVENT, names=names)
 
 
 # --- sample_choices ---------------------------------------------------------------------------------------------------
@@ -162,7 +168,7 @@ def test_the_missed_notice_is_rendered_with_an_event_that_started_one_expiry_ago
     """A notice exists once the start step has expired: the event started ``expiry`` minutes ago."""
     messages = _messages("missed")
 
-    assert messages[0].message == (f"ongoing|0|30|0|30 min|2027-03-10 14:37|2027-03-10 16:07|{EVENT}|||{FAMILY}|alice")
+    assert messages[0].message == (f"ongoing|0|30|0|30 min|2027-03-10 14:37|2027-03-10 16:07|{EVENT}|||{FAMILY}|Alice")
 
 
 def test_the_seconds_of_now_are_ignored() -> None:
@@ -275,27 +281,34 @@ def test_the_title_of_the_missed_notice_has_only_the_calendar_name(group: bool) 
 @pytest.mark.parametrize("value", ["o-15", "o0", "o30", "d1", "d0"])
 def test_a_reminder_goes_to_each_recipient_and_never_to_a_fallback(value: str) -> None:
     """One message per recipient, in the order of the configuration."""
-    assert [m.service for m in _messages(value)] == ["alice", "bob"]
+    assert [m.recipient for m in _messages(value)] == ["notify.alice", "notify.bob"]
 
 
 def test_the_missed_notice_names_the_recipient_for_each_recipient_and_all_of_them_for_a_fallback() -> None:
     """Each recipient gets its own notice, each fallback one that names every recipient."""
-    messages = _messages("missed", _config(fallback_recipients=("backup", "spare")))
+    messages = _messages("missed", _config(fallback_recipients=("notify.backup", "notify.spare")))
 
-    assert [(m.service, m.message.rsplit("|", 1)[1]) for m in messages] == [
-        ("alice", "alice"),
-        ("bob", "bob"),
-        ("backup", "alice, bob"),
-        ("spare", "alice, bob"),
+    assert [(m.recipient, m.message.rsplit("|", 1)[1]) for m in messages] == [
+        ("notify.alice", "Alice"),
+        ("notify.bob", "Bob"),
+        ("notify.backup", "Alice, Bob"),
+        ("notify.spare", "Alice, Bob"),
     ]
 
 
+def test_missed_by_falls_back_to_the_entity_id_for_an_entity_without_a_name() -> None:
+    """An entity id absent from ``names`` shows as itself; the ones present show their display name."""
+    messages = _messages("missed", names={"notify.alice": "Alice"})
+
+    assert [m.message.rsplit("|", 1)[1] for m in messages] == ["Alice", "notify.bob", "Alice, notify.bob"]
+
+
 def test_a_service_message_is_a_sample_message() -> None:
-    """The result is made of ``SampleMessage`` values holding the service, the title and the message."""
+    """The result is made of ``SampleMessage`` values holding the recipient, the title and the message."""
     [first, _] = _messages("o0", _config(title_text="T"))
 
     assert isinstance(first, SampleMessage)
-    assert (first.service, first.title) == ("alice", "T")
+    assert (first.recipient, first.title) == ("notify.alice", "T")
 
 
 def test_without_recipients_a_reminder_has_nobody_to_go_to() -> None:
@@ -307,7 +320,7 @@ def test_the_missed_notice_without_recipients_goes_to_the_fallbacks_and_without_
     """The fallbacks alone still get the notice, with nobody named; no list at all means no message."""
     only_fallback = _messages("missed", _config(recipients=()))
 
-    assert [(m.service, m.message.rsplit("|", 1)[1]) for m in only_fallback] == [("backup", "")]
+    assert [(m.recipient, m.message.rsplit("|", 1)[1]) for m in only_fallback] == [("notify.backup", "")]
     assert _messages("missed", _config(recipients=(), fallback_recipients=())) == []
 
 
@@ -374,21 +387,24 @@ def test_a_value_that_is_not_offered_is_refused(value: str, changes: dict[str, A
     with pytest.raises(ValueError, match="Not a reminder that can be tested"):
         sample_event(value, config, NOW, TZ, EVENT)
     with pytest.raises(ValueError, match="Not a reminder that can be tested"):
-        sample_messages(value, config, NOW, TZ, FAMILY, "en", EVENT)
+        sample_messages(value, config, NOW, TZ, FAMILY, "en", EVENT, names=NAMES)
 
 
 def test_the_calendar_name_is_the_one_given() -> None:
     """The ``{calendar_name}`` marker is the name passed in, not the entity id."""
     config = _config(reminders=(ReminderRule(0, "{calendar_name}"),))
 
-    assert [m.message for m in sample_messages("o0", config, NOW, TZ, "Work", "en", EVENT)] == ["Work", "Work"]
+    assert [m.message for m in sample_messages("o0", config, NOW, TZ, "Work", "en", EVENT, names=NAMES)] == [
+        "Work",
+        "Work",
+    ]
 
 
 def test_the_language_is_the_one_given() -> None:
     """The humanised distance of ``{event_date}`` follows the language of Home Assistant."""
     config = _config(all_day_reminders=(AllDayRule(1, "{event_date}"),), reminders=(), timed_mode=KindMode.IGNORE)
 
-    [message, _] = sample_messages("d1", config, NOW, TZ, FAMILY, "fr", "Événement de test")
+    [message, _] = sample_messages("d1", config, NOW, TZ, FAMILY, "fr", "Événement de test", names=NAMES)
 
     assert message.message == "1 jour"
 

@@ -62,7 +62,7 @@ def _other_entry() -> MockConfigEntry:
         domain=DOMAIN,
         title="Work",
         data={"calendar_entity": OTHER_CALENDAR},
-        options={"recipients": ["bob"]},
+        options={"recipients": ["notify.bob"]},
         unique_id=OTHER_CALENDAR,
         entry_id=OTHER_ENTRY_ID,
     )
@@ -208,7 +208,7 @@ async def test_resend_with_nothing_recorded_raises_nothing_to_resend(
     for data in (
         {"event_key": "unknown", "step_id": "o-15"},
         {"event_key": KEY, "step_id": "o-99"},
-        {"event_key": KEY, "step_id": "o-15", "recipient": "carol"},
+        {"event_key": KEY, "step_id": "o-15", "recipient": "notify.carol"},
     ):
         with pytest.raises(ServiceValidationError) as raised:
             await _call(hass, SERVICE_RESEND, {"config_entry_id": entry.entry_id, **data})
@@ -216,36 +216,53 @@ async def test_resend_with_nothing_recorded_raises_nothing_to_resend(
         assert raised.value.translation_key == "nothing_to_resend"
 
     assert calendar.calls == 1
-    assert len(notify.to("alice")) == 1
+    assert len(notify.to("notify.alice")) == 1
+
+
+@pytest.mark.parametrize("recipient", ["alice", "notify.", "notify.al ice", "not an id", "", "light.alice"])
+async def test_resend_refuses_a_recipient_that_is_not_an_entity_id(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, recipient: str
+) -> None:
+    """The recipient is a notify entity id: a bare name or another domain is refused by the schema, nothing is sent."""
+    entry, _ = await setup_notifier(hass, freezer, T_BEFORE)
+
+    with pytest.raises(probatio.Invalid):
+        await _call(
+            hass,
+            SERVICE_RESEND,
+            {"config_entry_id": entry.entry_id, "event_key": KEY, "step_id": "o-15", "recipient": recipient},
+        )
+
+    assert len(notify.to("notify.alice")) == 1
 
 
 async def test_resend_sends_a_step_that_is_still_due_again(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """Without a recipient, the step is sent again to everyone it had reached."""
-    entry, _ = await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["alice", "bob"]})
+    entry, _ = await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["notify.alice", "notify.bob"]})
 
     await _call(hass, SERVICE_RESEND, {"config_entry_id": entry.entry_id, "event_key": KEY, "step_id": "o-15"})
 
-    assert [message.message for message in notify.to("alice")] == ["before Meeting"] * 2
-    assert [message.message for message in notify.to("bob")] == ["before Meeting"] * 2
+    assert [message.message for message in notify.to("notify.alice")] == ["before Meeting"] * 2
+    assert [message.message for message in notify.to("notify.bob")] == ["before Meeting"] * 2
 
 
 async def test_resend_with_a_recipient_only_forgets_that_recipient(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """With ``recipient``, the other recipients keep their record and are not sent the step a second time."""
-    entry, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["alice", "bob"]})
+    entry, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["notify.alice", "notify.bob"]})
 
     await _call(
         hass,
         SERVICE_RESEND,
-        {"config_entry_id": entry.entry_id, "event_key": KEY, "step_id": "o-15", "recipient": "alice"},
+        {"config_entry_id": entry.entry_id, "event_key": KEY, "step_id": "o-15", "recipient": "notify.alice"},
     )
 
-    assert len(notify.to("alice")) == 2
-    assert len(notify.to("bob")) == 1
-    assert (KEY, "o-15", "bob") in coordinator.state.ledger
+    assert len(notify.to("notify.alice")) == 2
+    assert len(notify.to("notify.bob")) == 1
+    assert (KEY, "o-15", "notify.bob") in coordinator.state.ledger
 
 
 # --- clear_queue ------------------------------------------------------------------------------------------------------
@@ -259,14 +276,14 @@ async def test_clear_queue_dismisses_the_steps_and_nothing_returns(
     notify: FakeNotify,
 ) -> None:
     """The queued step is recorded as dismissed and written at once; the next pass does not send it."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     entry, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
     assert len(coordinator.state.pending) == 1
 
     assert await _call(hass, SERVICE_CLEAR_QUEUE, {"config_entry_id": entry.entry_id}) is None
 
     assert not coordinator.state.pending
-    assert coordinator.state.ledger[(KEY, "o-15", "alice")].outcome is Outcome.DISMISSED
+    assert coordinator.state.ledger[(KEY, "o-15", "notify.alice")].outcome is Outcome.DISMISSED
     stored = hass_storage[storage_key(ENTRY_ID)]["data"]
     assert stored["pending"] == []
     assert {item["outcome"] for item in stored["ledger"] if item["step_id"] == "o-15"} == {"dismissed"}
@@ -283,8 +300,8 @@ async def test_clear_queue_clears_the_missed_notices(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """A "missed" notice that waits to be sent is dropped with the steps, and is not sent afterwards."""
-    notify.failing["backup"] = "offline"
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.backup"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     coordinator = await run_to_missed(hass, freezer)
     assert coordinator.state.missed
 
@@ -305,13 +322,16 @@ async def test_test_notification_answers_one_result_per_recipient_and_fallback(
 ) -> None:
     """The answer holds one entry per service; a service in both lists is notified and listed once."""
     entry, _ = await setup_notifier(
-        hass, freezer, T_EARLY, {"recipients": ["alice", "bob"], "fallback_recipients": ["backup", "bob"]}
+        hass,
+        freezer,
+        T_EARLY,
+        {"recipients": ["notify.alice", "notify.bob"], "fallback_recipients": ["notify.backup", "notify.bob"]},
     )
 
     response = await _call(hass, SERVICE_TEST_NOTIFICATION, {"config_entry_id": entry.entry_id}, response=True)
 
-    assert response == {"results": {"alice": "ok", "bob": "ok", "backup": "ok"}}
-    assert len(notify.to("alice")) == len(notify.to("bob")) == len(notify.to("backup")) == 1
+    assert response == {"results": {"notify.alice": "ok", "notify.bob": "ok", "notify.backup": "ok"}}
+    assert len(notify.to("notify.alice")) == len(notify.to("notify.bob")) == len(notify.to("notify.backup")) == 1
 
 
 @pytest.mark.parametrize("language", ["en", "fr"])
@@ -329,33 +349,35 @@ async def test_test_notification_uses_the_text_of_the_language_of_home_assistant
 
     await _call(hass, SERVICE_TEST_NOTIFICATION, {"config_entry_id": entry.entry_id}, response=True)
 
-    assert notify.to("alice") == [
+    assert notify.to("notify.alice") == [
         SentMessage(
-            "alice",
+            "notify.alice",
             texts["test_notification_title"],
             texts["test_notification_message"].replace("{calendar_name}", "Family"),
         )
     ]
-    assert "{" not in notify.to("alice")[0].message
+    assert "{" not in notify.to("notify.alice")[0].message
 
 
 async def test_test_notification_reports_the_error_of_a_failing_recipient(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """A recipient that fails is answered with its error, and does not stop the others."""
-    notify.failing["bob"] = "bob is down"
-    entry, _ = await setup_notifier(hass, freezer, T_EARLY, {"recipients": ["alice", "bob", "ghost"]})
+    notify.failing["notify.bob"] = "bob is down"
+    entry, _ = await setup_notifier(
+        hass, freezer, T_EARLY, {"recipients": ["notify.alice", "notify.bob", "notify.ghost"]}
+    )
 
     response = await _call(hass, SERVICE_TEST_NOTIFICATION, {"config_entry_id": entry.entry_id}, response=True)
 
     assert response == {
         "results": {
-            "alice": "ok",
-            "bob": "HomeAssistantError: bob is down",
-            "ghost": "Service notify.ghost not found",
+            "notify.alice": "ok",
+            "notify.bob": "HomeAssistantError: bob is down",
+            "notify.ghost": "Notify entity notify.ghost not found",
         }
     }
-    assert len(notify.to("alice")) == 1
+    assert len(notify.to("notify.alice")) == 1
 
 
 async def test_test_notification_works_without_asking_for_the_response(
@@ -366,6 +388,6 @@ async def test_test_notification_works_without_asking_for_the_response(
 
     assert await _call(hass, SERVICE_TEST_NOTIFICATION, {"config_entry_id": entry.entry_id}) is None
 
-    assert len(notify.to("alice")) == 1
+    assert len(notify.to("notify.alice")) == 1
     assert not coordinator.state.pending
     assert not coordinator.state.ledger
