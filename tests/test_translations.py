@@ -360,16 +360,18 @@ def test_the_config_flow_keeps_its_one_form(name: str) -> None:
 
     assert set(config["step"]) == {"user"}
     assert set(config["error"]) == {"no_recipients", "fallback_overlap"}
-    assert set(config["abort"]) == {"already_configured", "no_notify_services"}
+    assert set(config["abort"]) == {"already_configured", "no_notify_entities"}
 
 
 @pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])
-def test_the_no_notify_services_abort_is_translated_in_every_file(name: str) -> None:
-    """The abort of a flow started without any notify service has a message, without placeholder, in the three files."""
-    message = load_translation(name)["config"]["abort"]["no_notify_services"]
+def test_the_no_notify_entities_abort_is_translated_in_every_file(name: str) -> None:
+    """The abort of a flow started without any notify entity has a message, without placeholder, in the three files."""
+    abort = load_translation(name)["config"]["abort"]
+    message = abort["no_notify_entities"]
 
     assert message.strip()
     assert not _placeholders(message)
+    assert "no_notify_services" not in abort
 
 
 @pytest.mark.parametrize("name", [*TRANSLATIONS, "strings"])

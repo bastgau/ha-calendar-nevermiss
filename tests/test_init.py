@@ -93,7 +93,7 @@ async def test_removal_of_a_loaded_entry_is_not_undone_by_a_delayed_write(
     notify: FakeNotify,
 ) -> None:
     """A write still pending when the entry goes is cancelled: the file stays deleted."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     entry, _ = await setup_notifier(hass, freezer, T_BEFORE)
     await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
 
@@ -113,7 +113,7 @@ async def test_remove_entry_still_loaded_saves_then_deletes_the_file(
     notify: FakeNotify,
 ) -> None:
     """Called while the coordinator is still there (a failed unload), the removal stops it and deletes the file."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     entry, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
 
     await async_remove_entry(hass, entry)
@@ -153,7 +153,7 @@ async def test_default_texts_follow_the_language_but_stored_texts_stay(
         domain=DOMAIN,
         title=CALENDAR_NAME,
         data={"calendar_entity": CALENDAR},
-        options={"recipients": ["alice"], "past_text": "my own past text"},
+        options={"recipients": ["notify.alice"], "past_text": "my own past text"},
         unique_id=CALENDAR,
         entry_id=ENTRY_ID,
     )
@@ -187,7 +187,7 @@ async def test_setup_drops_what_the_configuration_no_longer_allows(
     start = EVENT.start
     item = PendingItem(EVENT_KEY, "o-15", "gone", start, start + timedelta(hours=1), EVENT, start)
     notice = MissedNotice(EVENT_KEY, "o0", "gone", EVENT, start, start + timedelta(hours=24), is_fallback=False)
-    kept = PendingItem(EVENT_KEY, "o-15", "alice", start, start + timedelta(hours=1), EVENT, start)
+    kept = PendingItem(EVENT_KEY, "o-15", "notify.alice", start, start + timedelta(hours=1), EVENT, start)
     for queued in (item, kept):
         state.pending[queued.key] = queued
     state.missed[notice.key] = notice
@@ -297,10 +297,10 @@ async def test_setup_retried_after_an_unreadable_store_starts_normally(
 ) -> None:
     """The retry that follows an unreadable file loads it, and what it records as sent is not sent again."""
     state = NotifierState.empty()
-    state.ledger[(EVENT_KEY, "o-15", "alice")] = LedgerEntry(
+    state.ledger[(EVENT_KEY, "o-15", "notify.alice")] = LedgerEntry(
         EVENT_KEY,
         "o-15",
-        "alice",
+        "notify.alice",
         Outcome.SENT,
         at(T_BEFORE),
         at(T_BEFORE) + timedelta(days=8),

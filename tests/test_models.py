@@ -53,7 +53,7 @@ from custom_components.calendar_nevermiss.models import (
     event_key,
     parse_get_events_response,
     parse_step_id,
-    service_names,
+    recipient_ids,
     step_kind,
     strip_defaults,
 )
@@ -407,7 +407,7 @@ def test_rule_for() -> None:
     [
         (["a", "b"], ["a", "b"]),
         (["b", "a", "b"], ["b", "a"]),
-        (["a", "A", "notify.a", "Notify.A"], ["a", "A", "notify.a", "Notify.A"]),
+        (["notify.a", "notify.A", "Notify.a"], ["notify.a", "notify.A", "Notify.a"]),
         (["", "a", None, 1, "b", b"c"], ["a", "b"]),
         ([" a "], [" a "]),
         (("a", "b", "a"), ["a", "b"]),
@@ -420,9 +420,9 @@ def test_rule_for() -> None:
         ({"a"}, []),
     ],
 )
-def test_service_names(raw: Any, expected: list[str]) -> None:
-    """Names are kept as they are; empty and non-string items are dropped; duplicates keep the first; non-list gives []."""
-    assert service_names(raw) == expected
+def test_recipient_ids(raw: Any, expected: list[str]) -> None:
+    """Entity ids are kept as they are; empty and non-string items are dropped; duplicates keep the first; non-list gives []."""
+    assert recipient_ids(raw) == expected
 
 
 # --- default_options and strip_defaults ------------------------------------------------------------------------------

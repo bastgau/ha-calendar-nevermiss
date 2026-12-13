@@ -34,18 +34,18 @@ def _state_with(*, step: tuple[int, str | None] | None, notice: tuple[int, str |
     """Return a state holding a queued step and/or a queued notice, each with its attempts and last error."""
     state = NotifierState.empty()
     if step is not None:
-        item = pending("o-15", -15, event=EVENT, attempts=step[0], last_error=step[1])
+        item = pending("o-15", -15, "notify.alice", event=EVENT, attempts=step[0], last_error=step[1])
         state.pending[item.key] = item
     if notice is not None:
         missed = MissedNotice(
             KEY,
             "o0",
-            "backup",
+            "notify.backup",
             EVENT,
             NOTIFY_AT,
             LATER,
             is_fallback=True,
-            missed_by=("alice",),
+            missed_by=("notify.alice",),
             attempts=notice[0],
             last_error=notice[1],
         )
@@ -101,7 +101,7 @@ async def test_state_follows_the_failing_items_of_the_store(
     prefill_store(hass_storage, _state_with(step=step, notice=notice))
     freezer.move_to(T_EARLY)
 
-    await setup_entry(hass, make_entry({"fallback_recipients": ["backup"]}))
+    await setup_entry(hass, make_entry({"fallback_recipients": ["notify.backup"]}))
 
     assert _problem(hass) == expected
 
@@ -110,7 +110,7 @@ async def test_turns_on_with_a_failing_send_and_off_when_it_is_delivered(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """A failing recipient turns the sensor on; the retry that succeeds turns it off."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
     assert _problem(hass) == ("on", 1)
 
@@ -126,9 +126,9 @@ async def test_failing_count_counts_every_failing_recipient(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """Two recipients that both fail make two failing items; the one that works does not count."""
-    notify.failing["alice"] = "offline"
-    notify.failing["bob"] = "offline"
+    notify.failing["notify.alice"] = "offline"
+    notify.failing["notify.bob"] = "offline"
 
-    await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["alice", "bob", "carol"]})
+    await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["notify.alice", "notify.bob", "notify.carol"]})
 
     assert _problem(hass) == ("on", 2)
