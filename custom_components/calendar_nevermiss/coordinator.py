@@ -39,7 +39,7 @@ from .const import (
     MESSAGE_MAX_LEN,
 )
 from .planner import build_steps, choose_text, event_status, ignored_events, read_window
-from .sender import async_send, async_send_each
+from .sender import async_send, async_send_each, recipient_name
 from .templates import build_context, render, render_message, render_title, truncate
 
 if TYPE_CHECKING:
@@ -218,7 +218,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
     def async_start(self) -> None:
         """Start the loop once Home Assistant has started.
 
-        The timer and a first pass wait for Home Assistant to be running, so the calendar and the notify services have
+        The timer and a first pass wait for Home Assistant to be running, so the calendar and the notify entities have
         had a chance to load. On a reload while running, they start at once. Everything is cancelled when the entry is
         unloaded.
 
@@ -502,7 +502,8 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         """Write the title and the message of a delivery.
 
         One line per step (the text chosen from the status of the event at ``now``) and one per notice, joined with new
-        lines. The title carries the event markers only for a lone step; otherwise only ``{calendar_name}``.
+        lines. The title carries the event markers only for a lone step; otherwise only ``{calendar_name}``. The
+        ``{missed_by}`` names are the friendly names of the notify entities, read now.
 
         Args:
             delivery (Delivery): The delivery.
@@ -538,7 +539,7 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
                 tz,
                 calendar_name,
                 self.hass.config.language,
-                notice.missed_by,
+                tuple(recipient_name(self.hass, recipient) for recipient in notice.missed_by),
                 titles=self._config.titles,
             )
             lines.append(render(self._config.missed_text, context))
@@ -681,11 +682,11 @@ class NeverMissCoordinator(DataUpdateCoordinator[NotifierSnapshot]):  # pylint: 
         """Send the test message to every recipient and fallback recipient, outside the queue.
 
         Returns:
-            dict[str, str]: For each service name, ``ok`` or the error.
+            dict[str, str]: For each notify entity id, ``ok`` or the error.
 
         """
         context = {"calendar_name": read_calendar_name(self.hass, self._config.calendar_entity_id)}
         title = render_title(self._defaults.test_title, context)
         message = render_message(self._defaults.test_message, context)
         targets = dict.fromkeys((*self._config.recipients, *self._config.fallback_recipients))
-        return await async_send_each(self.hass, [(name, title, message) for name in targets])
+        return await async_send_each(self.hass, [(recipient, title, message) for recipient in targets])
