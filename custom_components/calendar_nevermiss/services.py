@@ -19,6 +19,7 @@ from homeassistant.helpers import config_validation as cv
 
 from .const import (
     DOMAIN,
+    NOTIFY_DOMAIN,
     SERVICE_CLEAR_QUEUE,
     SERVICE_RESEND,
     SERVICE_RUN_NOW,
@@ -41,7 +42,7 @@ _RESEND_SCHEMA = probatio.Schema(
         probatio.Required(ATTR_CONFIG_ENTRY_ID): cv.string,
         probatio.Required(ATTR_EVENT_KEY): cv.string,
         probatio.Required(ATTR_STEP_ID): cv.string,
-        probatio.Optional(ATTR_RECIPIENT): cv.string,
+        probatio.Optional(ATTR_RECIPIENT): cv.entity_domain(NOTIFY_DOMAIN),
     }
 )
 _ENTRY_SCHEMA = probatio.Schema({probatio.Required(ATTR_CONFIG_ENTRY_ID): cv.string})
@@ -100,8 +101,8 @@ async def _async_resend(call: ServiceCall) -> None:
     """Allow a step to be sent again; it is queued again if it is still due.
 
     Args:
-        call (ServiceCall): The call; ``config_entry_id``, ``event_key`` and ``step_id`` are required, ``recipient`` is
-        optional (every recipient when absent).
+        call (ServiceCall): The call; ``config_entry_id``, ``event_key`` and ``step_id`` are required, ``recipient`` (a
+        notify entity id) is optional (every recipient when absent).
 
     Raises:
         ServiceValidationError: Nothing was recorded for this step (``nothing_to_resend``).
@@ -132,7 +133,7 @@ async def _async_test_notification(call: ServiceCall) -> ServiceResponse:
         call (ServiceCall): The call; ``config_entry_id`` is required.
 
     Returns:
-        ServiceResponse: ``{"results": {"<recipient>": "ok" | "<error>"}}``.
+        ServiceResponse: ``{"results": {"<notify entity id>": "ok" | "<error>"}}``.
 
     """
     results = await _get_coordinator(call.hass, call.data[ATTR_CONFIG_ENTRY_ID]).async_test_notification()
