@@ -109,7 +109,7 @@ async def test_setup_shows_what_the_time_implies(
     """The first pass, run at setup, sends exactly what the current time implies."""
     _, coordinator = await setup_notifier(hass, freezer, now)
 
-    assert [message.message for message in notify.to("alice")] == expected
+    assert [message.message for message in notify.to("notify.alice")] == expected
     assert calendar.calls == 1
     assert coordinator.data.last_read_ok
     assert coordinator.data.last_scan_at == at(now)
@@ -241,37 +241,42 @@ async def test_one_failing_recipient_is_retried_alone(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """Of three recipients one fails: only it is retried, with its attempts and error; the others are never repeated."""
-    notify.failing["bob"] = "bob is offline"
+    notify.failing["notify.bob"] = "bob is offline"
     sent = record_events(hass, EVENT_SENT)
     failed = record_events(hass, EVENT_FAILED)
 
-    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["alice", "bob", "carol"]})
+    _, coordinator = await setup_notifier(
+        hass, freezer, T_BEFORE, {"recipients": ["notify.alice", "notify.bob", "notify.carol"]}
+    )
 
-    assert {message.service for message in notify.messages} == {"alice", "carol"}
-    assert list(coordinator.state.pending) == [(KEY, "o-15", "bob")]
-    item = coordinator.state.pending[(KEY, "o-15", "bob")]
+    assert {message.entity_id for message in notify.messages} == {"notify.alice", "notify.carol"}
+    assert list(coordinator.state.pending) == [(KEY, "o-15", "notify.bob")]
+    item = coordinator.state.pending[(KEY, "o-15", "notify.bob")]
     assert (item.attempts, item.last_error) == (1, "HomeAssistantError: bob is offline")
     assert coordinator.state.last_error is not None
-    assert coordinator.state.last_error.recipient == "bob"
+    assert coordinator.state.last_error.recipient == "notify.bob"
     assert coordinator.data.failing_count == 1
 
     await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
     assert item.attempts == 2
-    assert [len(notify.to(name)) for name in ("alice", "bob", "carol")] == [1, 0, 1]
+    assert [len(notify.to(name)) for name in ("notify.alice", "notify.bob", "notify.carol")] == [1, 0, 1]
 
     notify.failing.clear()
     await advance(hass, freezer, "2027-03-10 07:52:00+00:00")
 
-    assert [len(notify.to(name)) for name in ("alice", "bob", "carol")] == [1, 1, 1]
+    assert [len(notify.to(name)) for name in ("notify.alice", "notify.bob", "notify.carol")] == [1, 1, 1]
     assert not coordinator.state.pending
     assert coordinator.state.last_success is not None
-    assert coordinator.state.last_success.recipient == "bob"
+    assert coordinator.state.last_success.recipient == "notify.bob"
     assert coordinator.data.failing_count == 0
-    assert [(_data(event)["recipient"], _data(event)["attempts"]) for event in failed] == [("bob", 1), ("bob", 2)]
+    assert [(_data(event)["recipient"], _data(event)["attempts"]) for event in failed] == [
+        ("notify.bob", 1),
+        ("notify.bob", 2),
+    ]
     assert [(_data(event)["recipient"], _data(event)["attempts"]) for event in sent] == [
-        ("alice", 1),
-        ("carol", 1),
-        ("bob", 3),
+        ("notify.alice", 1),
+        ("notify.carol", 1),
+        ("notify.bob", 3),
     ]
 
 
@@ -279,7 +284,7 @@ async def test_event_payloads_of_sent_and_failed(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """The sent and failed events carry the identity of the step, the attempts and, for a failure, error and expiry."""
-    notify.failing["bob"] = "offline"
+    notify.failing["notify.bob"] = "offline"
     sent = record_events(hass, EVENT_SENT)
     failed = record_events(hass, EVENT_FAILED)
     common = {
@@ -291,13 +296,13 @@ async def test_event_payloads_of_sent_and_failed(
         "kind": "step",
     }
 
-    await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["alice", "bob"]})
+    await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["notify.alice", "notify.bob"]})
 
-    assert [_data(event) for event in sent] == [{**common, "recipient": "alice", "attempts": 1}]
+    assert [_data(event) for event in sent] == [{**common, "recipient": "notify.alice", "attempts": 1}]
     assert [_data(event) for event in failed] == [
         {
             **common,
-            "recipient": "bob",
+            "recipient": "notify.bob",
             "attempts": 1,
             "error": "HomeAssistantError: offline",
             "expire_at": "2027-03-10T08:15:00+00:00",
@@ -309,7 +314,7 @@ async def test_retry_until_expiry_then_notices_and_expired_event(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """The start step fails every minute until it expires: own notice, fallback notice and an expired event."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     expired = record_events(hass, EVENT_EXPIRED)
     failed = record_events(hass, EVENT_FAILED)
     sent = record_events(hass, EVENT_SENT)
@@ -319,8 +324,8 @@ async def test_retry_until_expiry_then_notices_and_expired_event(
     # The step failed at 08:00 and at each of the five minutes before the sixth one expired it.
     assert [_data(event)["attempts"] for event in failed if _data(event)["kind"] == "step"] == [1, 2, 3, 4, 5, 6]
     assert not coordinator.state.pending
-    assert list(coordinator.state.missed) == [(KEY, "o0", "alice")]
-    assert [(m.title, m.message) for m in notify.to("backup")] == [(CALENDAR_NAME, "missed Meeting by alice")]
+    assert list(coordinator.state.missed) == [(KEY, "o0", "notify.alice")]
+    assert [(m.title, m.message) for m in notify.to("notify.backup")] == [(CALENDAR_NAME, "missed Meeting by Alice")]
     assert [_data(event) for event in expired] == [
         {
             "entry_id": ENTRY_ID,
@@ -328,12 +333,12 @@ async def test_retry_until_expiry_then_notices_and_expired_event(
             "event_key": KEY,
             "event_name": "Meeting",
             "step_id": "o0",
-            "recipient": "alice",
+            "recipient": "notify.alice",
             "kind": "step",
             "notice_created": True,
         }
     ]
-    assert [(_data(event)["kind"], _data(event)["recipient"]) for event in sent] == [("missed", "backup")]
+    assert [(_data(event)["kind"], _data(event)["recipient"]) for event in sent] == [("missed", "notify.backup")]
     assert [_data(event)["attempts"] for event in failed if _data(event)["kind"] == "missed"] == [1]
     notice_failure = next(_data(event) for event in failed if _data(event)["kind"] == "missed")
     assert notice_failure["expire_at"] == "2027-03-11T08:06:00+00:00"
@@ -345,7 +350,7 @@ async def test_expired_step_that_is_not_the_start_creates_no_notice(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """An early step that expires gives an expired event without notice."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     expired = record_events(hass, EVENT_EXPIRED)
 
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {"expiry_minutes": 6})
@@ -363,41 +368,123 @@ async def test_missed_notice_expires_with_its_own_lifetime(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A notice that cannot be delivered is retried for its own lifetime, then dropped with a warning and an event."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     expired = record_events(hass, EVENT_EXPIRED)
     coordinator = await run_to_missed(hass, freezer, {"missed_expiry_minutes": 6})
-    assert list(coordinator.state.missed) == [(KEY, "o0", "alice")]
+    assert list(coordinator.state.missed) == [(KEY, "o0", "notify.alice")]
 
     await run_minutes(hass, freezer, at("2027-03-10 08:07:00+00:00"), 6)
 
     assert not coordinator.state.missed
-    assert len(_warnings(caplog, "The missed notice for Meeting (o0) to alice expired without delivery")) == 1
+    assert len(_warnings(caplog, "The missed notice for Meeting (o0) to notify.alice expired without delivery")) == 1
     last = _data(expired[-1])
-    assert (last["kind"], last["step_id"], last["recipient"]) == ("missed", "o0", "alice")
+    assert (last["kind"], last["step_id"], last["recipient"]) == ("missed", "o0", "notify.alice")
     assert "notice_created" not in last
     assert coordinator.data.missed_count == 0
 
 
-async def test_missed_by_names_the_service_of_each_notice(
+async def test_missed_by_names_the_notify_entity_of_each_notice(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """The own notice names its recipient; the fallback notice names every recipient that missed the event."""
-    notify.failing["alice"] = "offline"
-    notify.failing["bob"] = "offline"
+    notify.failing["notify.alice"] = "offline"
+    notify.failing["notify.bob"] = "offline"
 
-    coordinator = await run_to_missed(hass, freezer, {"recipients": ["alice", "bob"]})
+    coordinator = await run_to_missed(hass, freezer, {"recipients": ["notify.alice", "notify.bob"]})
 
-    assert [message.message for message in notify.to("backup")] == ["missed Meeting by alice, bob"]
-    assert coordinator.state.missed[(KEY, "o0", "alice")].missed_by == ("alice",)
-    assert coordinator.state.missed[(KEY, "o0", "bob")].missed_by == ("bob",)
+    assert [message.message for message in notify.to("notify.backup")] == ["missed Meeting by Alice, Bob"]
+    assert coordinator.state.missed[(KEY, "o0", "notify.alice")].missed_by == ("notify.alice",)
+    assert coordinator.state.missed[(KEY, "o0", "notify.bob")].missed_by == ("notify.bob",)
 
     notify.failing.clear()
     await advance(hass, freezer, "2027-03-10 08:07:00+00:00")
 
-    assert sorted(message.message for message in notify.messages if message.service in ("alice", "bob")) == [
-        "missed Meeting by alice",
-        "missed Meeting by bob",
+    assert sorted(
+        message.message for message in notify.messages if message.entity_id in ("notify.alice", "notify.bob")
+    ) == [
+        "missed Meeting by Alice",
+        "missed Meeting by Bob",
     ]
+
+
+async def test_missed_by_falls_back_to_the_entity_id_for_an_entity_without_state(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A recipient that has no state is named by its entity id in the notice, and the others by their friendly name."""
+    coordinator = await run_to_missed(hass, freezer, {"recipients": ["notify.alice", "notify.ghost"]})
+
+    assert coordinator.state.missed[(KEY, "o0", "notify.ghost")].missed_by == ("notify.ghost",)
+    assert [message.message for message in notify.to("notify.backup")] == ["missed Meeting by notify.ghost"]
+
+
+async def test_a_renamed_entity_shows_its_new_name_at_the_next_send(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The friendly name is read when the notice is rendered, never stored: a rename shows at the next pass."""
+    notify.failing["notify.alice"] = "offline"
+    notify.failing["notify.backup"] = "offline"
+    coordinator = await run_to_missed(hass, freezer)
+    assert not notify.to("notify.backup")
+
+    notify.rename("notify.alice", "Alice's phone")
+    notify.failing.clear()
+    await advance(hass, freezer, "2027-03-10 08:07:00+00:00")
+
+    assert [message.message for message in notify.to("notify.backup")] == ["missed Meeting by Alice's phone"]
+    assert coordinator.state.missed == {}
+
+
+async def test_a_missing_recipient_is_retried_while_the_others_receive(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """A recipient without state fails with "not found" and is retried alone; it is served once the entity exists."""
+    options = {"recipients": ["notify.alice", "notify.late"]}
+    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE, options)
+
+    assert [message.entity_id for message in notify.messages] == ["notify.alice"]
+    item = coordinator.state.pending[(KEY, "o-15", "notify.late")]
+    assert (item.attempts, item.last_error) == (1, "Notify entity notify.late not found")
+    assert coordinator.data.failing_count == 1
+
+    await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
+    assert item.attempts == 2
+    assert len(notify.messages) == 1
+
+    await notify.register(hass, ("notify.late",))
+    await advance(hass, freezer, "2027-03-10 07:52:00+00:00")
+
+    assert [message.entity_id for message in notify.messages] == ["notify.alice", "notify.late"]
+    assert not coordinator.state.pending
+    assert coordinator.data.failing_count == 0
+
+
+async def test_an_unavailable_recipient_is_retried_until_it_is_back(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """An unavailable entity is not counted as delivered: the step stays queued with the reason, then goes through."""
+    notify.set_available("notify.alice", available=False)
+    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
+
+    item = coordinator.state.pending[(KEY, "o-15", "notify.alice")]
+    assert item.last_error == "Notify entity notify.alice is unavailable"
+    assert not notify.messages
+
+    notify.set_available("notify.alice", available=True)
+    await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
+
+    assert [message.message for message in notify.to("notify.alice")] == ["before Meeting"]
+    assert not coordinator.state.pending
+
+
+async def test_a_recipient_without_state_misses_the_start_and_gets_a_notice(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """The start step of a missing entity expires undelivered: a notice reaches the fallback, the others are served."""
+    coordinator = await run_to_missed(hass, freezer, {"recipients": ["notify.alice", "notify.ghost"]})
+
+    assert [message.message for message in notify.to("notify.alice")] == ["start Meeting"]
+    assert list(coordinator.state.missed) == [(KEY, "o0", "notify.ghost")]
+    assert [message.message for message in notify.to("notify.backup")] == ["missed Meeting by notify.ghost"]
 
 
 async def test_notice_missed_during_an_outage_is_grouped_and_no_reminder_is_stale(
@@ -423,7 +510,7 @@ async def test_notice_missed_during_an_outage_is_grouped_and_no_reminder_is_stal
     assert len(notify.messages) == 1
     message = notify.messages[0]
     assert message.title == CALENDAR_NAME
-    assert sorted(message.message.splitlines()) == ["missed Lunch (past) by alice", "missed Meeting (past) by alice"]
+    assert sorted(message.message.splitlines()) == ["missed Lunch (past) by Alice", "missed Meeting (past) by Alice"]
     assert not coordinator.state.pending
     assert not coordinator.state.missed
     assert sorted((_data(event)["step_id"], _data(event)["notice_created"]) for event in expired) == [
@@ -446,7 +533,7 @@ async def test_restart_resumes_the_attempts_of_a_stored_step(
     item = PendingItem(
         event_key=KEY,
         step_id="o-15",
-        recipient="alice",
+        recipient="notify.alice",
         notify_at=at("2027-03-10 07:45:00+00:00"),
         expire_at=at("2027-03-10 08:15:00+00:00"),
         event=EVENT,
@@ -458,7 +545,7 @@ async def test_restart_resumes_the_attempts_of_a_stored_step(
     state.pending[item.key] = item
     state.last_scan_at = at("2027-03-10 07:49:00+00:00")
     prefill_store(hass_storage, state)
-    notify.failing["alice"] = "still offline"
+    notify.failing["notify.alice"] = "still offline"
     failed = record_events(hass, EVENT_FAILED)
     sent = record_events(hass, EVENT_SENT)
     freezer.move_to(T_BEFORE)
@@ -466,14 +553,14 @@ async def test_restart_resumes_the_attempts_of_a_stored_step(
     coordinator = await setup_entry(hass, make_entry())
 
     assert [_data(event)["attempts"] for event in failed] == [3]
-    stored = coordinator.state.pending[(KEY, "o-15", "alice")]
+    stored = coordinator.state.pending[(KEY, "o-15", "notify.alice")]
     assert (stored.attempts, stored.last_error) == (3, "HomeAssistantError: still offline")
 
     notify.failing.clear()
     await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
 
     assert [_data(event)["attempts"] for event in sent] == [4]
-    assert [message.message for message in notify.to("alice")] == ["before Meeting"]
+    assert [message.message for message in notify.to("notify.alice")] == ["before Meeting"]
 
 
 # --- the calendar ---------------------------------------------------------------------------------------------------
@@ -488,7 +575,7 @@ async def test_calendar_read_failures_remove_nothing_and_are_logged_once(
 ) -> None:
     """While the calendar cannot be read the queue is kept, one warning is logged, and recovery is logged once."""
     caplog.set_level(logging.DEBUG, logger=COORDINATOR_LOGGER)
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
     scan = coordinator.state.last_scan_at
     assert scan == at(T_BEFORE)
@@ -497,8 +584,8 @@ async def test_calendar_read_failures_remove_nothing_and_are_logged_once(
     calendar.events = []
     await run_minutes(hass, freezer, at("2027-03-10 07:51:00+00:00"), 3)
 
-    assert list(coordinator.state.pending) == [(KEY, "o-15", "alice")]
-    assert coordinator.state.pending[(KEY, "o-15", "alice")].attempts == 4
+    assert list(coordinator.state.pending) == [(KEY, "o-15", "notify.alice")]
+    assert coordinator.state.pending[(KEY, "o-15", "notify.alice")].attempts == 4
     assert not coordinator.data.last_read_ok
     assert coordinator.data.last_scan_at == scan
     assert len(_warnings(caplog, "Cannot read the calendar calendar.test: calendar offline")) == 1
@@ -512,7 +599,7 @@ async def test_calendar_read_failures_remove_nothing_and_are_logged_once(
     assert coordinator.data.last_read_ok
     assert coordinator.data.last_scan_at == at("2027-03-10 07:54:00+00:00")
     assert caplog.text.count("The calendar calendar.test is readable again") == 1
-    assert [message.message for message in notify.to("alice")] == ["before Meeting"]
+    assert [message.message for message in notify.to("notify.alice")] == ["before Meeting"]
     assert not coordinator.state.pending
 
 
@@ -520,30 +607,30 @@ async def test_deleted_event_is_cancelled_and_sent_when_it_comes_back_while_due(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """An event that vanishes from a good read loses its queued step; if it returns while due, the step is sent."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
-    assert list(coordinator.state.pending) == [(KEY, "o-15", "alice")]
+    assert list(coordinator.state.pending) == [(KEY, "o-15", "notify.alice")]
 
     calendar.events = []
     await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
 
     assert not coordinator.state.pending
-    assert coordinator.state.ledger[(KEY, "o-15", "alice")].outcome is Outcome.CANCELLED
+    assert coordinator.state.ledger[(KEY, "o-15", "notify.alice")].outcome is Outcome.CANCELLED
     assert coordinator.data.pending_count == 0
 
     calendar.events = [EVENT]
     notify.failing.clear()
     await advance(hass, freezer, "2027-03-10 07:52:00+00:00")
 
-    assert [message.message for message in notify.to("alice")] == ["before Meeting"]
-    assert coordinator.state.ledger[(KEY, "o-15", "alice")].outcome is Outcome.SENT
+    assert [message.message for message in notify.to("notify.alice")] == ["before Meeting"]
+    assert coordinator.state.ledger[(KEY, "o-15", "notify.alice")].outcome is Outcome.SENT
 
 
 async def test_moved_event_cancels_its_steps_and_plans_new_ones(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """An event moved to later is another event: the queued step of the old time is cancelled, nothing is due yet."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
 
     calendar.events = [make_event(datetime(2027, 3, 10, 12, 0, tzinfo=TZ), summary="Meeting")]
@@ -579,7 +666,7 @@ async def test_text_follows_the_status_of_the_event(
 
     await setup_notifier(hass, freezer, now, {**ONLY_EARLY_STEP, "expiry_minutes": 60})
 
-    assert [message.message for message in notify.to("alice")] == [expected]
+    assert [message.message for message in notify.to("notify.alice")] == [expected]
 
 
 @pytest.mark.parametrize(
@@ -599,7 +686,7 @@ async def test_calendar_name_is_the_friendly_name_else_the_entity_id(
 
     await setup_notifier(hass, freezer, T_BEFORE)
 
-    assert [message.title for message in notify.to("alice")] == [expected]
+    assert [message.title for message in notify.to("notify.alice")] == [expected]
 
 
 async def test_calendar_name_without_a_calendar_state_is_the_entity_id(
@@ -610,7 +697,7 @@ async def test_calendar_name_without_a_calendar_state_is_the_entity_id(
 
     await setup_notifier(hass, freezer, T_BEFORE)
 
-    assert [message.title for message in notify.to("alice")] == [CALENDAR]
+    assert [message.title for message in notify.to("notify.alice")] == [CALENDAR]
 
 
 @pytest.mark.parametrize(
@@ -644,18 +731,18 @@ async def test_group_and_title_composition(
         hass, freezer, T_BEFORE, {**ONLY_EARLY_STEP, "group": group, "title_text": "{calendar_name}: {event_name}"}
     )
 
-    assert {(m.title, tuple(sorted(m.message.splitlines()))) for m in notify.to("alice")} == expected
+    assert {(m.title, tuple(sorted(m.message.splitlines()))) for m in notify.to("notify.alice")} == expected
 
 
 async def test_title_of_a_notice_has_no_event_marker(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """A message carrying a notice takes only the calendar name in its title."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
 
     await run_to_missed(hass, freezer, {"title_text": "{calendar_name}: {event_name}"})
 
-    assert [m.title for m in notify.to("backup")] == ["Family: "]
+    assert [m.title for m in notify.to("notify.backup")] == ["Family: "]
 
 
 async def test_title_and_message_are_truncated(
@@ -674,7 +761,7 @@ async def test_title_and_message_are_truncated(
         },
     )
 
-    (message,) = notify.to("alice")
+    (message,) = notify.to("notify.alice")
     assert message.title == "x" * (TITLE_MAX_LEN - 1) + "…"
     assert message.message == "x" * (MESSAGE_MAX_LEN - 1) + "…"
 
@@ -690,7 +777,7 @@ async def test_pass_sends_nothing_for_a_delivery_that_renders_to_nothing(
         await coordinator.async_refresh()
 
     assert not notify.messages
-    assert list(coordinator.state.pending) == [(KEY, "o-15", "alice")]
+    assert list(coordinator.state.pending) == [(KEY, "o-15", "notify.alice")]
 
 
 async def test_nothing_to_render_gives_no_message(
@@ -698,7 +785,9 @@ async def test_nothing_to_render_gives_no_message(
 ) -> None:
     """A delivery whose items are no longer queued renders nothing (a branch no path of a pass can reach)."""
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
-    delivery = Delivery("alice", step_keys=(("k", "o0", "alice"),), notice_keys=(("k", "o0", "bob"),))
+    delivery = Delivery(
+        "notify.alice", step_keys=(("k", "o0", "notify.alice"),), notice_keys=(("k", "o0", "notify.bob"),)
+    )
 
     assert coordinator._render_delivery(delivery, at(T_BEFORE), UTC, "Family") is None
 
@@ -791,10 +880,10 @@ async def test_planning_error_is_a_failed_read_that_cancels_nothing_and_still_se
     target: str,
 ) -> None:
     """A bug in the planning gives no steps and no window: nothing is cancelled, the queue is sent, the update succeeds."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
     scan = coordinator.state.last_scan_at
-    assert list(coordinator.state.pending) == [(KEY, "o-15", "alice")]
+    assert list(coordinator.state.pending) == [(KEY, "o-15", "notify.alice")]
     # Were the read good, the vanished event would cancel the queued step.
     calendar.events = []
 
@@ -802,9 +891,9 @@ async def test_planning_error_is_a_failed_read_that_cancels_nothing_and_still_se
         await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
         await advance(hass, freezer, "2027-03-10 07:52:00+00:00")
 
-        assert list(coordinator.state.pending) == [(KEY, "o-15", "alice")]
-        assert coordinator.state.pending[(KEY, "o-15", "alice")].attempts == 3
-        assert (KEY, "o-15", "alice") not in coordinator.state.ledger
+        assert list(coordinator.state.pending) == [(KEY, "o-15", "notify.alice")]
+        assert coordinator.state.pending[(KEY, "o-15", "notify.alice")].attempts == 3
+        assert (KEY, "o-15", "notify.alice") not in coordinator.state.ledger
         assert coordinator.last_update_success
         assert not coordinator.data.last_read_ok
         assert coordinator.state.last_scan_at == scan
@@ -815,7 +904,7 @@ async def test_planning_error_is_a_failed_read_that_cancels_nothing_and_still_se
         notify.failing.clear()
         await advance(hass, freezer, "2027-03-10 07:53:00+00:00")
 
-        assert [message.message for message in notify.to("alice")] == ["before Meeting"]
+        assert [message.message for message in notify.to("notify.alice")] == ["before Meeting"]
         assert not coordinator.state.pending
         assert coordinator.last_update_success
         assert not coordinator.data.last_read_ok
@@ -907,16 +996,16 @@ async def test_second_delivery_raising_keeps_the_first_one_and_raises_after_the_
     await hass.async_block_till_done()
 
     assert len(calls) == 2
-    assert [message.message for message in notify.to("alice")] == [calls[0]]
+    assert [message.message for message in notify.to("notify.alice")] == [calls[0]]
     delivered = next(
-        key for key in (KEY, event_key(CALENDAR, LUNCH)) if (key, "o-15", "alice") in coordinator.state.ledger
+        key for key in (KEY, event_key(CALENDAR, LUNCH)) if (key, "o-15", "notify.alice") in coordinator.state.ledger
     )
-    assert coordinator.state.ledger[(delivered, "o-15", "alice")].outcome is Outcome.SENT
+    assert coordinator.state.ledger[(delivered, "o-15", "notify.alice")].outcome is Outcome.SENT
     assert [_data(event)["event_key"] for event in sent] == [delivered]
     assert [key[0] for key in coordinator.state.pending] != [delivered]
     assert len(coordinator.state.pending) == 1
     assert _stored_ledger(hass_storage) == [("o-15", "sent")]
-    assert "Unexpected error while sending to alice" in caplog.text
+    assert "Unexpected error while sending to notify.alice" in caplog.text
     assert not coordinator.last_update_success
     assert isinstance(coordinator.last_exception, UpdateFailed)
     assert "RuntimeError: second boom" in str(coordinator.last_exception)
@@ -927,12 +1016,14 @@ async def test_a_raising_delivery_does_not_stop_the_recipients_after_it(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """The recipients are served in parallel: one that raises leaves the others delivered."""
-    _, coordinator = await setup_notifier(hass, freezer, T_EARLY, {**ONLY_EARLY_STEP, "recipients": ["alice", "bob"]})
+    _, coordinator = await setup_notifier(
+        hass, freezer, T_EARLY, {**ONLY_EARLY_STEP, "recipients": ["notify.alice", "notify.bob"]}
+    )
     freezer.move_to(T_BEFORE)
 
     async def flaky_send(hass_: HomeAssistant, recipient: str, title: str, message: str) -> Any:
         """Raise for bob only."""
-        if recipient == "bob":
+        if recipient == "notify.bob":
             msg = "bob boom"
             raise RuntimeError(msg)
         return await async_send(hass_, recipient, title, message)
@@ -940,8 +1031,8 @@ async def test_a_raising_delivery_does_not_stop_the_recipients_after_it(
     with patch(f"{COORDINATOR_LOGGER}.async_send", new=flaky_send):
         await coordinator.async_refresh()
 
-    assert [len(notify.to(name)) for name in ("alice", "bob")] == [1, 0]
-    assert list(coordinator.state.pending) == [(KEY, "o-15", "bob")]
+    assert [len(notify.to(name)) for name in ("notify.alice", "notify.bob")] == [1, 0]
+    assert list(coordinator.state.pending) == [(KEY, "o-15", "notify.bob")]
     assert not coordinator.last_update_success
 
 
@@ -955,7 +1046,7 @@ async def test_store_is_saved_right_after_each_successful_send(
 ) -> None:
     """A delivered message is written at once, before the next send; a failed send writes nothing at once."""
     if failing:
-        notify.failing["alice"] = "offline"
+        notify.failing["notify.alice"] = "offline"
     coordinator = await _setup_with_two_due_events(hass, freezer, calendar)
     order: list[str] = []
     save = coordinator._store.async_save
@@ -1010,13 +1101,13 @@ async def test_ledger_is_in_the_file_while_the_next_send_is_still_running(
         refresh = hass.async_create_task(coordinator.async_refresh())
         await second_started.wait()
         try:
-            assert len(notify.to("alice")) == 1
+            assert len(notify.to("notify.alice")) == 1
             assert _stored_ledger(hass_storage) == [("o-15", "sent")]
         finally:
             release.set()
         await refresh
 
-    assert len(notify.to("alice")) == 2
+    assert len(notify.to("notify.alice")) == 2
     assert _stored_ledger(hass_storage) == [("o-15", "sent"), ("o-15", "sent")]
 
 
@@ -1030,7 +1121,7 @@ async def test_ledger_is_in_the_file_right_after_a_pass(
     """Right after the pass that sent, without waiting for any timer, the file holds the sent entry."""
     await setup_notifier(hass, freezer, T_BEFORE)
 
-    assert len(notify.to("alice")) == 1
+    assert len(notify.to("notify.alice")) == 1
     assert _stored_ledger(hass_storage) == [("o-15", "sent")]
     assert hass_storage[storage_key(ENTRY_ID)]["data"]["pending"] == []
 
@@ -1048,7 +1139,7 @@ async def test_a_recipient_task_that_dies_of_a_base_exception_is_logged_and_retu
 ) -> None:
     """What the per-delivery handling cannot catch is gathered with the results: logged, returned, never lost."""
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
-    delivery = Delivery("alice", step_keys=((KEY, "o-15", "alice"),), notice_keys=())
+    delivery = Delivery("notify.alice", step_keys=((KEY, "o-15", "notify.alice"),), notice_keys=())
     abort = _Abort("stop")
 
     with patch.object(coordinator, "_async_send_all", side_effect=abort):
@@ -1065,7 +1156,7 @@ async def test_snapshot_counts_caps_and_sorts_the_items(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """With 25 failing steps, the snapshot counts them all and lists the first 20 by due time."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     starts = [datetime(2027, 3, 10, 9, 0, tzinfo=TZ) + timedelta(minutes=minute) for minute in range(25)]
     calendar.events = [make_event(start, summary=f"Event {number:02d}") for number, start in enumerate(starts)][::-1]
 
@@ -1079,7 +1170,7 @@ async def test_snapshot_counts_caps_and_sorts_the_items(
         "event_name": "Event 00",
         "event_key": event_key(CALENDAR, make_event(starts[0], summary="Event 00")),
         "step_id": "o-15",
-        "recipient": "alice",
+        "recipient": "notify.alice",
         "attempts": 1,
         "notify_at": "2027-03-10T07:45:00+00:00",
         "expire_at": "2027-03-10T08:15:00+00:00",
@@ -1099,7 +1190,7 @@ async def test_snapshot_reports_the_last_success(
     success = coordinator.data.last_success
     assert success is not None
     assert (success.recipient, success.step_id, success.event_name, success.at) == (
-        "alice",
+        "notify.alice",
         "o-15",
         "Meeting",
         at(T_BEFORE),
@@ -1117,14 +1208,14 @@ async def test_resend_with_nothing_to_forget_runs_no_pass(
     """A resend that finds no ledger entry returns 0 and does not read the calendar."""
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
 
-    assert await coordinator.async_resend(KEY, "o-15", "bob") == 0
+    assert await coordinator.async_resend(KEY, "o-15", "notify.bob") == 0
     assert await coordinator.async_resend("unknown", "o-15", None) == 0
 
     assert calendar.calls == 1
-    assert len(notify.to("alice")) == 1
+    assert len(notify.to("notify.alice")) == 1
 
 
-@pytest.mark.parametrize("recipient", ["alice", None])
+@pytest.mark.parametrize("recipient", ["notify.alice", None])
 async def test_resend_sends_a_due_step_again(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
@@ -1138,7 +1229,7 @@ async def test_resend_sends_a_due_step_again(
     assert await coordinator.async_resend(KEY, "o-15", recipient) == 1
 
     assert calendar.calls == 2
-    assert [message.message for message in notify.to("alice")] == ["before Meeting", "before Meeting"]
+    assert [message.message for message in notify.to("notify.alice")] == ["before Meeting", "before Meeting"]
 
 
 async def test_resend_does_not_replay_a_step_that_is_over(
@@ -1152,7 +1243,7 @@ async def test_resend_does_not_replay_a_step_that_is_over(
     assert await coordinator.async_resend(KEY, "o-15", None) == 1
 
     assert len(notify.messages) == sent_so_far
-    assert (KEY, "o-15", "alice") not in coordinator.state.pending
+    assert (KEY, "o-15", "notify.alice") not in coordinator.state.pending
 
 
 async def test_clear_queue_dismisses_steps_and_notices(
@@ -1163,7 +1254,7 @@ async def test_clear_queue_dismisses_steps_and_notices(
     notify: FakeNotify,
 ) -> None:
     """Clearing the queue counts steps and notices, saves at once, updates the snapshot and keeps them away."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
     assert (coordinator.data.pending_count, coordinator.data.failing_count) == (1, 1)
 
@@ -1171,7 +1262,7 @@ async def test_clear_queue_dismisses_steps_and_notices(
 
     assert count == 1
     assert not coordinator.state.pending
-    assert coordinator.state.ledger[(KEY, "o-15", "alice")].outcome is Outcome.DISMISSED
+    assert coordinator.state.ledger[(KEY, "o-15", "notify.alice")].outcome is Outcome.DISMISSED
     stored = hass_storage[storage_key(ENTRY_ID)]["data"]
     assert stored["pending"] == []
     assert {entry["outcome"] for entry in stored["ledger"] if entry["step_id"] == "o-15"} == {"dismissed"}
@@ -1188,7 +1279,7 @@ async def test_clear_queue_also_clears_missed_notices(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """A queued notice is counted and removed by the clearing."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     coordinator = await run_to_missed(hass, freezer)
     assert coordinator.data.missed_count == 1
 
@@ -1202,17 +1293,19 @@ async def test_test_notification_reaches_recipients_and_fallbacks(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """The test message goes to every recipient and fallback recipient; the answer says how each one fared."""
-    notify.failing["bob"] = "bob is down"
+    notify.failing["notify.bob"] = "bob is down"
     _, coordinator = await setup_notifier(
-        hass, freezer, T_EARLY, {"recipients": ["alice", "bob"], "fallback_recipients": ["backup"]}
+        hass, freezer, T_EARLY, {"recipients": ["notify.alice", "notify.bob"], "fallback_recipients": ["notify.backup"]}
     )
 
     result = await coordinator.async_test_notification()
 
-    assert result == {"alice": "ok", "bob": "HomeAssistantError: bob is down", "backup": "ok"}
-    expected = SentMessage("alice", "Calendar NeverMiss", "Test notification for Family.")
-    assert notify.to("alice") == [expected]
-    assert notify.to("backup") == [SentMessage("backup", "Calendar NeverMiss", "Test notification for Family.")]
+    assert result == {"notify.alice": "ok", "notify.bob": "HomeAssistantError: bob is down", "notify.backup": "ok"}
+    expected = SentMessage("notify.alice", "Calendar NeverMiss", "Test notification for Family.")
+    assert notify.to("notify.alice") == [expected]
+    assert notify.to("notify.backup") == [
+        SentMessage("notify.backup", "Calendar NeverMiss", "Test notification for Family.")
+    ]
     assert not coordinator.state.pending
 
 
@@ -1227,7 +1320,7 @@ async def test_shutdown_save_waits_for_a_running_pass_and_no_pass_starts_after(
     notify: FakeNotify,
 ) -> None:
     """The final save waits for the pass in progress, so it holds its result; nothing starts afterwards."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_EARLY)
     freezer.move_to(T_BEFORE)
     calendar.gate = asyncio.Event()
@@ -1359,12 +1452,12 @@ async def test_ignored_event_is_logged_with_its_title_start_and_kind(
     caplog.set_level(logging.INFO, logger=COORDINATOR_LOGGER)
     calendar.events = [EVENT, ALL_DAY_EVENT]
 
-    await setup_notifier(hass, freezer, T_EARLY, {**options, "recipients": ["alice", "bob"]})
+    await setup_notifier(hass, freezer, T_EARLY, {**options, "recipients": ["notify.alice", "notify.bob"]})
 
     (record,) = _ignored_logs(caplog)
     assert record.getMessage() == f'Ignored {kind} event "{title}" starting {start}'
-    assert "alice" not in caplog.text
-    assert "bob" not in caplog.text
+    assert "notify.alice" not in caplog.text
+    assert "notify.bob" not in caplog.text
 
 
 async def test_both_kinds_ignored_are_each_logged_once(
@@ -1492,17 +1585,17 @@ async def test_switching_a_kind_to_ignore_drops_its_queued_steps_and_notices_at_
 ) -> None:
     """The entry restarts with timed events ignored: the stored pending step and missed notice of the timed event go."""
     freezer.move_to(T_BEFORE)
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     entry, first = await setup_notifier(hass, freezer, T_BEFORE)
-    first.state.missed[(KEY, "o0", "alice")] = MissedNotice(
+    first.state.missed[(KEY, "o0", "notify.alice")] = MissedNotice(
         KEY,
         "o0",
-        "alice",
+        "notify.alice",
         EVENT,
         created_at=at(T_BEFORE),
         expire_at=at(T_BEFORE) + timedelta(hours=24),
         is_fallback=False,
-        missed_by=("alice",),
+        missed_by=("notify.alice",),
     )
     assert first.state.pending
 
@@ -1548,7 +1641,7 @@ async def _run_two_steps(
         "pending": list(coordinator.state.pending),
         "sent": [_data(event) for event in sent],
         "failed": [_data(event) for event in failed],
-        "messages": [(message.service, message.message) for message in notify.messages],
+        "messages": [(message.entity_id, message.message) for message in notify.messages],
         "last_scan_at": coordinator.state.last_scan_at,
         "last_read_ok": coordinator.data.last_read_ok,
         "update_ok": coordinator.last_update_success,
@@ -1567,7 +1660,7 @@ async def test_a_failing_ignored_logging_changes_nothing_of_the_pass(
 ) -> None:
     """The logging raising leaves the pass as it is: the steps are sent, the scan time moves, the read is good."""
     baseline = await _run_two_steps(hass, freezer, notify, None)
-    assert baseline["messages"] == [("alice", "before Meeting"), ("alice", "start Meeting")]
+    assert baseline["messages"] == [("notify.alice", "before Meeting"), ("notify.alice", "start Meeting")]
 
     broken = await _run_two_steps(hass, freezer, notify, target)
 
@@ -1665,18 +1758,20 @@ async def test_a_replaced_title_is_in_the_message_and_the_lone_title(
     """``{event_name}`` shows the replaced title in the text and in the title of a lone reminder."""
     await setup_notifier(hass, freezer, T_BEFORE, {**REPLACING, "title_text": "{calendar_name}: {event_name}"})
 
-    assert [(m.title, m.message) for m in notify.to("alice")] == [("Family: Appointment", "before Appointment")]
+    assert [(m.title, m.message) for m in notify.to("notify.alice")] == [("Family: Appointment", "before Appointment")]
 
 
 async def test_the_original_title_stays_in_the_events_the_sensors_and_the_queue(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """Bus events, last success, last error and the pending items identify the event by its original title."""
-    notify.failing["bob"] = "offline"
+    notify.failing["notify.bob"] = "offline"
     sent = record_events(hass, EVENT_SENT)
     failed = record_events(hass, EVENT_FAILED)
 
-    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {**REPLACING, "recipients": ["alice", "bob"]})
+    _, coordinator = await setup_notifier(
+        hass, freezer, T_BEFORE, {**REPLACING, "recipients": ["notify.alice", "notify.bob"]}
+    )
 
     assert [_data(event)["event_name"] for event in sent] == ["Meeting"]
     assert [_data(event)["event_name"] for event in failed] == ["Meeting"]
@@ -1685,19 +1780,19 @@ async def test_the_original_title_stays_in_the_events_the_sensors_and_the_queue(
     assert coordinator.data.last_error is not None
     assert coordinator.data.last_error.event_name == "Meeting"
     assert [item["event_name"] for item in coordinator.data.items] == ["Meeting"]
-    assert coordinator.state.pending[(KEY, "o-15", "bob")].event.summary == "Meeting"
-    assert [m.message for m in notify.to("alice")] == ["before Appointment"]
+    assert coordinator.state.pending[(KEY, "o-15", "notify.bob")].event.summary == "Meeting"
+    assert [m.message for m in notify.to("notify.alice")] == ["before Appointment"]
 
 
 async def test_a_replacement_applies_to_the_grouped_message_and_the_missed_notice(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """A grouped message lists the replaced title; so does the missed notice."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     coordinator = await run_to_missed(hass, freezer, {**REPLACING, "group": True})
 
     assert coordinator.state.missed
-    assert [m.message for m in notify.to("backup")] == ["missed Appointment by alice"]
+    assert [m.message for m in notify.to("notify.backup")] == ["missed Appointment by Alice"]
 
 
 @pytest.mark.parametrize(
@@ -1741,24 +1836,24 @@ async def test_a_hidden_event_does_not_hide_the_others(
 
     await setup_notifier(hass, freezer, T_BEFORE, {"hidden_words": ["meeting"]})
 
-    assert [m.message for m in notify.to("alice")] == ["before Dentist"]
+    assert [m.message for m in notify.to("notify.alice")] == ["before Dentist"]
 
 
 async def test_the_queue_of_an_event_that_becomes_hidden_is_dropped_at_the_reload(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """The stored pending step and missed notice of a newly hidden event are gone after the reload, without a trace."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     entry, first = await setup_notifier(hass, freezer, T_BEFORE)
-    first.state.missed[(KEY, "o0", "alice")] = MissedNotice(
+    first.state.missed[(KEY, "o0", "notify.alice")] = MissedNotice(
         KEY,
         "o0",
-        "alice",
+        "notify.alice",
         EVENT,
         created_at=at(T_BEFORE),
         expire_at=at(T_BEFORE) + timedelta(hours=24),
         is_fallback=False,
-        missed_by=("alice",),
+        missed_by=("notify.alice",),
     )
     assert first.state.pending
 
@@ -1783,7 +1878,7 @@ async def test_an_event_that_is_shown_again_is_sent_while_its_step_is_due(
 
     await _reload_with(hass, entry, hidden_words=[])
 
-    assert [m.message for m in notify.to("alice")] == ["before Meeting"]
+    assert [m.message for m in notify.to("notify.alice")] == ["before Meeting"]
 
 
 async def test_changing_the_replacements_and_reloading_does_not_send_a_sent_step_again(
@@ -1791,10 +1886,10 @@ async def test_changing_the_replacements_and_reloading_does_not_send_a_sent_step
 ) -> None:
     """A step already sent stays sent whatever the title is replaced with afterwards."""
     entry, _ = await setup_notifier(hass, freezer, T_BEFORE)
-    assert [m.message for m in notify.to("alice")] == ["before Meeting"]
+    assert [m.message for m in notify.to("notify.alice")] == ["before Meeting"]
 
     coordinator = await _reload_with(hass, entry, **REPLACING)
     await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
 
-    assert [m.message for m in notify.to("alice")] == ["before Meeting"]
-    assert coordinator.state.ledger[(KEY, "o-15", "alice")].outcome is Outcome.SENT
+    assert [m.message for m in notify.to("notify.alice")] == ["before Meeting"]
+    assert coordinator.state.ledger[(KEY, "o-15", "notify.alice")].outcome is Outcome.SENT
