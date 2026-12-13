@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Ajouter un notificateur",
-        "description": "Choisissez l'agenda à surveiller et les services notify qui reçoivent ses rappels. Les rappels, les textes et les délais ont des valeurs par défaut ; modifiez-les ensuite dans les options du notificateur.",
+        "description": "Choisissez l'agenda à surveiller et les entités de notification qui reçoivent ses rappels. Les rappels, les textes et les délais ont des valeurs par défaut ; modifiez-les ensuite dans les options du notificateur.",
         "data": {
           "calendar_entity": "Agenda",
           "recipients": "Destinataires",
@@ -11,8 +11,8 @@
         },
         "data_description": {
           "calendar_entity": "L'entité agenda dont les événements sont notifiés. Un notificateur par agenda.",
-          "recipients": "Services notify qui reçoivent les rappels. Choisissez-en un dans la liste, puis utilisez le bouton d'ajout pour le suivant. Seuls les services notify existants sont proposés.",
-          "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisis dans la liste comme les destinataires. Un service ne peut pas être à la fois destinataire et de secours."
+          "recipients": "Entités de notification qui reçoivent les rappels : la même liste que les cibles de l'action notify.send_message dans une automatisation. Choisissez-en une, puis ajoutez la suivante.",
+          "fallback_recipients": "Facultatif. Entités de notification prévenues immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisies comme les destinataires. Une entité ne peut pas être à la fois destinataire et de secours."
         }
       }
     },
@@ -22,7 +22,7 @@
     },
     "abort": {
       "already_configured": "Cet agenda a déjà un notificateur.",
-      "no_notify_services": "Aucun service notify n'est disponible. Configurez d'abord une intégration qui en fournit un (par exemple l'application mobile), puis ajoutez de nouveau le notificateur."
+      "no_notify_entities": "Aucune entité de notification n'existe. Configurez d'abord une intégration qui en fournit une (par exemple l'application mobile), puis ajoutez de nouveau le notificateur."
     }
   },
   "options": {
@@ -53,8 +53,8 @@
           "group": "Grouper les messages"
         },
         "data_description": {
-          "recipients": "Services notify qui reçoivent les rappels. Choisissez-en un dans la liste, puis utilisez le bouton d'ajout pour le suivant. La liste propose les services notify existants et ceux déjà enregistrés, même si leur service n'est pas disponible en ce moment.",
-          "fallback_recipients": "Facultatif. Services notify prévenus immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisis dans la liste comme les destinataires. Un service ne peut pas être à la fois destinataire et de secours.",
+          "recipients": "Entités de notification qui reçoivent les rappels : la même liste que les cibles de l'action notify.send_message dans une automatisation. Choisissez-en une, puis ajoutez la suivante. Une entité déjà enregistrée reste sélectionnée même si elle est absente en ce moment.",
+          "fallback_recipients": "Facultatif. Entités de notification prévenues immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisies comme les destinataires. Une entité ne peut pas être à la fois destinataire et de secours.",
           "expiry_minutes": "Durée pendant laquelle un rappel est réessayé chaque minute après son échéance. Écrivez une durée avec une unité, de 6min à 7j, par exemple 15min, 2h ou 1j. Un nombre seul est refusé.",
           "missed_enabled": "Envoyer un avis quand le début d'un événement n'a pas pu être notifié. Chaque type d'événement notifié doit alors avoir son « Rappel au début » (événements horaires) ou son « Rappel le jour même » (événements de journée entière) : cochez-le dans sa page de rappels avant d'activer cette option. Désactiver cette option supprime les avis en file d'attente et pas encore envoyés.",
           "missed_expiry_minutes": "Durée pendant laquelle un avis manqué est réessayé, écrite comme l'expiration, par exemple 12h ou 1j (un jour).",
@@ -123,7 +123,7 @@
       },
       "texts": {
         "title": "Textes",
-        "description": "Le titre et les textes globaux. Marqueurs : {markers}. Le texte de l'avis manqué peut aussi utiliser {missed_by}, le nom du service qui n'a pas pu être notifié.",
+        "description": "Le titre et les textes globaux. Marqueurs : {markers}. Le texte de l'avis manqué peut aussi utiliser {missed_by}, le nom de l'entité de notification qui n'a pas pu être notifiée.",
         "data": {
           "title_text": "Titre",
           "ongoing_text": "Texte d'un événement déjà commencé",
@@ -149,7 +149,7 @@
       },
       "test_result": {
         "title": "Résultat du test",
-        "description": "Test de « {reminder} » envoyé avec un événement fictif. Résultat par service :\n\n{results}\n\nok signifie que le service a accepté le message, pas qu'il est arrivé sur l'appareil.",
+        "description": "Test de « {reminder} » envoyé avec un événement fictif. Résultat par entité de notification :\n\n{results}\n\nok signifie que l'entité a accepté le message, pas qu'il est arrivé sur l'appareil.",
         "menu_options": {
           "test": "Tester un autre rappel",
           "init": "Retour au menu"
@@ -265,7 +265,7 @@
         },
         "recipient": {
           "name": "Destinataire",
-          "description": "Le service notify, sans le préfixe notify. Tous les destinataires si ce champ est vide."
+          "description": "L'entité de notification, par exemple notify.mobile_app_pixel. Tous les destinataires si ce champ est vide."
         }
       }
     },

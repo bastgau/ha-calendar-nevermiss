@@ -1,7 +1,7 @@
 """Harness of the tests that run a whole notifier in a Home Assistant instance.
 
 The calendar is a fake behind the integration's own reader (``coordinator.async_read_events``); the notify services are
-real services of the instance, registered by a fake that records what they receive and can be told to fail.
+real notify entities of the instance, added by a fake that records what they receive and can be told to fail.
 """
 
 import asyncio
@@ -17,14 +17,16 @@ from custom_components.calendar_nevermiss.store import STORAGE_MINOR_VERSION, ST
 from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
-from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
+from homeassistant.components.notify import DATA_COMPONENT as NOTIFY_DATA_COMPONENT, NotifyEntity, NotifyEntityFeature
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.setup import async_setup_component
 
 from .helpers import CALENDAR, TZ, at, make_event
 
 ENTRY_ID = "notifier_1"
 CALENDAR_NAME = "Family"
-NOTIFY_NAMES = ("alice", "bob", "carol", "backup")
+NOTIFY_NAMES = ("notify.alice", "notify.bob", "notify.carol", "notify.backup")
 
 # Europe/Paris is UTC+1 on this date: the event below runs from 08:00 to 09:00 UTC.
 START_UTC = "2027-03-10 08:00:00+00:00"
@@ -36,11 +38,10 @@ T_EARLY = "2027-03-10 07:30:00+00:00"
 T_BEFORE = "2027-03-10 07:50:00+00:00"
 T_START = "2027-03-10 08:00:30+00:00"
 NOTIFY_AT = at("2027-03-10 07:45:00+00:00")
-EXPIRE_AT = at("2027-03-10 08:15:00+00:00")
 
 # Texts that name their kind, so that a message tells which text was chosen.
 BASE_OPTIONS: dict[str, Any] = {
-    "recipients": ["alice"],
+    "recipients": ["notify.alice"],
     "reminders": [{"offset": -15, "text": "before {event_name}"}, {"offset": 0, "text": "start {event_name}"}],
     "all_day_reminders": [{"days": 1, "text": "tomorrow {event_name}"}, {"days": 0, "text": "today {event_name}"}],
     "title_text": "{calendar_name}",
@@ -52,35 +53,75 @@ BASE_OPTIONS: dict[str, Any] = {
 
 @dataclass(slots=True)
 class SentMessage:
-    """One call of a notify service: the bare service name, the title and the message it received."""
+    """One message a notify entity received: its entity id, the title (``None`` when dropped) and the message."""
 
-    service: str
-    title: str
+    entity_id: str
+    title: str | None
     message: str
+
+
+class FakeNotifyEntity(NotifyEntity):
+    """A notify entity that records what it receives and fails when its fake says so."""
+
+    _attr_should_poll = False
+
+    def __init__(self, fake: "FakeNotify", entity_id: str, name: str, features: NotifyEntityFeature) -> None:
+        """Create the entity ``entity_id`` with the friendly name ``name`` for a fake that records and fails."""
+        self._fake = fake
+        self.entity_id = entity_id
+        self._attr_name = name
+        self._attr_supported_features = features
+
+    async def async_send_message(self, message: str, title: str | None = None) -> None:
+        """Record the message like Home Assistant hands it over (the title only with the title feature), or fail."""
+        if self.entity_id in self._fake.failing:
+            raise HomeAssistantError(self._fake.failing[self.entity_id])
+        if not self.supported_features & NotifyEntityFeature.TITLE:
+            title = None
+        self._fake.messages.append(SentMessage(self.entity_id, title, message))
 
 
 @dataclass(slots=True)
 class FakeNotify:
-    """The notify services of the tests: ``messages`` records every call, ``failing`` maps a service to its error."""
+    """The notify entities of the tests: ``messages`` records every message, ``failing`` maps an entity id to its error.
+
+    The entities are real ``NotifyEntity`` objects of the ``notify`` component, so a send goes through the real
+    ``notify.send_message`` entity service (including its silent skip of a missing or unavailable target).
+    """
 
     messages: list[SentMessage] = field(default_factory=list[SentMessage])
     failing: dict[str, str] = field(default_factory=dict[str, str])
+    entities: dict[str, FakeNotifyEntity] = field(default_factory=dict[str, FakeNotifyEntity])
 
-    def register(self, hass: HomeAssistant, names: tuple[str, ...] = NOTIFY_NAMES) -> None:
-        """Register ``notify.<name>`` for each name."""
+    async def register(
+        self,
+        hass: HomeAssistant,
+        ids: tuple[str, ...] = NOTIFY_NAMES,
+        features: NotifyEntityFeature = NotifyEntityFeature.TITLE,
+    ) -> None:
+        """Add a notify entity for each id; its friendly name is the capitalised object id (``Alice``)."""
+        assert await async_setup_component(hass, "notify", {})
+        entities = [
+            FakeNotifyEntity(self, entity_id, entity_id.split(".", 1)[1].capitalize(), features) for entity_id in ids
+        ]
+        await hass.data[NOTIFY_DATA_COMPONENT].async_add_entities(entities)
+        self.entities.update((entity.entity_id, entity) for entity in entities)
 
-        async def handler(call: ServiceCall) -> None:
-            """Record the call, or fail if the service is told to."""
-            if call.service in self.failing:
-                raise HomeAssistantError(self.failing[call.service])
-            self.messages.append(SentMessage(call.service, call.data["title"], call.data["message"]))
+    def to(self, entity_id: str) -> list[SentMessage]:
+        """Return the messages an entity received."""
+        return [message for message in self.messages if message.entity_id == entity_id]
 
-        for name in names:
-            hass.services.async_register("notify", name, handler)
+    def set_available(self, entity_id: str, *, available: bool) -> None:
+        """Make an entity available or not and write its state."""
+        entity = self.entities[entity_id]
+        entity._attr_available = available  # pylint: disable=protected-access
+        entity.async_write_ha_state()
 
-    def to(self, service: str) -> list[SentMessage]:
-        """Return the messages a service received."""
-        return [message for message in self.messages if message.service == service]
+    def rename(self, entity_id: str, name: str) -> None:
+        """Change the friendly name of an entity and write its state."""
+        entity = self.entities[entity_id]
+        entity._attr_name = name  # pylint: disable=protected-access
+        entity.async_write_ha_state()
 
 
 @dataclass(slots=True)
@@ -169,7 +210,7 @@ async def run_to_missed(
     The services that fail must be set by the caller beforehand: the start step is delivered or not, then expires
     at 08:06.
     """
-    merged = {"expiry_minutes": 6, "fallback_recipients": ["backup"], **(options or {})}
+    merged = {"expiry_minutes": 6, "fallback_recipients": ["notify.backup"], **(options or {})}
     _, coordinator = await setup_notifier(hass, freezer, T_START, merged)
     await run_minutes(hass, freezer, at("2027-03-10 08:01:00+00:00"), 6)
     return coordinator

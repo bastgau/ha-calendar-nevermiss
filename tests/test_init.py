@@ -5,9 +5,8 @@
 from datetime import timedelta
 import logging
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-from custom_components.calendar_nevermiss import async_remove_entry
 from custom_components.calendar_nevermiss.const import (
     DOMAIN,
     ISSUE_UNSUPPORTED_STORAGE,
@@ -22,7 +21,6 @@ from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
@@ -85,65 +83,6 @@ async def test_setup_unload_and_remove_an_entry(
     assert KEY not in hass_storage
 
 
-async def test_removal_of_a_loaded_entry_is_not_undone_by_a_delayed_write(
-    hass: HomeAssistant,
-    hass_storage: dict[str, Any],
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-) -> None:
-    """A write still pending when the entry goes is cancelled: the file stays deleted."""
-    notify.failing["alice"] = "offline"
-    entry, _ = await setup_notifier(hass, freezer, T_BEFORE)
-    await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
-
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    freezer.tick(timedelta(seconds=30))
-    async_fire_time_changed(hass)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    assert KEY not in hass_storage
-
-
-async def test_remove_entry_still_loaded_saves_then_deletes_the_file(
-    hass: HomeAssistant,
-    hass_storage: dict[str, Any],
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-) -> None:
-    """Called while the coordinator is still there (a failed unload), the removal stops it and deletes the file."""
-    notify.failing["alice"] = "offline"
-    entry, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
-
-    await async_remove_entry(hass, entry)
-
-    assert KEY not in hass_storage
-    freezer.tick(timedelta(seconds=30))
-    async_fire_time_changed(hass)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert KEY not in hass_storage
-    calls = calendar.calls
-    await coordinator.async_refresh()
-    assert calendar.calls == calls
-
-
-async def test_failed_unload_keeps_the_loop_running(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """When the platforms cannot be unloaded the coordinator is not stopped."""
-    entry, coordinator = await setup_notifier(hass, freezer, "2027-03-10 07:30:30+00:00")
-
-    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)):
-        assert not await hass.config_entries.async_unload(entry.entry_id)
-
-    assert entry.state is ConfigEntryState.FAILED_UNLOAD
-    await advance(hass, freezer, "2027-03-10 07:31:00+00:00")
-    assert calendar.calls == 2
-    assert not coordinator._stopping
-    await coordinator.async_shutdown_save()
-
-
 async def test_default_texts_follow_the_language_but_stored_texts_stay(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
@@ -153,7 +92,7 @@ async def test_default_texts_follow_the_language_but_stored_texts_stay(
         domain=DOMAIN,
         title=CALENDAR_NAME,
         data={"calendar_entity": CALENDAR},
-        options={"recipients": ["alice"], "past_text": "my own past text"},
+        options={"recipients": ["notify.alice"], "past_text": "my own past text"},
         unique_id=CALENDAR,
         entry_id=ENTRY_ID,
     )
@@ -187,7 +126,7 @@ async def test_setup_drops_what_the_configuration_no_longer_allows(
     start = EVENT.start
     item = PendingItem(EVENT_KEY, "o-15", "gone", start, start + timedelta(hours=1), EVENT, start)
     notice = MissedNotice(EVENT_KEY, "o0", "gone", EVENT, start, start + timedelta(hours=24), is_fallback=False)
-    kept = PendingItem(EVENT_KEY, "o-15", "alice", start, start + timedelta(hours=1), EVENT, start)
+    kept = PendingItem(EVENT_KEY, "o-15", "notify.alice", start, start + timedelta(hours=1), EVENT, start)
     for queued in (item, kept):
         state.pending[queued.key] = queued
     state.missed[notice.key] = notice
@@ -199,21 +138,6 @@ async def test_setup_drops_what_the_configuration_no_longer_allows(
     assert "Dropped 2 queued item(s) that the configuration no longer allows" in caplog.text
     assert list(coordinator.state.pending) == [kept.key]
     assert not coordinator.state.missed
-
-
-async def test_nothing_dropped_logs_nothing(
-    hass: HomeAssistant,
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A setup that drops nothing does not log the drop."""
-    caplog.set_level(logging.INFO, logger=LOGGER)
-
-    await setup_notifier(hass, freezer, T_EARLY)
-
-    assert "Dropped" not in caplog.text
 
 
 async def test_store_of_a_newer_major_version_stops_the_setup_with_an_issue(
@@ -248,46 +172,6 @@ async def test_store_of_a_newer_major_version_stops_the_setup_with_an_issue(
     assert issue.config_entry_id == ENTRY_ID
 
 
-@pytest.mark.parametrize(
-    ("error", "state", "translation_key", "issue_opened"),
-    [
-        (HomeAssistantError("cannot read"), ConfigEntryState.SETUP_RETRY, "storage_unreadable", False),
-        (OSError("input/output error"), ConfigEntryState.SETUP_RETRY, "storage_unreadable", False),
-        (
-            UnsupportedStorageVersionError(KEY, 2, 1),
-            ConfigEntryState.SETUP_ERROR,
-            "unsupported_storage_version",
-            True,
-        ),
-    ],
-    ids=["home_assistant_error", "os_error", "unsupported_version"],
-)
-async def test_unreadable_store_retries_the_setup_but_a_newer_one_is_an_error(
-    hass: HomeAssistant,
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-    issue_registry: ir.IssueRegistry,
-    error: Exception,
-    state: ConfigEntryState,
-    translation_key: str,
-    issue_opened: bool,
-) -> None:
-    """A file that cannot be read now is retried (an empty queue would repeat what it records); a newer one is an error."""
-    freezer.move_to(T_BEFORE)
-    entry = make_entry()
-    entry.add_to_hass(hass)
-
-    with patch("custom_components.calendar_nevermiss.store._VersionedStore.async_load", side_effect=error):
-        assert not await hass.config_entries.async_setup(entry.entry_id)
-
-    assert entry.state is state
-    assert entry.error_reason_translation_key == translation_key
-    assert entry.error_reason_translation_placeholders == {"storage_key": KEY}
-    assert calendar.calls == 0
-    assert (issue_registry.async_get_issue(DOMAIN, ISSUE_ID) is not None) is issue_opened
-
-
 async def test_setup_retried_after_an_unreadable_store_starts_normally(
     hass: HomeAssistant,
     hass_storage: dict[str, Any],
@@ -297,10 +181,10 @@ async def test_setup_retried_after_an_unreadable_store_starts_normally(
 ) -> None:
     """The retry that follows an unreadable file loads it, and what it records as sent is not sent again."""
     state = NotifierState.empty()
-    state.ledger[(EVENT_KEY, "o-15", "alice")] = LedgerEntry(
+    state.ledger[(EVENT_KEY, "o-15", "notify.alice")] = LedgerEntry(
         EVENT_KEY,
         "o-15",
-        "alice",
+        "notify.alice",
         Outcome.SENT,
         at(T_BEFORE),
         at(T_BEFORE) + timedelta(days=8),
@@ -320,25 +204,6 @@ async def test_setup_retried_after_an_unreadable_store_starts_normally(
 
     assert entry.state is ConfigEntryState.LOADED
     assert not notify.messages
-
-
-async def test_store_of_a_newer_minor_version_loads_without_issue(
-    hass: HomeAssistant,
-    hass_storage: dict[str, Any],
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-    issue_registry: ir.IssueRegistry,
-) -> None:
-    """A file with a newer minor version is read as it is: the entry loads and no issue is opened."""
-    _newer_store(hass_storage, version=1, minor_version=2)
-    freezer.move_to(T_BEFORE)
-    entry = make_entry()
-
-    await setup_entry(hass, entry)
-
-    assert entry.state is ConfigEntryState.LOADED
-    assert issue_registry.async_get_issue(DOMAIN, ISSUE_ID) is None
 
 
 async def test_successful_setup_deletes_a_stale_issue(

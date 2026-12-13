@@ -25,9 +25,11 @@ resend:
         text:
     recipient:
       required: false
-      example: "mobile_app_pixel"
+      example: "notify.mobile_app_pixel"
       selector:
-        text:
+        entity:
+          filter:
+            domain: notify
 
 clear_queue:
   fields:

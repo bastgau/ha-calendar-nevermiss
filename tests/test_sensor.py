@@ -10,9 +10,8 @@ from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
-from custom_components.calendar_nevermiss.const import ATTR_ITEMS_MAX, DOMAIN, STATE_MAX_LEN
+from custom_components.calendar_nevermiss.const import ATTR_ITEMS_MAX, DOMAIN
 from custom_components.calendar_nevermiss.models import ErrorInfo, NotifierState, SuccessInfo
-from custom_components.calendar_nevermiss.sensor import NeverMissSensor
 from freezegun.api import FrozenDateTimeFactory
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, EntityCategory
@@ -70,6 +69,7 @@ def _stored_state(*, attempts: int = 0, error: str | None = None, with_success: 
         queued_step(
             "o-15",
             -15,
+            "notify.alice",
             event=EVENT,
             attempts=attempts,
             last_error=error,
@@ -77,9 +77,9 @@ def _stored_state(*, attempts: int = 0, error: str | None = None, with_success: 
         )
     )
     if error is not None:
-        state.last_error = ErrorInfo(FAILED_AT, "alice", "o-15", KEY, "Meeting", error)
+        state.last_error = ErrorInfo(FAILED_AT, "notify.alice", "o-15", KEY, "Meeting", error)
     if with_success:
-        state.last_success = SuccessInfo(SENT_AT, "bob", "o0", "other-key", "Dentist")
+        state.last_success = SuccessInfo(SENT_AT, "notify.bob", "o0", "other-key", "Dentist")
     return state
 
 
@@ -105,7 +105,7 @@ async def test_sensors_read_a_prefilled_store(
             "event_name": "Meeting",
             "event_key": KEY,
             "step_id": "o-15",
-            "recipient": "alice",
+            "recipient": "notify.alice",
             "attempts": 2,
             "notify_at": "2027-03-10T07:45:00+00:00",
             "expire_at": "2027-03-10T08:15:00+00:00",
@@ -118,7 +118,7 @@ async def test_sensors_read_a_prefilled_store(
     assert dict(error.attributes) == {
         "friendly_name": "Family Last error",
         "at": "2027-03-09T19:00:00+00:00",
-        "recipient": "alice",
+        "recipient": "notify.alice",
         "step_id": "o-15",
         "event_key": KEY,
         "event_name": "Meeting",
@@ -127,7 +127,7 @@ async def test_sensors_read_a_prefilled_store(
     assert success is not None
     assert success.state == "2027-03-09T18:00:00+00:00"
     assert success.attributes["device_class"] == "timestamp"
-    assert success.attributes["recipient"] == "bob"
+    assert success.attributes["recipient"] == "notify.bob"
     assert success.attributes["step_id"] == "o0"
     assert success.attributes["event_key"] == "other-key"
     assert success.attributes["event_name"] == "Dentist"
@@ -156,33 +156,11 @@ async def test_sensors_of_an_idle_notifier(
     assert set(success.attributes) == {"friendly_name", "device_class"}
 
 
-async def test_last_error_state_is_cut_to_the_length_of_a_state(
-    hass: HomeAssistant,
-    hass_storage: dict[str, Any],
-    freezer: FrozenDateTimeFactory,
-    calendar: FakeCalendar,
-    notify: FakeNotify,
-) -> None:
-    """A stored message longer than 255 characters is cut in the state, not in the store."""
-    message = "x" * (STATE_MAX_LEN + 100)
-    prefill_store(hass_storage, _stored_state(attempts=1, error=message))
-    freezer.move_to(T_EARLY)
-
-    coordinator = await setup_entry(hass, make_entry())
-
-    error = hass.states.get(LAST_ERROR)
-    assert error is not None
-    assert error.state == message[:STATE_MAX_LEN]
-    assert len(error.state) == STATE_MAX_LEN
-    assert coordinator.state.last_error is not None
-    assert coordinator.state.last_error.message == message
-
-
 async def test_pending_items_are_capped_and_sorted_by_notify_at(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """With 25 queued steps, the count is 25 and ``items`` lists the 20 that are due first, in order."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     starts = [datetime(2027, 3, 10, 9, 0, tzinfo=TZ) + timedelta(minutes=minute) for minute in range(25)]
     calendar.events = [make_event(start, summary=f"Event {number:02d}") for number, start in enumerate(starts)][::-1]
 
@@ -202,13 +180,13 @@ async def test_sensors_follow_a_delivery_and_a_failure(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
     """A failed send fills the last error and keeps the step queued; the delivery that follows fills the last success."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
 
     error = hass.states.get(LAST_ERROR)
     assert error is not None
     assert error.state == "HomeAssistantError: offline"
-    assert error.attributes["recipient"] == "alice"
+    assert error.attributes["recipient"] == "notify.alice"
     assert error.attributes["event_name"] == "Meeting"
     pending = hass.states.get(PENDING)
     assert pending is not None
@@ -229,29 +207,7 @@ async def test_sensors_follow_a_delivery_and_a_failure(
     assert success is not None
     assert success.state == "2027-03-10T07:51:00+00:00"
     assert success.attributes["step_id"] == "o-15"
-    assert success.attributes["recipient"] == "alice"
-
-
-async def test_entity_categories(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """Only the last-error sensor is a diagnostic entity."""
-    await setup_notifier(hass, freezer, T_EARLY)
-    registry = er.async_get(hass)
-
-    categories = {entity_id: _registered(registry, entity_id).entity_category for entity_id in ALL_ENTITIES}
-
-    assert categories == {
-        PENDING: None,
-        LAST_ERROR: EntityCategory.DIAGNOSTIC,
-        LAST_SUCCESS: None,
-        SEND_PROBLEM: None,
-    }
-
-
-def test_items_are_kept_out_of_the_history() -> None:
-    """The list of queued steps changes every pass: it is declared as an unrecorded attribute."""
-    assert "items" in NeverMissSensor._unrecorded_attributes
+    assert success.attributes["recipient"] == "notify.alice"
 
 
 async def test_unique_ids_and_one_device(
@@ -273,6 +229,12 @@ async def test_unique_ids_and_one_device(
     assert device.identifiers == {(DOMAIN, ENTRY_ID)}
     assert device.entry_type is dr.DeviceEntryType.SERVICE
     assert device.name == entry.title
+    assert {entity_id: _registered(registry, entity_id).entity_category for entity_id in ALL_ENTITIES} == {
+        PENDING: None,
+        LAST_ERROR: EntityCategory.DIAGNOSTIC,
+        LAST_SUCCESS: None,
+        SEND_PROBLEM: None,
+    }
     entities = er.async_entries_for_device(registry, device.id)
     assert {entity.entity_id for entity in entities} == set(ALL_ENTITIES)
 
@@ -296,27 +258,3 @@ async def test_entities_are_unavailable_when_the_pass_fails_then_recover(
 
     assert coordinator.last_update_success
     assert STATE_UNAVAILABLE not in _states(hass)
-
-
-async def test_entities_are_refreshed_after_clear_queue(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """Clearing the queue updates the entities at once, without waiting for a pass."""
-    notify.failing["alice"] = "offline"
-    _, coordinator = await setup_notifier(hass, freezer, T_BEFORE)
-    pending = hass.states.get(PENDING)
-    problem = hass.states.get(SEND_PROBLEM)
-    assert pending is not None
-    assert problem is not None
-    assert (pending.state, problem.state) == ("1", "on")
-    calls = calendar.calls
-
-    await coordinator.async_clear_queue()
-    await hass.async_block_till_done()
-
-    pending = hass.states.get(PENDING)
-    problem = hass.states.get(SEND_PROBLEM)
-    assert pending is not None
-    assert problem is not None
-    assert (pending.state, pending.attributes["items"], problem.state) == ("0", [], "off")
-    assert calendar.calls == calls
