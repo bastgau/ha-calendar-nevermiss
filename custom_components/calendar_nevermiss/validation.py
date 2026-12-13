@@ -57,7 +57,7 @@ from .const import (
     TEXT_MAX_LEN,
     KindMode,
 )
-from .models import AllDayRule, ReminderRule, service_names
+from .models import AllDayRule, ReminderRule, recipient_ids
 from .templates import KNOWN_MARKERS, MISSED_MARKERS, TemplateError, truncate, validate_template
 from .titles import compile_pattern, hidden_words, replacement_list
 
@@ -694,8 +694,8 @@ def validate_general(user_input: Mapping[str, Any]) -> list[FieldError]:
 
     """
     errors: list[FieldError] = []
-    recipients = service_names(user_input.get(CONF_RECIPIENTS))
-    fallback = service_names(user_input.get(CONF_FALLBACK_RECIPIENTS))
+    recipients = recipient_ids(user_input.get(CONF_RECIPIENTS))
+    fallback = recipient_ids(user_input.get(CONF_FALLBACK_RECIPIENTS))
     if not recipients:
         errors.append(FieldError(CONF_RECIPIENTS, ERROR_NO_RECIPIENTS))
     errors.extend(

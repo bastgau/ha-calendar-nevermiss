@@ -346,17 +346,18 @@ def _parse_rules(raw: Any, default: list[dict[str, Any]], key: str, text_default
     return rules
 
 
-def service_names(raw: Any) -> list[str]:
-    """Return a list of notify service names as chosen in the forms or stored.
+def recipient_ids(raw: Any) -> list[str]:
+    """Return a list of recipients (notify entity ids) as chosen in the forms or stored.
 
-    The names are kept as they are (they come from a selection list of existing services); items that are not a
-    non-empty string are dropped, and so are duplicates, keeping the first occurrence and the order.
+    The ids are kept as they are (they come from an entity selector; the sender reports anything that is not a notify
+    entity); items that are not a non-empty string are dropped, and so are duplicates, keeping the first occurrence
+    and the order.
 
     Args:
         raw (Any): The value of the field or of the stored option.
 
     Returns:
-        list[str]: The names; empty when the value is absent or not a list.
+        list[str]: The entity ids; empty when the value is absent or not a list.
 
     """
     if not isinstance(raw, list | tuple):
@@ -365,16 +366,16 @@ def service_names(raw: Any) -> list[str]:
 
 
 def _as_names(raw: Any) -> tuple[str, ...]:
-    """Return a stored list of service names as a tuple.
+    """Return a stored list of recipients as a tuple.
 
     Args:
         raw (Any): The stored option.
 
     Returns:
-        tuple[str, ...]: The names (see ``service_names``), empty when the option is absent or malformed.
+        tuple[str, ...]: The entity ids (see ``recipient_ids``), empty when the option is absent or malformed.
 
     """
-    return tuple(service_names(raw))
+    return tuple(recipient_ids(raw))
 
 
 def _as_minutes(raw: Any, default: int) -> int:
@@ -466,8 +467,8 @@ class NotifierConfig:  # pylint: disable=too-many-instance-attributes
 
     Attributes:
         calendar_entity_id (str): The calendar entity to read.
-        recipients (tuple[str, ...]): Bare notify service names, e.g. ``mobile_app_pixel``.
-        fallback_recipients (tuple[str, ...]): Services that receive the "missed" notices at once.
+        recipients (tuple[str, ...]): Notify entity ids, e.g. ``notify.mobile_app_pixel``.
+        fallback_recipients (tuple[str, ...]): Notify entities that receive the "missed" notices at once.
         reminders (tuple[ReminderRule, ...]): The reminders of timed events.
         timed_mode (KindMode): Whether timed events are notified or ignored.
         timed_ignored_log (bool): Whether an ignored timed event is logged when it is detected.
@@ -978,7 +979,7 @@ class PendingItem:  # pylint: disable=too-many-instance-attributes
     Attributes:
         event_key (str): Key of the event.
         step_id (str): Identifier of the step.
-        recipient (str): The notify service to send to.
+        recipient (str): The notify entity to send to.
         notify_at (datetime): When the step became due.
         expire_at (datetime): When the item stops being sent.
         event (CalendarEventData): Copy of the event, refreshed on each successful read.
@@ -1018,7 +1019,7 @@ class MissedNotice:  # pylint: disable=too-many-instance-attributes
     Attributes:
         event_key (str): Key of the event.
         step_id (str): The start step that expired (``o0`` or ``d0``).
-        recipient (str): The notify service to send to.
+        recipient (str): The notify entity to send to.
         event (CalendarEventData): The event.
         created_at (datetime): When the notice was created.
         expire_at (datetime): When the notice stops being sent: ``created_at`` plus the missed expiry.
@@ -1060,7 +1061,7 @@ class LedgerEntry:
     Attributes:
         event_key (str): Key of the event.
         step_id (str): Identifier of the step.
-        recipient (str): The notify service.
+        recipient (str): The notify entity.
         outcome (Outcome): How the step ended.
         at (datetime): When it ended.
         purge_after (datetime): When the entry can be forgotten: the step's ``expire_at`` plus the retention.
@@ -1091,7 +1092,7 @@ class ErrorInfo:
 
     Attributes:
         at (datetime): When it failed.
-        recipient (str): The notify service.
+        recipient (str): The notify entity.
         step_id (str): Identifier of the step.
         event_key (str): Key of the event.
         event_name (str): Title of the event.
@@ -1113,7 +1114,7 @@ class SuccessInfo:
 
     Attributes:
         at (datetime): When it was sent.
-        recipient (str): The notify service.
+        recipient (str): The notify entity.
         step_id (str): Identifier of the step.
         event_key (str): Key of the event.
         event_name (str): Title of the event.

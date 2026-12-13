@@ -70,7 +70,7 @@ class Transition:  # pylint: disable=too-many-instance-attributes
         kind (TransitionKind): What happened.
         event_key (str): Key of the event.
         step_id (str): Identifier of the step.
-        recipient (str): The notify service concerned.
+        recipient (str): The notify entity concerned.
         event_name (str): Title of the event.
         is_notice (bool): True when the item is a "missed" notice rather than a step.
         attempts (int): For ``SENT`` and ``FAILED``, the number of attempts made including this one.
@@ -103,7 +103,7 @@ class Delivery:
     """One message to send to one recipient.
 
     Attributes:
-        recipient (str): The notify service to send to.
+        recipient (str): The notify entity to send to.
         step_keys (tuple[ItemKey, ...]): The pending items it carries, ordered by ``notify_at``.
         notice_keys (tuple[ItemKey, ...]): The "missed" notices it carries.
 
@@ -275,7 +275,7 @@ def _create_notices(
         """Queue a notice for a recipient.
 
         Args:
-            target (str): The notify service to send to.
+            target (str): The notify entity to send to.
             is_fallback (bool): True when ``target`` is a fallback recipient.
 
         """
