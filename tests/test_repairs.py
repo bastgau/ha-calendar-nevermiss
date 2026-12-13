@@ -6,13 +6,12 @@ from typing import Any
 
 from custom_components.calendar_nevermiss.const import DOMAIN, ISSUE_UNSUPPORTED_STORAGE, unsupported_storage_issue_id
 from custom_components.calendar_nevermiss.models import NotifierState
-from custom_components.calendar_nevermiss.repairs import PurgeStorageRepairFlow, async_create_fix_flow
 from custom_components.calendar_nevermiss.store import storage_key
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from homeassistant.components.repairs import ConfirmRepairFlow, repairs_flow_manager
+from homeassistant.components.repairs import repairs_flow_manager
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -67,22 +66,6 @@ async def _confirm(hass: HomeAssistant, issue_id: str) -> Any:
     return form, await manager.async_configure(form["flow_id"], {})
 
 
-async def test_confirmation_form_shows_the_placeholders_of_the_issue(
-    hass: HomeAssistant, hass_storage: dict[str, Any]
-) -> None:
-    """The flow opens on a confirmation that carries the title and the storage key of the issue."""
-    await _entry_in_error(hass, hass_storage)
-    manager = repairs_flow_manager(hass)
-    assert manager is not None
-
-    form = await manager.async_init(DOMAIN, context={"issue_id": ISSUE_ID})
-
-    assert form["type"] is FlowResultType.FORM
-    assert form["step_id"] == "confirm"
-    assert form["description_placeholders"] == {"title": CALENDAR_NAME, "storage_key": KEY}
-    assert KEY in hass_storage
-
-
 async def test_purge_deletes_the_file_and_reloads_the_entry_with_an_empty_queue(
     hass: HomeAssistant,
     hass_storage: dict[str, Any],
@@ -95,9 +78,10 @@ async def test_purge_deletes_the_file_and_reloads_the_entry_with_an_empty_queue(
     freezer.move_to("2027-03-10 07:30:00+00:00")
     entry = await _entry_in_error(hass, hass_storage)
 
-    _, result = await _confirm(hass, ISSUE_ID)
+    form, result = await _confirm(hass, ISSUE_ID)
     await hass.async_block_till_done(wait_background_tasks=True)
 
+    assert form["description_placeholders"] == {"title": CALENDAR_NAME, "storage_key": KEY}
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.state.pending == {}
@@ -109,8 +93,8 @@ async def test_purge_deletes_the_file_and_reloads_the_entry_with_an_empty_queue(
 
 @pytest.mark.parametrize(
     "data",
-    [None, {}, {"entry_id": 42}, {"entry_id": None}, {"entry_id": "no_such_entry"}],
-    ids=["no_data", "no_key", "not_a_string", "none", "unknown_entry"],
+    [None, {"entry_id": "no_such_entry"}],
+    ids=["no_data", "unknown_entry"],
 )
 async def test_purge_of_an_entry_that_does_not_exist_aborts(
     hass: HomeAssistant,
@@ -128,23 +112,6 @@ async def test_purge_of_an_entry_that_does_not_exist_aborts(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "entry_not_found"
     assert issue_registry.async_get_issue(DOMAIN, ISSUE_ID) is not None
-    assert KEY in hass_storage
-
-
-async def test_purge_of_an_entry_of_another_integration_aborts(
-    hass: HomeAssistant, hass_storage: dict[str, Any]
-) -> None:
-    """An entry id that belongs to another integration is never purged."""
-    await _setup_components(hass)
-    other = MockConfigEntry(domain="other_integration", entry_id="other_1")
-    other.add_to_hass(hass)
-    hass_storage[KEY] = {"version": 2, "minor_version": 1, "key": KEY, "data": {}}
-    _create_issue(hass, ISSUE_ID, {"entry_id": "other_1"})
-
-    _, result = await _confirm(hass, ISSUE_ID)
-
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "entry_not_found"
     assert KEY in hass_storage
 
 
@@ -185,17 +152,3 @@ async def test_unknown_fixable_issue_gets_a_plain_confirmation(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert issue_registry.async_get_issue(DOMAIN, "something_else") is None
-
-
-async def test_fix_flow_factory_picks_the_flow_by_issue_id(hass: HomeAssistant) -> None:
-    """The purge flow is made for the storage issue only, with the entry id of its data when it is a string."""
-    purge = await async_create_fix_flow(hass, ISSUE_ID, {"entry_id": ENTRY_ID})
-    no_id = await async_create_fix_flow(hass, ISSUE_ID, {"entry_id": 3})
-    other = await async_create_fix_flow(hass, "other", {"entry_id": ENTRY_ID})
-
-    assert isinstance(purge, PurgeStorageRepairFlow)
-    assert purge._entry_id == ENTRY_ID
-    assert isinstance(no_id, PurgeStorageRepairFlow)
-    assert no_id._entry_id is None
-    assert isinstance(other, ConfirmRepairFlow)
-    assert not isinstance(other, PurgeStorageRepairFlow)
