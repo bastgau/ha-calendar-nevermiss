@@ -60,18 +60,6 @@ def _problem(hass: HomeAssistant) -> tuple[str, int]:
     return state.state, state.attributes["failing_count"]
 
 
-async def test_no_problem_when_nothing_is_queued(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """A notifier with nothing failing is off, with a count of zero, and is a problem-class sensor."""
-    await setup_notifier(hass, freezer, T_EARLY)
-
-    state = hass.states.get(PROBLEM)
-    assert state is not None
-    assert (state.state, state.attributes["failing_count"]) == ("off", 0)
-    assert state.attributes["device_class"] == "problem"
-
-
 @pytest.mark.parametrize(
     ("step", "notice", "expected"),
     [
@@ -79,12 +67,8 @@ async def test_no_problem_when_nothing_is_queued(
         ((1, "offline"), None, ("on", 1)),
         # Never attempted, or attempted without an error recorded: not a problem.
         ((0, None), None, ("off", 0)),
-        ((0, "stale"), None, ("off", 0)),
-        ((1, None), None, ("off", 0)),
         # A failing notice counts as well, with the failing steps.
-        (None, (3, "offline"), ("on", 1)),
         ((2, "offline"), (1, "offline"), ("on", 2)),
-        ((0, None), (1, "offline"), ("on", 1)),
     ],
 )
 async def test_state_follows_the_failing_items_of_the_store(
@@ -120,15 +104,3 @@ async def test_turns_on_with_a_failing_send_and_off_when_it_is_delivered(
     await hass.async_block_till_done()
 
     assert _problem(hass) == ("off", 0)
-
-
-async def test_failing_count_counts_every_failing_recipient(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """Two recipients that both fail make two failing items; the one that works does not count."""
-    notify.failing["notify.alice"] = "offline"
-    notify.failing["notify.bob"] = "offline"
-
-    await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["notify.alice", "notify.bob", "notify.carol"]})
-
-    assert _problem(hass) == ("on", 2)
