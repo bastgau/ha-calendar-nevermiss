@@ -24,13 +24,11 @@ from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import config_validation as cv
-from homeassistant.setup import async_setup_component
 
 from .ha_helpers import (
     BASE_OPTIONS,
     ENTRY_ID,
     EVENT,
-    NOTIFY_NAMES,
     T_BEFORE,
     T_EARLY,
     FakeCalendar,
@@ -45,7 +43,7 @@ from .ha_helpers import (
 from .helpers import CALENDAR, DEFAULT_TEXTS, all_day_items, load_common, timed_items
 
 GENERAL: dict[str, Any] = {
-    "recipients": ["alice"],
+    "recipients": ["notify.alice"],
     "expiry_minutes": "30min",
     "missed_enabled": True,
     "missed_expiry_minutes": "1d",
@@ -209,15 +207,15 @@ async def test_user_step_creates_the_entry(
         result["flow_id"],
         {
             "calendar_entity": CALENDAR,
-            "recipients": ["alice", "bob"],
-            "fallback_recipients": ["backup"],
+            "recipients": ["notify.alice", "notify.bob"],
+            "fallback_recipients": ["notify.backup"],
         },
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == title
     assert result["data"] == {"calendar_entity": CALENDAR}
-    assert result["options"] == {"recipients": ["alice", "bob"], "fallback_recipients": ["backup"]}
+    assert result["options"] == {"recipients": ["notify.alice", "notify.bob"], "fallback_recipients": ["notify.backup"]}
     (entry,) = hass.config_entries.async_entries(DOMAIN)
     assert entry.unique_id == CALENDAR
     assert entry.state is ConfigEntryState.LOADED
@@ -230,10 +228,10 @@ async def test_user_step_without_fallback_stores_an_empty_list(
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
 
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"calendar_entity": CALENDAR, "recipients": ["alice"]}
+        result["flow_id"], {"calendar_entity": CALENDAR, "recipients": ["notify.alice"]}
     )
 
-    assert result["options"] == {"recipients": ["alice"], "fallback_recipients": []}
+    assert result["options"] == {"recipients": ["notify.alice"], "fallback_recipients": []}
 
 
 @pytest.mark.parametrize(
@@ -241,10 +239,10 @@ async def test_user_step_without_fallback_stores_an_empty_list(
     [
         ({"recipients": []}, "recipients", "no_recipients", {}),
         (
-            {"recipients": ["alice", "bob"], "fallback_recipients": ["bob"]},
+            {"recipients": ["notify.alice", "notify.bob"], "fallback_recipients": ["notify.bob"]},
             "fallback_recipients",
             "fallback_overlap",
-            {"service": "bob"},
+            {"service": "notify.bob"},
         ),
     ],
     ids=["no_recipients", "fallback_overlap"],
@@ -271,46 +269,51 @@ async def test_user_step_errors(
     assert _suggested(result)["recipients"] == values["recipients"]
 
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"calendar_entity": CALENDAR, "recipients": ["alice"]}
+        result["flow_id"], {"calendar_entity": CALENDAR, "recipients": ["notify.alice"]}
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
 
-@pytest.mark.parametrize("registered", [(), ("send_message",)], ids=["none_registered", "only_send_message"])
-async def test_user_step_aborts_when_no_notify_service_can_be_offered(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, registered: tuple[str, ...]
+async def test_user_step_aborts_when_no_notify_entity_exists(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar
 ) -> None:
-    """Without a notify service (``send_message`` needs an entity and is never offered) the flow aborts before the form."""
-    await _only_notify(hass, *registered)
-
+    """Without any notify entity the flow aborts before the form."""
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
 
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "no_notify_services"
+    assert result["reason"] == "no_notify_entities"
     assert not hass.config_entries.async_entries(DOMAIN)
 
 
-async def test_user_step_offers_only_the_real_notify_services_in_a_dropdown_without_free_typing(
+async def test_user_step_shows_the_form_when_the_only_notify_entity_is_unavailable(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar
+) -> None:
+    """An unavailable notify entity exists and is offered by the picker: it is enough to show the form."""
+    hass.states.async_set("notify.phone", "unavailable")
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+
+
+async def test_user_step_picks_notify_entities_with_an_entity_selector(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """Both lists offer the sorted services minus ``send_message``, as a multiple dropdown that refuses a typed value."""
-    await _only_notify(hass, "send_message", "zeta", *NOTIFY_NAMES)
-
+    """Both lists are multiple entity pickers limited to the notify domain: no free typing."""
     form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
 
     assert form["type"] is FlowResultType.FORM
     for field in ("recipients", "fallback_recipients"):
-        config = _serialised(form)[field]["selector"]["select"]
-        assert config["options"] == ["alice", "backup", "bob", "carol", "zeta"]
+        config = _serialised(form)[field]["selector"]["entity"]
+        assert config["domain"] == ["notify"]
         assert config["multiple"] is True
-        assert config["mode"] == "dropdown"
-        assert not config["custom_value"]
 
 
 @pytest.mark.parametrize("field", ["recipients", "fallback_recipients"])
-@pytest.mark.parametrize("name", ["ghost", "send_message", "Alice", "notify.alice", " alice"])
-async def test_user_step_refuses_a_name_that_is_not_offered_before_the_step_runs(
+@pytest.mark.parametrize("name", ["alice", "light.alice", "sensor.alice", "not an id", "notify."])
+async def test_user_step_refuses_a_value_that_is_not_a_notify_entity_before_the_step_runs(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     calendar: FakeCalendar,
@@ -318,18 +321,19 @@ async def test_user_step_refuses_a_name_that_is_not_offered_before_the_step_runs
     field: str,
     name: str,
 ) -> None:
-    """The selector itself raises ``InvalidData`` for a typed name; no entry is created and the form stays usable."""
-    hass.services.async_register("notify", "send_message", lambda call: None)
+    """The selector itself raises ``InvalidData`` for a bare name or another domain; no entry is created."""
+    hass.states.async_set("light.alice", "on")
+    hass.states.async_set("sensor.alice", "1")
     form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
-    values = {"calendar_entity": CALENDAR, "recipients": ["alice"]}
-    values[field] = [name] if field == "recipients" else ["backup", name]
+    values = {"calendar_entity": CALENDAR, "recipients": ["notify.alice"]}
+    values[field] = [name] if field == "recipients" else ["notify.backup", name]
 
     with pytest.raises(InvalidData):
         await hass.config_entries.flow.async_configure(form["flow_id"], values)
 
     assert not hass.config_entries.async_entries(DOMAIN)
     result = await hass.config_entries.flow.async_configure(
-        form["flow_id"], {"calendar_entity": CALENDAR, "recipients": ["alice"]}
+        form["flow_id"], {"calendar_entity": CALENDAR, "recipients": ["notify.alice"]}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
@@ -343,7 +347,7 @@ async def test_user_step_aborts_for_a_calendar_that_has_a_notifier(
 
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"calendar_entity": CALENDAR, "recipients": ["bob"]}
+        result["flow_id"], {"calendar_entity": CALENDAR, "recipients": ["notify.bob"]}
     )
 
     assert result["type"] is FlowResultType.ABORT
@@ -375,34 +379,36 @@ async def test_options_flow_has_four_pages_and_saves_the_entry(
 ) -> None:
     """General, timed events, all-day events, texts: each returns to the menu; the entry is written by ``save`` only."""
     freezer.move_to(T_EARLY)
-    entry = make_entry({"recipients": ["alice"]})
+    entry = make_entry({"recipients": ["notify.alice"]})
     await setup_entry(hass, entry)
 
     general = await _options(hass)
     assert general["last_step"] is False
-    timed = await _advance(hass, general, {**GENERAL, "recipients": ["alice", "bob"], "group": True}, "reminders")
+    timed = await _advance(
+        hass, general, {**GENERAL, "recipients": ["notify.alice", "notify.bob"], "group": True}, "reminders"
+    )
     assert timed["last_step"] is False
-    assert entry.options["recipients"] == ["alice"]
+    assert entry.options["recipients"] == ["notify.alice"]
     all_day = await _advance(hass, timed, TIMED, "all_day")
     assert all_day["last_step"] is False
-    assert entry.options["recipients"] == ["alice"]
+    assert entry.options["recipients"] == ["notify.alice"]
     texts = await _advance(hass, all_day, {**ALL_DAY, "all_day_time": "09:15:00"}, "texts")
     assert texts["last_step"] is False
-    assert entry.options["recipients"] == ["alice"]
+    assert entry.options["recipients"] == ["notify.alice"]
     assert "all_day_time" not in entry.options
     menu = await _step(hass, texts, {**TEXTS, "ongoing_text": "already going: {event_name}"})
     assert menu["type"] is FlowResultType.MENU
-    assert entry.options["recipients"] == ["alice"]
+    assert entry.options["recipients"] == ["notify.alice"]
     done = await _save(hass, menu)
 
     assert done["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options["recipients"] == ["alice", "bob"]
+    assert entry.options["recipients"] == ["notify.alice", "notify.bob"]
     assert entry.options["group"] is True
     assert entry.options["all_day_time"] == "09:15:00"
     assert entry.options["ongoing_text"] == "already going: {event_name}"
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.config.group is True
-    assert entry.runtime_data.config.recipients == ("alice", "bob")
+    assert entry.runtime_data.config.recipients == ("notify.alice", "notify.bob")
 
 
 async def test_options_flow_pages_have_their_own_fields(
@@ -450,7 +456,7 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={"calendar_entity": CALENDAR},
-        options={"recipients": ["alice"]},
+        options={"recipients": ["notify.alice"]},
         unique_id=CALENDAR,
         entry_id=ENTRY_ID,
     )
@@ -459,7 +465,7 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
 
     init = await _options(hass)
     assert _suggested(init) == {
-        "recipients": ["alice"],
+        "recipients": ["notify.alice"],
         "fallback_recipients": [],
         "expiry_minutes": "30min",
         "missed_enabled": True,
@@ -499,7 +505,12 @@ async def test_options_forms_are_filled_with_the_defaults_of_the_language(
     ("general", "field", "code", "placeholders"),
     [
         ({"recipients": []}, "recipients", "no_recipients", {}),
-        ({"fallback_recipients": ["alice"]}, "fallback_recipients", "fallback_overlap", {"service": "alice"}),
+        (
+            {"fallback_recipients": ["notify.alice"]},
+            "fallback_recipients",
+            "fallback_overlap",
+            {"service": "notify.alice"},
+        ),
     ],
 )
 async def test_options_general_step_errors(
@@ -522,7 +533,7 @@ async def test_options_general_step_errors(
     assert result["step_id"] == "general"
     assert result["errors"] == {field: code}
     assert placeholders.items() <= result["description_placeholders"].items()
-    assert _suggested(result)["recipients"] == general.get("recipients", ["alice"])
+    assert _suggested(result)["recipients"] == general.get("recipients", ["notify.alice"])
 
     result = await _step(hass, result, GENERAL)
 
@@ -539,11 +550,15 @@ async def test_options_general_step_shows_one_overlap_per_field_the_first_one(
     result = await _step(
         hass,
         await _options(hass),
-        {**GENERAL, "recipients": ["alice", "bob"], "fallback_recipients": ["bob", "alice"]},
+        {
+            **GENERAL,
+            "recipients": ["notify.alice", "notify.bob"],
+            "fallback_recipients": ["notify.bob", "notify.alice"],
+        },
     )
 
     assert result["errors"] == {"fallback_recipients": "fallback_overlap"}
-    assert result["description_placeholders"]["service"] == "bob"
+    assert result["description_placeholders"]["service"] == "notify.bob"
 
 
 @pytest.mark.parametrize(
@@ -607,18 +622,19 @@ async def test_options_general_step_both_expiry_fields_have_their_error(
     assert result["description_placeholders"]["max"] == "7d"
 
 
-async def test_options_general_step_accepts_stored_recipients_whose_service_is_gone(
+async def test_options_general_step_accepts_stored_recipients_that_have_no_state(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """A stored name whose service is gone is offered, pre-filled and accepted (the app may be off for a while)."""
+    """A stored entity id without state is pre-filled and accepted unchanged (the app may be off for a while)."""
     freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"], "fallback_recipients": ["phantom"]}))
+    await setup_entry(
+        hass, make_entry({"recipients": ["notify.alice", "notify.ghost"], "fallback_recipients": ["notify.phantom"]})
+    )
+    assert hass.states.get("notify.ghost") is None
     form = await _options(hass)
 
-    assert {"ghost", "phantom"} <= _offered(form, "recipients")
-    assert {"ghost", "phantom"} <= _offered(form, "fallback_recipients")
-    assert _suggested(form)["recipients"] == ["alice", "ghost"]
-    assert _suggested(form)["fallback_recipients"] == ["phantom"]
+    assert _suggested(form)["recipients"] == ["notify.alice", "notify.ghost"]
+    assert _suggested(form)["fallback_recipients"] == ["notify.phantom"]
 
     result = await _step(hass, form, {**GENERAL, **_suggested(form), "expiry_minutes": "1h"})
 
@@ -627,8 +643,8 @@ async def test_options_general_step_accepts_stored_recipients_whose_service_is_g
 
 
 @pytest.mark.parametrize("field", ["recipients", "fallback_recipients"])
-@pytest.mark.parametrize("name", ["newbie", "Alice", "notify.alice", "send_message"])
-async def test_options_general_step_refuses_a_name_that_is_not_offered(
+@pytest.mark.parametrize("name", ["newbie", "light.alice", "notify."])
+async def test_options_general_step_refuses_a_value_that_is_not_a_notify_entity(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     calendar: FakeCalendar,
@@ -636,35 +652,47 @@ async def test_options_general_step_refuses_a_name_that_is_not_offered(
     field: str,
     name: str,
 ) -> None:
-    """A typed name (not in the offered list, stored names included) raises ``InvalidData``; the form stays open."""
+    """A bare name or another domain raises ``InvalidData``; the form stays open."""
     freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"], "fallback_recipients": ["phantom"]}))
+    await setup_entry(hass, make_entry({"recipients": ["notify.alice"], "fallback_recipients": ["notify.backup"]}))
     form = await _options(hass)
 
     with pytest.raises(InvalidData):
         await _step(
-            hass, form, {**GENERAL, field: ["alice", "ghost", name] if field == "recipients" else ["phantom", name]}
+            hass, form, {**GENERAL, field: ["notify.alice", name] if field == "recipients" else ["notify.backup", name]}
         )
 
     assert (await _step(hass, form, GENERAL))["type"] is FlowResultType.MENU
 
 
-async def test_options_general_form_offers_a_dropdown_without_free_typing(
+async def test_options_general_step_refuses_a_stored_bare_name_left_unchanged(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """Both lists are multiple dropdowns, with ``custom_value`` off, of the sorted services and the stored names."""
+    """An entry made before entities (a bare name) shows its raw value, and is refused until it is replaced (no migration)."""
     freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"], "fallback_recipients": ["phantom"]}))
-    await _only_notify(hass, "send_message", *NOTIFY_NAMES)
+    await setup_entry(hass, make_entry({"recipients": ["alice"]}))
+    form = await _options(hass)
+
+    assert _suggested(form)["recipients"] == ["alice"]
+    with pytest.raises(InvalidData):
+        await _step(hass, form, {**GENERAL, **_suggested(form)})
+
+    assert (await _step(hass, form, GENERAL))["type"] is FlowResultType.MENU
+
+
+async def test_options_general_form_picks_notify_entities_with_an_entity_selector(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+) -> None:
+    """Both lists are multiple entity pickers limited to the notify domain, with no free typing."""
+    freezer.move_to(T_EARLY)
+    await setup_entry(hass, make_entry())
 
     form = await _options(hass)
 
     for field in ("recipients", "fallback_recipients"):
-        config = _serialised(form)[field]["selector"]["select"]
-        assert config["options"] == ["alice", "backup", "bob", "carol", "ghost", "phantom"]
+        config = _serialised(form)[field]["selector"]["entity"]
+        assert config["domain"] == ["notify"]
         assert config["multiple"] is True
-        assert config["mode"] == "dropdown"
-        assert not config["custom_value"]
 
 
 @pytest.mark.parametrize(
@@ -802,14 +830,6 @@ LIST_STEP_IDS = ["timed", "all_day"]
 async def _to_list_step(hass: HomeAssistant, step: str) -> Any:
     """Open the options flow and go straight to the timed or the all-day form."""
     return await _pick(hass, await _menu(hass), step)
-
-
-async def _only_notify(hass: HomeAssistant, *names: str) -> None:
-    """Leave exactly ``notify.<name>`` for each name registered (the ones the notify integration adds are removed)."""
-    assert await async_setup_component(hass, "notify", {})  # the flow would set it up (a dependency) after the removal
-    for registered in list(hass.services.async_services_for_domain("notify")):
-        hass.services.async_remove("notify", registered)
-    FakeNotify().register(hass, names)
 
 
 def _serialised(result: Any) -> dict[str, dict[str, Any]]:
@@ -1711,9 +1731,11 @@ async def test_options_all_day_time_is_normalised(
 
 def test_options_general_options_without_a_readable_expiry_drop_the_key() -> None:
     """An expiry text that cannot be read (it cannot happen after the validation) is not stored: the default applies."""
-    options = NeverMissOptionsFlow._general_options({"recipients": ["alice"], "expiry_minutes": "30", "group": True})
+    options = NeverMissOptionsFlow._general_options(
+        {"recipients": ["notify.alice"], "expiry_minutes": "30", "group": True}
+    )
 
-    assert options == {"recipients": ["alice"], "group": True}
+    assert options == {"recipients": ["notify.alice"], "group": True}
 
 
 def test_options_unreadable_all_day_time_falls_back_to_the_default() -> None:
@@ -1731,9 +1753,9 @@ async def test_options_clearing_the_fallback_recipients(
 ) -> None:
     """The fallback field shows what is stored; submitted empty or absent it clears the list."""
     freezer.move_to(T_EARLY)
-    entry = make_entry({"fallback_recipients": ["backup"]})
+    entry = make_entry({"fallback_recipients": ["notify.backup"]})
     await setup_entry(hass, entry)
-    assert _suggested(await _options(hass))["fallback_recipients"] == ["backup"]
+    assert _suggested(await _options(hass))["fallback_recipients"] == ["notify.backup"]
 
     options = await _finish(hass, general={"fallback_recipients": []})
     assert options["fallback_recipients"] == []
@@ -1752,12 +1774,12 @@ async def test_options_missed_notices_off_needs_no_start_reminder_and_drops_the_
 ) -> None:
     """Without missed notices no reminder at 0 is required; the notices queued and not sent are dropped at the reload."""
     freezer.move_to(T_EARLY)
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     state = NotifierState.empty()
     notice = MissedNotice(
         event_key(CALENDAR, EVENT),
         "o0",
-        "alice",
+        "notify.alice",
         EVENT,
         created_at=EVENT.start.replace(hour=7),
         expire_at=EVENT.start.replace(day=11),
@@ -1789,12 +1811,12 @@ async def test_options_missed_notices_on_keep_the_queued_ones(
 ) -> None:
     """With missed notices on (the default) the queued notices survive the reload."""
     freezer.move_to(T_EARLY)
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     state = NotifierState.empty()
     notice = MissedNotice(
         event_key(CALENDAR, EVENT),
         "o0",
-        "alice",
+        "notify.alice",
         EVENT,
         created_at=EVENT.start.replace(hour=7),
         expire_at=EVENT.start.replace(day=11),
@@ -1819,7 +1841,7 @@ async def test_options_reload_keeps_the_queue(
     notify: FakeNotify,
 ) -> None:
     """Saving the options reloads the entry; the steps waiting to be retried are still there, with their attempts."""
-    notify.failing["alice"] = "offline"
+    notify.failing["notify.alice"] = "offline"
     entry, first = await setup_notifier(hass, freezer, T_BEFORE)
     (key,) = first.state.pending
     assert first.state.pending[key].attempts == 1
@@ -1836,7 +1858,7 @@ async def test_options_reload_keeps_the_queue(
     notify.failing.clear()
     await advance(hass, freezer, "2027-03-10 07:51:00+00:00")
 
-    assert [message.message for message in notify.to("alice")] == ["before Meeting"]
+    assert [message.message for message in notify.to("notify.alice")] == ["before Meeting"]
 
 
 # --- the options flow is a menu ---------------------------------------------------------------------------------------
@@ -2091,7 +2113,7 @@ async def test_options_missed_on_needs_the_start_entry_added_first(
     assert refused["step_id"] == "general"
     assert refused["errors"] == {"missed_enabled": "missed_requires_zero_reminders"}
     assert _suggested(refused)["missed_enabled"] is True
-    assert _suggested(refused)["recipients"] == ["alice"]
+    assert _suggested(refused)["recipients"] == ["notify.alice"]
 
     # A page cannot be left without submitting it: the general page goes on with the notices still off.
     menu = await _step(hass, refused, {**GENERAL, "missed_enabled": False})
@@ -2404,46 +2426,26 @@ async def test_options_stored_invalid_options_are_refused_on_the_general_page_to
     assert refused["errors"] == {"missed_enabled": "missed_requires_zero_reminders"}
 
 
-# --- recipients: the existence check across visits ---------------------------------------------------------------------
+# --- recipients across visits ---------------------------------------------------------------------
 
 
-def _offered(result: Any, field: str) -> set[str]:
-    """Return the names a dropdown field proposes."""
-    options = _serialised(result)[field]["selector"]["select"]["options"]
-    return {option["value"] if isinstance(option, dict) else option for option in options}
-
-
-async def test_options_pending_recipients_are_proposed_again_even_if_their_service_is_gone(
+async def test_options_pending_recipients_are_proposed_again_even_if_their_entity_is_gone(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """A name accepted earlier in the flow is listed and pre-filled on the next visit, and accepted again."""
+    """An entity id accepted earlier in the flow is pre-filled on the next visit, and accepted again."""
     freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"]}))
+    await setup_entry(hass, make_entry({"recipients": ["notify.alice", "notify.ghost"]}))
     menu = await _menu(hass)
-    both = {**GENERAL, "recipients": ["alice", "ghost", "bob"]}
+    both = {**GENERAL, "recipients": ["notify.alice", "notify.ghost", "notify.bob"]}
     menu = await _step(hass, await _pick(hass, menu, "general"), both)
     assert menu["type"] is FlowResultType.MENU
-    hass.services.async_remove("notify", "bob")
+    hass.states.async_remove("notify.bob")
 
     second = await _pick(hass, menu, "general")
 
-    assert {"alice", "bob", "ghost"} <= _offered(second, "recipients")
-    assert _suggested(second)["recipients"] == ["alice", "ghost", "bob"]
+    assert _suggested(second)["recipients"] == ["notify.alice", "notify.ghost", "notify.bob"]
     accepted = await _step(hass, second, both)
     assert accepted["type"] is FlowResultType.MENU
-
-
-async def test_options_stored_recipients_are_listed_even_if_their_service_is_gone(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """The dropdown offers the registered services and the stored names, fallback ones included."""
-    freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry({"recipients": ["alice", "ghost"], "fallback_recipients": ["phantom"]}))
-
-    form = await _options(hass)
-
-    assert set(NOTIFY_NAMES) | {"ghost", "phantom"} <= _offered(form, "recipients")
-    assert _offered(form, "fallback_recipients") == _offered(form, "recipients")
 
 
 # --- an ignored kind with an unreadable field keeps what the flow accepted earlier -------------------------------------
@@ -2492,7 +2494,7 @@ async def test_options_untouched_default_pages_store_nothing(
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={"calendar_entity": CALENDAR},
-        options={"recipients": ["alice"]},
+        options={"recipients": ["notify.alice"]},
         unique_id=CALENDAR,
         entry_id=ENTRY_ID,
     )
@@ -2592,7 +2594,7 @@ async def test_options_missed_on_after_unticking_the_start_box_is_refused_on_the
 # --- the "Test a reminder" page ---------------------------------------------------------------------------------------
 
 DEFAULT_CHOICES = ["o-15", "o0", "d1", "d0", "missed", "back"]
-BOTH = {"recipients": ["alice", "bob"], "fallback_recipients": ["backup"]}
+BOTH = {"recipients": ["notify.alice", "notify.bob"], "fallback_recipients": ["notify.backup"]}
 
 
 def _choices(result: Any) -> list[tuple[str, str]]:
@@ -2723,16 +2725,16 @@ async def test_options_test_a_reminder_goes_to_the_recipients_only_and_shows_the
 
     result = await _run_test(hass, await _open_test(hass), "o-15")
 
-    assert [(m.service, m.title, m.message) for m in notify.messages] == [
-        ("alice", "Family", "before Test event"),
-        ("bob", "Family", "before Test event"),
+    assert [(m.entity_id, m.title, m.message) for m in notify.messages] == [
+        ("notify.alice", "Family", "before Test event"),
+        ("notify.bob", "Family", "before Test event"),
     ]
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "test_result"
     assert result["menu_options"] == ["test", "init"]
     assert result["description_placeholders"] == {
         "reminder": _label("en", "test_label_timed_before", "15min"),
-        "results": "- `alice`: ok\n- `bob`: ok",
+        "results": "- `notify.alice`: ok\n- `notify.bob`: ok",
     }
 
 
@@ -2749,23 +2751,23 @@ async def test_options_test_the_fictitious_event_is_due_now(
     assert [m.message for m in notify.messages] == ["future 15 0 2027-03-10 08:45"]
 
 
-async def test_options_test_a_failing_and_an_unregistered_service_show_their_error(
+async def test_options_test_a_failing_and_a_missing_entity_show_their_error(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """One line per service, in order: ``ok`` or the error; one failure does not stop the others."""
+    """One line per entity, in order: ``ok`` or the error; one failure does not stop the others."""
     freezer.move_to(T_EARLY)
-    notify.failing["bob"] = "boom"
-    await setup_entry(hass, make_entry({"recipients": ["alice", "bob", "gone", "carol"]}))
+    notify.failing["notify.bob"] = "boom"
+    await setup_entry(hass, make_entry({"recipients": ["notify.alice", "notify.bob", "notify.gone", "notify.carol"]}))
 
     result = await _run_test(hass, await _open_test(hass), "o0")
 
     assert result["description_placeholders"]["results"].splitlines() == [
-        "- `alice`: ok",
-        "- `bob`: HomeAssistantError: boom",
-        "- `gone`: Service notify.gone not found",
-        "- `carol`: ok",
+        "- `notify.alice`: ok",
+        "- `notify.bob`: HomeAssistantError: boom",
+        "- `notify.gone`: Notify entity notify.gone not found",
+        "- `notify.carol`: ok",
     ]
-    assert [m.service for m in notify.messages] == ["alice", "carol"]
+    assert [m.entity_id for m in notify.messages] == ["notify.alice", "notify.carol"]
 
 
 async def test_options_test_the_missed_notice_reaches_recipients_and_fallbacks_with_missed_by(
@@ -2777,13 +2779,16 @@ async def test_options_test_the_missed_notice_reaches_recipients_and_fallbacks_w
 
     result = await _run_test(hass, await _open_test(hass), "missed")
 
-    assert [(m.service, m.title, m.message) for m in notify.messages] == [
-        ("alice", "Family", "missed Test event by alice"),
-        ("bob", "Family", "missed Test event by bob"),
-        ("backup", "Family", "missed Test event by alice, bob"),
+    assert [(m.entity_id, m.title, m.message) for m in notify.messages] == [
+        ("notify.alice", "Family", "missed Test event by Alice"),
+        ("notify.bob", "Family", "missed Test event by Bob"),
+        ("notify.backup", "Family", "missed Test event by Alice, Bob"),
     ]
     assert result["description_placeholders"]["reminder"] == _label("en", "test_label_missed")
-    assert result["description_placeholders"]["results"] == "- `alice`: ok\n- `bob`: ok\n- `backup`: ok"
+    assert (
+        result["description_placeholders"]["results"]
+        == "- `notify.alice`: ok\n- `notify.bob`: ok\n- `notify.backup`: ok"
+    )
 
 
 async def test_options_test_result_menu_leads_to_another_test_or_back_to_the_menu(
@@ -2854,12 +2859,12 @@ async def test_options_test_uses_the_values_of_the_flow_even_when_not_saved(
     menu = await _step(
         hass, await _pick(hass, menu, "reminders"), {**TIMED, "reminders": timed_items(("-15", "NEW {event_name}"))}
     )
-    menu = await _step(hass, await _pick(hass, menu, "general"), {**GENERAL, "recipients": ["carol"]})
+    menu = await _step(hass, await _pick(hass, menu, "general"), {**GENERAL, "recipients": ["notify.carol"]})
 
     result = await _run_test(hass, await _pick(hass, menu, "test"), "o-15")
 
-    assert [(m.service, m.message) for m in notify.messages] == [("carol", "NEW Test event")]
-    assert result["description_placeholders"]["results"] == "- `carol`: ok"
+    assert [(m.entity_id, m.message) for m in notify.messages] == [("notify.carol", "NEW Test event")]
+    assert result["description_placeholders"]["results"] == "- `notify.carol`: ok"
     assert dict(entry.options) == before
 
     menu = await _pick(hass, result, "init")
@@ -2894,7 +2899,7 @@ async def test_options_test_leaves_nothing_behind_and_a_later_save_changes_nothi
 
     assert [m.message for m in notify.messages] == [
         "before Test event",
-        "missed Test event by alice",
+        "missed Test event by Alice",
         "today Test event",
     ]
     assert done["type"] is FlowResultType.CREATE_ENTRY
@@ -2921,7 +2926,7 @@ async def test_options_test_works_when_the_entry_is_not_loaded(
     result = await _run_test(hass, await _open_test(hass), "o0")
 
     assert result["step_id"] == "test_result"
-    assert [(m.service, m.message) for m in notify.messages] == [("alice", "start Test event")]
+    assert [(m.entity_id, m.message) for m in notify.messages] == [("notify.alice", "start Test event")]
 
 
 async def test_options_test_with_nobody_to_send_to_is_an_error_on_the_form(
@@ -2945,11 +2950,11 @@ async def test_options_test_missed_without_recipients_still_reaches_the_fallback
 ) -> None:
     """The error is only for "nobody at all": a fallback alone gets the missed notice."""
     freezer.move_to(T_EARLY)
-    await setup_entry(hass, make_entry({"recipients": [], "fallback_recipients": ["backup"]}))
+    await setup_entry(hass, make_entry({"recipients": [], "fallback_recipients": ["notify.backup"]}))
 
     result = await _run_test(hass, await _open_test(hass), "missed")
 
-    assert [(m.service, m.message) for m in notify.messages] == [("backup", "missed Test event by ")]
+    assert [(m.entity_id, m.message) for m in notify.messages] == [("notify.backup", "missed Test event by ")]
     assert result["step_id"] == "test_result"
 
 
