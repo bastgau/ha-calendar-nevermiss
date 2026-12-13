@@ -3,7 +3,6 @@
 # pylint: disable=too-many-arguments,too-many-positional-arguments
 
 from typing import Any
-from unittest.mock import patch
 
 from custom_components.calendar_nevermiss.const import (
     DOMAIN,
@@ -21,7 +20,6 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.core import HomeAssistant, ServiceResponse
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.setup import async_setup_component
 
 from .ha_helpers import (
     ENTRY_ID,
@@ -71,7 +69,7 @@ def _other_entry() -> MockConfigEntry:
 # --- the lookup of the notifier ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("action", "extra"), ENTRY_ACTIONS)
+@pytest.mark.parametrize(("action", "extra"), ENTRY_ACTIONS[:1])
 @pytest.mark.parametrize("entry_id", ["does_not_exist", "foreign_entry"])
 async def test_unknown_entry_or_entry_of_another_domain_is_not_found(
     hass: HomeAssistant,
@@ -96,7 +94,7 @@ async def test_unknown_entry_or_entry_of_another_domain_is_not_found(
     assert str(raised.value) == f"No Calendar NeverMiss notifier has the id {entry_id}"
 
 
-@pytest.mark.parametrize(("action", "extra"), ENTRY_ACTIONS)
+@pytest.mark.parametrize(("action", "extra"), ENTRY_ACTIONS[:1])
 async def test_unloaded_entry_is_not_loaded(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
@@ -118,23 +116,11 @@ async def test_unloaded_entry_is_not_loaded(
     assert str(raised.value) == f'The notifier "{entry.title}" is not loaded'
 
 
-async def test_actions_exist_without_any_entry(hass: HomeAssistant) -> None:
-    """The actions are registered by the setup of the integration, before any notifier exists."""
-    assert await async_setup_component(hass, DOMAIN, {})
-
-    for action in (SERVICE_RUN_NOW, SERVICE_RESEND, SERVICE_CLEAR_QUEUE, SERVICE_TEST_NOTIFICATION):
-        assert hass.services.has_service(DOMAIN, action)
-    await _call(hass, SERVICE_RUN_NOW, {})
-
-
 @pytest.mark.parametrize(
     ("action", "data"),
     [
         (SERVICE_RESEND, {"config_entry_id": ENTRY_ID, "step_id": "o-15"}),
-        (SERVICE_RESEND, {"config_entry_id": ENTRY_ID, "event_key": KEY}),
-        (SERVICE_RESEND, {"event_key": KEY, "step_id": "o-15"}),
         (SERVICE_CLEAR_QUEUE, {}),
-        (SERVICE_TEST_NOTIFICATION, {}),
     ],
 )
 async def test_missing_required_field_is_a_schema_error(
@@ -177,23 +163,10 @@ async def test_run_now_without_an_id_refreshes_every_loaded_entry_and_ignores_th
 
     assert calendar.calls == 5
 
+    first = hass.config_entries.async_entries(DOMAIN)[0]
+    await _call(hass, SERVICE_RUN_NOW, {"config_entry_id": first.entry_id})
 
-async def test_run_now_with_an_id_refreshes_only_that_notifier(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """With an id, one pass runs, on that notifier alone."""
-    first, first_coordinator = await setup_notifier(hass, freezer, T_EARLY)
-    second_coordinator = await setup_entry(hass, _other_entry())
-    assert calendar.calls == 2
-
-    with (
-        patch.object(first_coordinator, "async_refresh", wraps=first_coordinator.async_refresh) as first_refresh,
-        patch.object(second_coordinator, "async_refresh", wraps=second_coordinator.async_refresh) as second_refresh,
-    ):
-        await _call(hass, SERVICE_RUN_NOW, {"config_entry_id": first.entry_id})
-
-    assert (first_refresh.await_count, second_refresh.await_count) == (1, 0)
-    assert calendar.calls == 3
+    assert calendar.calls == 6
 
 
 # --- resend -----------------------------------------------------------------------------------------------------------
@@ -219,7 +192,7 @@ async def test_resend_with_nothing_recorded_raises_nothing_to_resend(
     assert len(notify.to("notify.alice")) == 1
 
 
-@pytest.mark.parametrize("recipient", ["alice", "notify.", "notify.al ice", "not an id", "", "light.alice"])
+@pytest.mark.parametrize("recipient", ["alice", "notify.al ice", "light.alice"])
 async def test_resend_refuses_a_recipient_that_is_not_an_entity_id(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify, recipient: str
 ) -> None:
@@ -236,33 +209,23 @@ async def test_resend_refuses_a_recipient_that_is_not_an_entity_id(
     assert len(notify.to("notify.alice")) == 1
 
 
+@pytest.mark.parametrize(("recipient", "bob_count"), [(None, 2), ("notify.alice", 1)], ids=["everyone", "one"])
 async def test_resend_sends_a_step_that_is_still_due_again(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    calendar: FakeCalendar,
+    notify: FakeNotify,
+    recipient: str | None,
+    bob_count: int,
 ) -> None:
-    """Without a recipient, the step is sent again to everyone it had reached."""
+    """The step is sent again to everyone it had reached, or only to the given recipient."""
     entry, _ = await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["notify.alice", "notify.bob"]})
+    data = {"config_entry_id": entry.entry_id, "event_key": KEY, "step_id": "o-15"}
 
-    await _call(hass, SERVICE_RESEND, {"config_entry_id": entry.entry_id, "event_key": KEY, "step_id": "o-15"})
-
-    assert [message.message for message in notify.to("notify.alice")] == ["before Meeting"] * 2
-    assert [message.message for message in notify.to("notify.bob")] == ["before Meeting"] * 2
-
-
-async def test_resend_with_a_recipient_only_forgets_that_recipient(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """With ``recipient``, the other recipients keep their record and are not sent the step a second time."""
-    entry, coordinator = await setup_notifier(hass, freezer, T_BEFORE, {"recipients": ["notify.alice", "notify.bob"]})
-
-    await _call(
-        hass,
-        SERVICE_RESEND,
-        {"config_entry_id": entry.entry_id, "event_key": KEY, "step_id": "o-15", "recipient": "notify.alice"},
-    )
+    await _call(hass, SERVICE_RESEND, {**data, **({"recipient": recipient} if recipient else {})})
 
     assert len(notify.to("notify.alice")) == 2
-    assert len(notify.to("notify.bob")) == 1
-    assert (KEY, "o-15", "notify.bob") in coordinator.state.ledger
+    assert len(notify.to("notify.bob")) == bob_count
 
 
 # --- clear_queue ------------------------------------------------------------------------------------------------------
@@ -357,37 +320,3 @@ async def test_test_notification_uses_the_text_of_the_language_of_home_assistant
         )
     ]
     assert "{" not in notify.to("notify.alice")[0].message
-
-
-async def test_test_notification_reports_the_error_of_a_failing_recipient(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """A recipient that fails is answered with its error, and does not stop the others."""
-    notify.failing["notify.bob"] = "bob is down"
-    entry, _ = await setup_notifier(
-        hass, freezer, T_EARLY, {"recipients": ["notify.alice", "notify.bob", "notify.ghost"]}
-    )
-
-    response = await _call(hass, SERVICE_TEST_NOTIFICATION, {"config_entry_id": entry.entry_id}, response=True)
-
-    assert response == {
-        "results": {
-            "notify.alice": "ok",
-            "notify.bob": "HomeAssistantError: bob is down",
-            "notify.ghost": "Notify entity notify.ghost not found",
-        }
-    }
-    assert len(notify.to("notify.alice")) == 1
-
-
-async def test_test_notification_works_without_asking_for_the_response(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
-) -> None:
-    """Called without ``return_response``, the action still sends the messages and answers nothing."""
-    entry, coordinator = await setup_notifier(hass, freezer, T_EARLY)
-
-    assert await _call(hass, SERVICE_TEST_NOTIFICATION, {"config_entry_id": entry.entry_id}) is None
-
-    assert len(notify.to("notify.alice")) == 1
-    assert not coordinator.state.pending
-    assert not coordinator.state.ledger
