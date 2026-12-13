@@ -8,6 +8,22 @@ entry title from the calendar state name (13), read-window guard (7), coordinato
 per-delivery error handling: 5.2, 6, 6.1, 19), options flow checking only newly added recipients (13), helpers that
 were designed but not built (`as_utc`, `is_later_step`: 2, 4, 7); points not settled in 23.3.
 
+Revision 18 (2026-12-13): owner decision on the recipients, row N1 of section 23.12. Context: the owner noticed that
+the recipient list of the integration (legacy `notify.<service>` actions, bare names such as `mobile_app_pixel`,
+`notify`, `persistent_notification`) is not the list of targets of the `notify.send_message` action in his
+automations (notify **entities**, shown by their friendly name). Owner, verbatim: "Je veux uniquement le système le
+plus récent." **Specification, not yet built.** Revision 17 is present in the code (`titles.py`, `config_flow.py`
+`_STEP_HIDE`) [VERIFIED by reading, not run]. Recipients and fallback recipients become notify **entity ids**
+(`notify.mobile_app_pixel_8`), chosen with an `EntitySelector` (domain `notify`, multiple); every send goes through
+`notify.send_message` with `target: {entity_id: ...}`, after checking that the entity exists and is not
+`unavailable` (an entity service silently skips a missing or unavailable target). Legacy notify services are neither
+offered nor used: `available_notify_services`, `EXCLUDED_NOTIFY_SERVICES` and the union of offered names go.
+`{missed_by}` shows the entity's friendly name (computed on the Home Assistant side at render time). No migration
+(O6): an entry that still holds bare service names fails its sends with a clear error until its recipients are
+picked again. Revises Q17 and P1 / 13.4. Spec: 13.7; notes in 8, 11.2, 13.4, 16, 17, 18, 21, 22; open points 23.12.
+Examples elsewhere in this document that show bare names (`mobile_app_pixel`, `alice`) read as entity ids
+(`notify.mobile_app_pixel`, `notify.alice`) from revision 18 on.
+
 Revision 17 (2026-12-08): owner request to hide events and to replace words in their titles (`CLAUDE.md`, "Owner
 decisions on hiding events and replacing words"; rows W1 and W2 of section 23.11). Owner, verbatim: "Mettons en place
 deux fonctionnalités : 1. La possibilité de masquer des évènements. Par exemple : "poubelle" va ignorer tous les
@@ -1263,20 +1279,24 @@ a missing value renders as `""`.
 
 **Context values** (all strings):
 
-| marker              | value                                                                                                              |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `event_name`        | `titles.display(summary)` (revision 17: replacements applied; `summary` itself when there are none)                |
-| `event_date`        | timed: `humanize_minutes(round(abs(start - now) / 60 s))`; all-day: `humanize_days(abs(start_date - today_local))` |
-| `event_start`       | `format_when(start)`; all-day → date only                                                                          |
-| `event_end`         | `format_when(end)`; all-day → **last day** (`end - 1 day`) because end is exclusive                                |
-| `event_description` | `description` or `""`                                                                                              |
-| `event_location`    | `location` or `""`                                                                                                 |
-| `calendar_name`     | `friendly_name` of the calendar state, else the entity id (resolved by the coordinator)                            |
-| `days_until`        | `(start_date_local - today_local).days`, may be negative                                                           |
-| `minutes_until`     | `max(0, round((start - now) / 60 s))`                                                                              |
-| `minutes_ago`       | `max(0, round((now - start) / 60 s))`                                                                              |
-| `status`            | `future` / `ongoing` / `past`                                                                                      |
-| `missed_by`         | notices only: `", ".join(notice.missed_by)` — bare notify service names, e.g. `mobile_app_pixel, mobile_app_ipad`  |
+| marker              | value                                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `event_name`        | `titles.display(summary)` (revision 17: replacements applied; `summary` itself when there are none)                                                    |
+| `event_date`        | timed: `humanize_minutes(round(abs(start - now) / 60 s))`; all-day: `humanize_days(abs(start_date - today_local))`                                     |
+| `event_start`       | `format_when(start)`; all-day → date only                                                                                                              |
+| `event_end`         | `format_when(end)`; all-day → **last day** (`end - 1 day`) because end is exclusive                                                                    |
+| `event_description` | `description` or `""`                                                                                                                                  |
+| `event_location`    | `location` or `""`                                                                                                                                     |
+| `calendar_name`     | `friendly_name` of the calendar state, else the entity id (resolved by the coordinator)                                                                |
+| `days_until`        | `(start_date_local - today_local).days`, may be negative                                                                                               |
+| `minutes_until`     | `max(0, round((start - now) / 60 s))`                                                                                                                  |
+| `minutes_ago`       | `max(0, round((now - start) / 60 s))`                                                                                                                  |
+| `status`            | `future` / `ongoing` / `past`                                                                                                                          |
+| `missed_by`         | notices only: `", ".join(missed_by)` — revision 18 (13.7): the **friendly names** of the notify entities, resolved by the caller, e.g. `Pixel 8, iPad` |
+
+Revision 18 (13.7): `build_context` is unchanged (it joins the strings it is given). The callers pass display names,
+not the stored entity ids: `coordinator._render_delivery` maps `notice.missed_by` through `sender.recipient_name`,
+and `sample.sample_messages` through its new `names` argument. The stored `missed_by` keeps the entity ids.
 
 `{missed_by}` for a recipient's own notice is its own service name (`missed_by == (R,)`); for a fallback notice it is
 every recipient who missed the start step, in the order they were added (10.4). Service names are shown as typed
@@ -2084,6 +2104,10 @@ def calendar_name(hass: HomeAssistant, entity_id: str) -> str: ...
 
 ### 11.2 `sender.py`
 
+**Revision 18 (13.7) replaces this section's send path:** `async_send(hass, entity_id, title, message)` checks the
+entity, then calls `notify.send_message` with `target={"entity_id": entity_id}`; `available_notify_services` and
+the `ServiceNotFound` branch are removed; `recipient_name` is added. What follows describes revisions up to 17.
+
 ```python
 async def async_send(hass: HomeAssistant, service: str, title: str, message: str) -> SendResult: ...
 def available_notify_services(hass: HomeAssistant) -> list[str]: ...   # sorted, minus EXCLUDED_NOTIFY_SERVICES
@@ -2599,6 +2623,11 @@ exists" carry the same information; decided by the main session (stored rules un
 text: needs a stored key (same reason). A `section` around the box and its text: rendering not verified (Z-c).
 
 ### 13.4 Recipients chosen from a selection list only (revision 15, specification)
+
+**Superseded by revision 18 (13.7)** for what is offered and how it is stored: the pick list of legacy notify services
+(`_service_selector`, `available_notify_services`, the union of offered names, the abort `no_notify_services`) is
+replaced by an entity picker of notify entities. Still valid from this section: "pick, then add, no free typing",
+`no_recipients`, `fallback_overlap`, and the removal of `invalid_service`, `unknown_service` and the normalisation.
 
 Owner decision P1 (23.9): "Je veux une liste de selection uniquement, on choisit un notify puis add pour le suivant,
 etc, etc pas de champ libre. On reformule les descriptions en fonction de cela. [...] On nettoie le code en
@@ -3188,6 +3217,285 @@ word, then a single text field for the expression. The replace page: a list like
 showing the text searched and its replacement. Hidden events never produce a message; replaced titles appear in the
 messages only.
 
+### 13.7 Recipients are notify entities (revision 18, specification)
+
+Owner decision N1 (23.12), verbatim: "Je veux uniquement le système le plus récent." Applies to `recipients` and
+`fallback_recipients` (config step `user`, options page `general`), to every send (queue, test page,
+`test_notification`) and to everything that names a recipient. Revises Q17 and the offering part of 13.4.
+
+**Facts.**
+
+- `notify.send_message` is an **entity service** with `message` (required) and `title` (optional) [VERIFIED by the
+  main session: `homeassistant/components/notify/services.py:33-40`, branch `dev`].
+- `NotifyEntity.async_send_message` passes the title only when the entity supports `NotifyEntityFeature.TITLE`;
+  otherwise the title is **silently dropped** [VERIFIED by the main session: `notify/entity.py:79-90`].
+- An entity service called on a referenced entity that does not exist or is unavailable **does not raise**: the
+  entity is skipped (`entity_candidates` filtered on `available`) and only a log line "referenced entities missing"
+  is written [VERIFIED by the main session: `helpers/service.py:747-764`]. Hence the pre-check in the sender: without
+  it a send to a missing phone would be counted as delivered.
+- `mobile_app` provides one `NotifyEntity` per phone besides its legacy services [VERIFIED by the main session:
+  `mobile_app/notify.py:66-84`]. Its entity declares `NotifyEntityFeature.TITLE` and, on the cloud push path,
+  **raises** `HomeAssistantError` on a non-success HTTP status, a timeout or a client error, where the legacy service
+  only logs (fact 0.1.3) [VERIFIED: `mobile_app/notify.py` on `dev`, read through a fetch summary (stored copy of
+  2026-10-30), not run]. Failures on the local push channel are handled inside `PushChannel` [DEDUCED: not read]. So
+  the entity path reports more failures than the legacy one, which makes retry useful for phones.
+- `EntitySelector.__call__` validates each value with `cv.entity_id_or_uuid`, checks the configured `domain` and
+  the include / exclude lists, and with `multiple` requires a list and checks each item; it **never looks at the
+  state machine**, so a stored entity id that does not exist right now passes [VERIFIED: `helpers/selector.py` on
+  `dev`, read through a fetch summary (stored copy of 2026-10-23), not run; DEDUCED identical in 2026.11.2].
+  `cv.entity_id_or_uuid` accepts a valid entity id or a 32-character lowercase hex registry id, else raises
+  `Invalid` [VERIFIED: `helpers/config_validation.py` on `dev`, same way]. A bare name such as `mobile_app_pixel` has
+  no dot, so it is not a valid entity id [DEDUCED: `core.valid_entity_id` requires `<domain>.<object_id>`, not
+  re-read] and is refused by the selector.
+- The manifest declares `notify` in `dependencies` [VERIFIED: `manifest.json`], so the `notify` integration, and with
+  it `notify.send_message`, is set up before ours [DEDUCED: standard dependency order].
+
+**Storage** (`options`, unchanged keys `recipients`, `fallback_recipients`): lists of notify entity ids, e.g.
+`["notify.mobile_app_pixel_8"]`. The pending items, the ledger, the notices (`recipient`, `missed_by`) and the
+bus events hold the same entity ids; they are opaque strings to the pure modules, which do not change.
+
+Old bare names (owner rule O6: no migration, no compatibility code). An entry saved before revision 18 keeps its
+bare names. What happens, with no code written for it:
+
+- Every send to such a name fails with `Notify entity mobile_app_pixel not found` (sender pre-check below), is
+  retried every minute until expiry, gives a missed notice for the start step, and shows in `last_error` and the
+  send-problem binary sensor. Nothing is sent to a legacy service any more.
+- Options page `general`: the form is shown (no crash: `add_suggested_values_to_schema` only sets suggested values,
+  nothing validates them when the form is shown [DEDUCED]); the bare names appear as raw values in the picker
+  [DEDUCED for the frontend]. Submitting them unchanged is refused by the selector (`InvalidData`, untranslated
+  message "Entity mobile_app_pixel is neither a valid entity ID nor a valid UUID", step not run, fact above). The
+  user removes them and picks the entities. Choosing **Save** without visiting `general` keeps them (the save step
+  does not check the recipients, as before).
+- The fix for the owner's own entry: delete the notifier and add it again (N-a, decided by the owner: no migration,
+  no compatibility code).
+- Queued items of the old names are dropped at the next setup after the recipients change (`catchup.apply_config`
+  drops items whose recipient is no longer configured [VERIFIED by reading `catchup.py`, lines 481-505]). A step
+  already delivered to an old name is not in the ledger of the new entity id, so it may be sent once more if still
+  due. Accepted (nothing released).
+
+**Selector** (`config_flow.py`), replacing `_service_selector`:
+
+```python
+_RECIPIENT_SELECTOR: Final = EntitySelector(EntitySelectorConfig(domain=NOTIFY_DOMAIN, multiple=True))
+```
+
+- One module constant used for both fields in both steps (no argument any more: nothing to offer by hand). Same
+  shape as the calendar selector already built (`EntitySelectorConfig(domain=CALENDAR_DOMAIN)`).
+- The frontend entity picker lists every notify entity of the state machine by friendly name, the same set as the
+  targets of `notify.send_message` in an automation [DEDUCED: both filter entities on the `notify` domain]; the
+  widget differs (an entity list with an add field, not the target chips of an action) [DEDUCED, open question N-c].
+- No free typing: the picker only offers existing entities; a value outside the domain is refused by the selector
+  (fact above).
+- **Stored entities currently missing** (phone app removed, integration still loading): they stay pre-filled and
+  are accepted unchanged on submit, since the selector does not check existence (fact). The frontend shows such a
+  value by its raw entity id [DEDUCED]. Once removed, it cannot be picked again until it exists (accepted: the
+  picker offers what exists). This keeps the effect of H1 without the union of names of 13.4.
+
+**Config step `user`.**
+
+```python
+if not self.hass.states.async_entity_ids(NOTIFY_DOMAIN):
+    return self.async_abort(reason="no_notify_entities")
+```
+
+- Abort renamed `no_notify_services` → `no_notify_entities` (same role, P-a). `hass.states.async_entity_ids(domain)`
+  returns the entity ids of the state machine for that domain [DEDUCED: core API, not re-read]. An unavailable notify
+  entity counts (it exists and is offered by the picker).
+- On submit: `values = _with_recipient_lists(user_input)`, `validate_general(values)`, unique id, title and entry as
+  built. The form uses `_RECIPIENT_SELECTOR` for both fields.
+
+**Options page `general`.** `_general_form` loses the computation of `services` (the union of
+`available_notify_services` and the stored / effective lists) and uses `_RECIPIENT_SELECTOR`. Everything else is
+unchanged (validation, cross-page rule, pending values).
+
+**Pure side.**
+
+- `models.service_names(raw)` is renamed `models.recipient_ids(raw)` (same behaviour: `[]` unless a list or tuple;
+  non-empty `str` items kept unchanged, duplicates dropped keeping the first). No alias (O6). Callers: `_as_names`,
+  `validate_general`, `config_flow._with_recipient_lists`. The pure modules do not check the `notify.` prefix: the
+  selector guarantees it for new values and the sender reports anything else (one place).
+- `validation.validate_general`: unchanged logic; `no_recipients` and `fallback_overlap` stay. The placeholder of
+  `fallback_overlap` keeps its name `{service}` and now holds an entity id (`"notify.mobile_app_ipad" is both a
+recipient and a fallback recipient.`); renaming it would only churn three translation files.
+- `sample.py`: `SampleMessage.service` is renamed `recipient`; `sample_messages` gains a keyword-only argument
+  `names: Mapping[str, str]` (entity id → display name), used only to build `missed_by` (`names.get(r, r)` for each
+  `r`), so the module stays free of `homeassistant`.
+
+```python
+@dataclass(frozen=True, slots=True)
+class SampleMessage:
+    recipient: str          # notify entity id
+    title: str
+    message: str
+
+def sample_messages(value: str, config: NotifierConfig, now: datetime, tz: tzinfo, calendar_name: str, lang: str,
+                    event_name: str, *, names: Mapping[str, str]) -> list[SampleMessage]: ...
+```
+
+**Sender** (`sender.py`, the only place that talks to notify):
+
+```python
+async def async_send(hass: HomeAssistant, entity_id: str, title: str, message: str) -> SendResult: ...
+async def async_send_each(hass: HomeAssistant, messages: Sequence[tuple[str, str, str]]) -> dict[str, str]: ...
+    # unchanged behaviour; tuples are (entity_id, title, message); result keyed by entity id
+@callback
+def recipient_name(hass: HomeAssistant, entity_id: str) -> str: ...
+    # the ATTR_FRIENDLY_NAME of hass.states.get(entity_id) when it is a non-empty str, else entity_id; never raises
+```
+
+`async_send`, in order:
+
+1. `state = hass.states.get(entity_id) if entity_id.startswith(f"{NOTIFY_DOMAIN}.") else None`; `None` →
+   `_failure(f"Notify entity {entity_id} not found")`. Covers a bare name, another domain, a removed or disabled
+   entity (no state).
+2. `state.state == STATE_UNAVAILABLE` → `_failure(f"Notify entity {entity_id} is unavailable")`. `unknown` is a
+   normal state (never sent through) and passes.
+3. Call, under `asyncio.timeout(SEND_TIMEOUT_S)`:
+
+   ```python
+   data = {"message": message} | ({"title": title} if title else {})
+   await hass.services.async_call(NOTIFY_DOMAIN, NOTIFY_SERVICE_SEND_MESSAGE, data,
+                                  target={"entity_id": entity_id}, blocking=True)
+   ```
+
+   An empty title is not sent (it would only reach entities with the title feature as an empty title).
+
+4. `TimeoutError` → `"Timeout after 20 s"`; any other `Exception` (`HomeAssistantError` from the entity,
+   `ServiceNotSupported`, `ServiceNotFound`, `Invalid`) → `f"{type(err).__name__}: {err}"`, traceback at debug.
+   The dedicated `ServiceNotFound` branch goes: `notify.send_message` exists whenever we are loaded (dependency
+   fact), so it could only be a bug, reported by the generic branch. All texts truncated to 255 (`STATE_MAX_LEN`).
+
+Accepted race: an entity that becomes unavailable between the check and the call is skipped by Home Assistant and
+counted as sent [DEDUCED: window of microseconds within one event-loop turn; the check and the call do not yield
+between them except inside `async_call`].
+
+**The title.** Proposed: accept Home Assistant's drop for an entity without `NotifyEntityFeature.TITLE`, exactly as
+an automation calling `notify.send_message` gets. The default texts keep the event in the message
+(`default_*` texts name `{event_name}`, 18.1), and the default title is only `{calendar_name}`, so nothing essential
+is lost. **Decided by the owner (N-b): accepted**, the title is not prepended. Alternative left out: read `supported_features` from the state and prepend `title + "\n"` to the
+message when the feature is missing (one branch in the sender, one test). Not done without the owner's answer.
+
+**`{missed_by}`** = the **friendly name** of each entity, falling back to the entity id when the entity has no state
+or no friendly name, joined with `, ` (e.g. `Pixel 8, iPad`). Computed on the HA side at render time, never stored:
+
+- `coordinator._render_delivery`: `build_context(..., tuple(recipient_name(self.hass, r) for r in
+notice.missed_by), ...)`. A rename of the phone shows at the next send; after a restart the names are read again
+  from the state machine (nothing in memory).
+- options flow `async_step_test`: `names = {r: recipient_name(self.hass, r) for r in config.recipients}` passed to
+  `sample_messages`.
+- `recipient_name` repeats the three-line rule of `calendar_reader.calendar_name` rather than importing a calendar
+  helper into the notify adapter: each adapter owns the naming of its domain. Accepted duplication.
+
+**Everything else that names a recipient** (values are now entity ids; no other change):
+
+| place                                                                    | change                                                                                                                                                                                  |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `const.py`                                                               | `EXCLUDED_NOTIFY_SERVICES` removed; `NOTIFY_SERVICE_SEND_MESSAGE: Final = "send_message"` added (no import of `homeassistant.components.notify` needed)                                 |
+| `coordinator.async_test_notification`                                    | unchanged logic: recipients then fallbacks, deduplicated, through `async_send_each`; response keyed by entity id                                                                        |
+| options page `test` / `test_result`                                      | `async_send_each(self.hass, [(m.recipient, m.title, m.message) ...])`; `{results}` lines ``- `notify.mobile_app_pixel_8`: ok`` (entity id, as the action)                               |
+| `services.py` / `services.yaml` (`resend`)                               | `recipient`: `cv.entity_id` instead of `cv.string`; selector `entity: {filter: {domain: notify}}` [DEDUCED services.yaml syntax, hassfest checks it]; example `notify.mobile_app_pixel` |
+| sensors (`pending` items, `last_error`, `last_success`) and bus events   | `recipient` attribute / field holds the entity id; no friendly name added (left out)                                                                                                    |
+| `diagnostics.py`                                                         | no code change (17); the comment "Service notify.alice not found" becomes "Notify entity notify.alice not found"                                                                        |
+| `sender.available_notify_services`                                       | removed with its tests                                                                                                                                                                  |
+| `config_flow._service_selector`, the `services` union in `_general_form` | removed                                                                                                                                                                                 |
+| `manifest.json`                                                          | unchanged (`notify` already a dependency)                                                                                                                                               |
+
+**Translations** (`strings.json`, `translations/en.json`, `translations/fr.json`; same keys in the three):
+
+| key                                                                                                                     | en                                                                                                                                                                                                                                  | fr                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.abort.no_notify_services`                                                                                       | **removed**                                                                                                                                                                                                                         | **removed**                                                                                                                                                                                                                                                                  |
+| `config.abort.no_notify_entities` (new)                                                                                 | No notify entity exists. Set up an integration that provides one (for example the mobile app), then add the notifier again.                                                                                                         | Aucune entité de notification n'existe. Configurez d'abord une intégration qui en fournit une (par exemple l'application mobile), puis ajoutez de nouveau le notificateur.                                                                                                   |
+| `config.step.user.description`                                                                                          | Choose the calendar to watch and the notify entities that receive its reminders. The reminders, texts and delays take sensible defaults; change them afterwards from the options of the notifier.                                   | Choisissez l'agenda à surveiller et les entités de notification qui reçoivent ses rappels. Les rappels, les textes et les délais ont des valeurs par défaut ; modifiez-les ensuite dans les options du notificateur.                                                         |
+| `config.step.user.data_description.recipients`                                                                          | Notify entities that receive the reminders: the same list as the targets of the notify.send_message action in an automation. Pick one, then add the next.                                                                           | Entités de notification qui reçoivent les rappels : la même liste que les cibles de l'action notify.send_message dans une automatisation. Choisissez-en une, puis ajoutez la suivante.                                                                                       |
+| `config.step.user.data_description.fallback_recipients` and `options.step.general.data_description.fallback_recipients` | Optional. Notify entities told at once when a recipient could not be notified of the start of an event, picked like the recipients. An entity cannot be both a recipient and a fallback.                                            | Facultatif. Entités de notification prévenues immédiatement quand un destinataire n'a pas pu être notifié du début d'un événement, choisies comme les destinataires. Une entité ne peut pas être à la fois destinataire et de secours.                                       |
+| `options.step.general.data_description.recipients`                                                                      | Notify entities that receive the reminders: the same list as the targets of the notify.send_message action in an automation. Pick one, then add the next. An entity already saved stays selected even when it is missing right now. | Entités de notification qui reçoivent les rappels : la même liste que les cibles de l'action notify.send_message dans une automatisation. Choisissez-en une, puis ajoutez la suivante. Une entité déjà enregistrée reste sélectionnée même si elle est absente en ce moment. |
+| `options.step.texts.description` (end)                                                                                  | ... The missed text may also use {missed_by}, the name of the notify entity that could not be notified.                                                                                                                             | ... Le texte de l'avis manqué peut aussi utiliser {missed_by}, le nom de l'entité de notification qui n'a pas pu être notifiée.                                                                                                                                              |
+| `options.step.test_result.description`                                                                                  | "Result per service" → "Result per notify entity"; "ok means the service accepted the message" → "ok means the entity accepted the message"                                                                                         | « Résultat par service » → « Résultat par entité de notification » ; « ok signifie que le service a accepté » → « ok signifie que l'entité a accepté »                                                                                                                       |
+| `services.resend.fields.recipient.description`                                                                          | The notify entity, for example notify.mobile_app_pixel. Every recipient when left empty.                                                                                                                                            | L'entité de notification, par exemple notify.mobile_app_pixel. Tous les destinataires si ce champ est vide.                                                                                                                                                                  |
+| `fallback_overlap`, `no_recipients`, `default_missed`                                                                   | unchanged                                                                                                                                                                                                                           | unchanged                                                                                                                                                                                                                                                                    |
+
+Wording rule: "entité de notification" / "notify entity" everywhere a recipient is described; "service notify" no
+longer appears in user-facing text. The developer greps the three files for `service` and checks each hit.
+
+**README** (`README.md`): "Recipients" and "Fallback recipients" describe notify entities picked from the entity
+list, the same as the targets of `notify.send_message` in an automation (remove "by their name without `notify.`",
+"`notify.send_message` is not offered"); the options paragraph on names saved while missing reads "entities"; the
+`{missed_by}` line says "the names of the notify entities"; `resend` field `recipient` is the entity id; the
+`test_notification` response maps each entity id; the "Notify services that fail silently" limitation is rewritten:
+the mobile app entity reports cloud push failures (fact), local push and other integrations may still not; a missing
+or unavailable entity is reported as a failure. No line for owners of an entry made before this version (N-a, decided:
+nothing released, the owner re-creates his notifier). A "Titles" limitation says that an entity without the title
+feature receives the message without its title (N-b, decided).
+
+**Restart.** Nothing new persisted. Entity ids are stored as the recipient names were; friendly names are read from
+the state machine at each render, so they are right after a restart once the notify entities are loaded. While
+Home Assistant is starting, a notify entity not yet added has no state: the first sends of the pass fail with "not
+found" and are retried the next minute (the loop starts once Home Assistant has started, section 6, so this is rare)
+[DEDUCED].
+
+**Tests** (single `integration` scope, 95 % branch coverage).
+
+- `tests/ha_helpers.py`: `FakeNotify` registers real notify **entities** instead of legacy services, so that the
+  real `notify.send_message` path (including the silent skip) is exercised: a `NotifyEntity` subclass per name with
+  `supported_features = NotifyEntityFeature.TITLE` by default, a per-entity error (`failing`) raised as
+  `HomeAssistantError`, a switch for `available`, and the record `SentMessage(entity_id, title, message)` (`title`
+  is `None` when dropped). Mechanism: a test integration forwarding to a `notify` platform with
+  `mock_integration` / `mock_platform` / `MockConfigEntry`, as Home Assistant's own notify tests do [DEDUCED, the
+  test writer checks the helpers of the pinned `pytest-homeassistant-custom-component`]. `NOTIFY_NAMES` and
+  `BASE_OPTIONS["recipients"]` become entity ids (`notify.alice`, ...); friendly names set (`Alice`, ...).
+- `test_sender.py` (rewrite): sent through `notify.send_message` with the target and the title; empty title not
+  sent; title dropped by an entity without `TITLE` (documents N-b); bare name, other domain, no state → "Notify entity
+  ... not found" and nothing called; `unavailable` → "is unavailable" and nothing called; `unknown` state sends;
+  entity raising → `HomeAssistantError: ...`; timeout; error truncated to 255; `async_send_each` keyed by entity id,
+  deduplicated, in order; `recipient_name`: friendly name, no state → id, empty friendly name → id. Removed: the
+  tests of `available_notify_services` and of the `ServiceNotFound` message.
+- `test_config_flow.py`: step `user` aborts `no_notify_entities` with no notify entity (an unavailable one is
+  enough to show the form); stores entity ids; a value of another domain is refused by the selector (`InvalidData`);
+  `general` accepts unchanged a stored entity id that has no state; a stored bare name is pre-filled and refused on
+  an unchanged submit (`InvalidData`, documents N-a); test page: results keyed by entity id, `{missed_by}` rendered
+  with friendly names. Removed: the tests of the offered-names union and of `send_message` not being offered.
+- `test_models.py`: `service_names` → `recipient_ids` (same cases).
+- `test_sample.py`: `names` argument (friendly name used in `{missed_by}`, id when absent from `names`);
+  `SampleMessage.recipient`.
+- `test_coordinator.py`: a missed notice renders friendly names; a renamed entity shows its new name at the next
+  pass; a missing / unavailable entity records a failure, is retried, and the start step yields a missed notice;
+  the other recipients still receive (per-recipient tracking).
+- `test_services.py`: `test_notification` response keyed by entity id; `resend` with `recipient` refused when not an
+  entity id.
+- `test_translations.py`: `no_notify_entities` present in the three files, `no_notify_services` absent.
+- `test_diagnostics.py`: last error "Notify entity notify.alice not found" redacted.
+- Fixture data only (entity ids through `ha_helpers`): `test_init.py`, `test_sensor.py`, `test_binary_sensor.py`,
+  `test_validation.py` (`fallback_overlap` with entity ids). Unchanged: `test_catchup.py`, `test_planner.py`,
+  `test_templates.py`, `test_titles.py`, `test_store.py` (recipients are opaque strings there).
+
+**Build** (one commit each, test file after its item; continues 22):
+
+48. `const.py` + `sender.py` — `NOTIFY_SERVICE_SEND_MESSAGE`; `EXCLUDED_NOTIFY_SERVICES` and
+    `available_notify_services` removed; `async_send` on entities with the pre-check; `recipient_name`
+    (→ `ha_helpers.py` and `test_sender.py`).
+49. `models.py` + `validation.py` — `service_names` → `recipient_ids` (→ `test_models.py`, `test_validation.py`).
+50. `sample.py` + `coordinator.py` — `SampleMessage.recipient`, `names` argument; `_render_delivery` resolves
+    `missed_by` names (→ `test_sample.py`, `test_coordinator.py`).
+51. `config_flow.py` + `strings.json` / `en.json` / `fr.json` — `_RECIPIENT_SELECTOR`, abort `no_notify_entities`,
+    `_general_form` without the union, test page names; the keys above (→ `test_config_flow.py`,
+    `test_translations.py`).
+52. `services.py` + `services.yaml` + `diagnostics.py` (comment) — `recipient` as entity id (→ `test_services.py`,
+    `test_diagnostics.py`).
+53. `README.md` — the wording above. No test file.
+
+**Left out, and why.**
+
+- Legacy notify services, even as an option: the owner wants only the new system; keeping both would double the
+  sender, the selector and the tests.
+- A migration of stored bare names to entity ids (e.g. `mobile_app_pixel` → the mobile app entity of the same
+  device): O6, nothing released; and there is no reliable mapping for other platforms.
+- Friendly names in the entities, bus events and test results: the entity id is stable and unique, what automations
+  match on; the friendly name is only for the message text (`{missed_by}`).
+- Prepending the title for entities without the title feature: refused by the owner (N-b).
+- `notify.send_message` with several targets in one call: one call per recipient keeps per-recipient results and
+  retries (a multi-target call fails or succeeds as a whole and skips missing ones silently).
+
 ## 14. Setup, unload, removal, restart (`__init__.py`)
 
 ```python
@@ -3361,6 +3669,9 @@ and capped at 20 to bound state size. Event titles are values from the source an
 
 ## 16. Actions (`services.py`, `services.yaml`)
 
+Revision 18 (13.7): the `recipient` field of `resend` is a notify entity id (`cv.entity_id`, entity selector on the
+`notify` domain); `test_notification` answers `{"results": {"notify.<id>": "ok" | "<error>"}}`.
+
 Registered in `async_setup` with `hass.services.async_register` [VERIFIED rule: `qs/action`]. Each takes
 `config_entry_id` (`ConfigEntrySelector(integration=DOMAIN)` in `services.yaml`). Lookup per the rule: entry not
 found → `ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_found")`; not loaded →
@@ -3385,6 +3696,9 @@ reminder" page of the options (13.5), which tests one configured reminder instea
 
 ## 17. Diagnostics (`diagnostics.py`)
 
+Revision 18 (13.7): no code change; the redacted lists now hold entity ids, and the redaction of `last_error.message`
+(`replace(error.recipient, REDACTED)`) covers the sender's own messages, which name the entity id.
+
 `async_get_config_entry_diagnostics(hass, entry)` → `{"entry": {"data": ..., "options": async_redact_data(options,
 {"recipients", "fallback_recipients"})}, "state": {"pending_count", "missed_count", "ledger_count", "last_scan_at",
 "last_pass_at", "last_read_ok", "last_error": {without recipient and event_name}}}` [DEDUCED: `async_redact_data` from
@@ -3396,6 +3710,8 @@ Revision 17 (13.6): `TO_REDACT` also holds `hidden_words`, `hidden_pattern` and 
 from event titles (for example "Bastien - anniversaire"), which the diagnostics already leave out as personal data.
 
 ## 18. Translations
+
+Revision 18: the changed keys are listed in 13.7 ("Translations").
 
 `strings.json` (English source) mirrored in `translations/en.json` and `translations/fr.json`:
 
@@ -3891,6 +4207,8 @@ be read now (5.3, 14): a retry may succeed, and starting empty would re-send wha
 
 ## 21. Test plan (single `integration` scope, 95 % branch coverage)
 
+Revision 18: the changes to this plan are in 13.7 ("Tests").
+
 All tests live in `tests/` and count toward the one `integration` gate (`scripts/test`, `--cov-branch`,
 `coverage_fail_under = 95`). Pure modules are tested **without** the `hass` fixture (plain functions, fixed `now`,
 `ZoneInfo("Europe/Paris")`), so they are fast and cover most branches. Fixtures in `tests/fixtures/`:
@@ -4284,6 +4602,8 @@ them into fixtures.
 
 ## 22. Ordered implementation list (one commit each)
 
+Revision 18: items 48 to 53 are in 13.7 ("Build").
+
 Status (revision 5): every item below is implemented, with its test file. The list is kept as the record of the
 build order.
 
@@ -4495,7 +4815,7 @@ also in `CLAUDE.md`).
 | Q14 | `resend` semantics                                   | Replays only a step that is still due.                                                                                                                                                                                                                    | 16                 |
 | Q15 | `clear_queue`, `test_notification` scope             | `clear_queue` also clears missed notices; `test_notification` also reaches fallback recipients.                                                                                                                                                           | 16                 |
 | Q16 | recipient and fallback at once                       | Refused (`fallback_overlap`).                                                                                                                                                                                                                             | 9                  |
-| Q17 | notify failures HA does not report                   | No entity-based `notify.send_message` for now; the fallback recipients are the answer.                                                                                                                                                                    | 0.1.3, 1           |
+| Q17 | notify failures HA does not report                   | **Revised in revision 18 (N1, 23.12):** every send uses `notify.send_message` on notify entities. Originally: no entity-based `notify.send_message` for now; the fallback recipients are the answer.                                                      | 0.1.3, 1           |
 | F3  | vanished event comes back                            | Re-queued if the step is still due (`CANCELLED` does not block); `clear_queue` keeps its effect (`DISMISSED` blocks).                                                                                                                                     | 3, 10.1, 16        |
 | F7  | `missed_enabled` switched off                        | Queued, unsent missed notices are dropped (at the reload, `apply_config`).                                                                                                                                                                                | 5.3, 13            |
 | F8  | notice for an event already ended                    | Still created (plan rule kept); `{status}` lets the text say so.                                                                                                                                                                                          | 10.4, 8            |
@@ -4832,3 +5152,33 @@ Open questions (the spec takes the option marked "proposed"; each is cheap to ch
 - **R-e — Rendering, to check on your Home Assistant.** The word list (one input per word, add and trash buttons, the
   add label "Add Words to hide" or similar) [VERIFIED on the frontend `dev` branch, DEDUCED for your version], and
   the replacement list (rows showing the text and its replacement, an empty replacement accepted by the item form).
+
+### 23.12 Recipients are notify entities (revision 18)
+
+Owner question (relayed): "Pourquoi la liste est différente lorsque j'utilise une target dans les notifications d'une
+automatisation ?" Answer given: the integration listed the legacy `notify.<service>` actions, an automation's
+`notify.send_message` targets notify entities. Owner decision, verbatim: "Je veux uniquement le système le plus
+récent." To be recorded in `CLAUDE.md` by the main session.
+
+| #   | question            | decision (owner)                                                                                                                                                                                                                                                                                                              | sections                                |
+| --- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| N1  | which notify system | Only notify entities: recipients and fallback recipients are notify entity ids picked with an entity selector (domain `notify`, multiple); every send is `notify.send_message` with the entity as target, after a check that it exists and is not unavailable. Legacy services are neither offered nor used; their code goes. | 8, 11.2, 13.4, 13.7, 16, 17, 18, 21, 22 |
+
+Superseded by N1: Q17 ("no entity-based `notify.send_message` for now"), the offering part of P1 / 13.4 (pick list
+of services, `EXCLUDED_NOTIFY_SERVICES`, `available_notify_services`, `no_notify_services`) and P-b, P-d (23.9).
+
+Open points. N-a, N-b, N-d and N-e were answered by the owner (relayed by the main session); the code follows them.
+N-c stays open.
+
+- **N-a — Your current notifier still holds bare service names.** **Decided (owner):** no migration and no
+  compatibility code at all; the owner deletes and re-creates his notifier. No README line for older entries either
+  (nothing released, rule O6).
+- **N-b — Title on entities without the title feature.** **Decided (owner):** accept Home Assistant's silent drop of
+  the title; the title is not prepended to the message. The README says so under the known limitations.
+- **N-c — Rendering of the picker, to check on your Home Assistant.** Still open. Expected: the same notify entities
+  as the automation targets, shown by their friendly name, with a field to add the next one [DEDUCED]. The widget is
+  the entity picker of forms, not the target chips of an action. Tell us if the list differs from your automation's.
+- **N-d — Name in `{missed_by}`.** **Decided (owner):** the entity's friendly name, its entity id when it has none or
+  no longer exists. The entities, bus events, test results and the `test_notification` response keep the entity id.
+- **N-e — "unknown" versus "unavailable".** **Decided (owner):** only a missing entity or the `unavailable` state is
+  a failure before sending; `unknown` is sent through.
