@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Add a notifier",
-        "description": "Choose the calendar to watch and the notify services that receive its reminders. The reminders, texts and delays take sensible defaults; change them afterwards from the options of the notifier.",
+        "description": "Choose the calendar to watch and the notify entities that receive its reminders. The reminders, texts and delays take sensible defaults; change them afterwards from the options of the notifier.",
         "data": {
           "calendar_entity": "Calendar",
           "recipients": "Recipients",
@@ -11,8 +11,8 @@
         },
         "data_description": {
           "calendar_entity": "The calendar entity whose events are notified. One notifier per calendar.",
-          "recipients": "Notify services that receive the reminders. Choose one in the list, then use the add button for the next one. Only the notify services that exist are listed.",
-          "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event, chosen in the list like the recipients. A service cannot be both a recipient and a fallback."
+          "recipients": "Notify entities that receive the reminders: the same list as the targets of the notify.send_message action in an automation. Pick one, then add the next.",
+          "fallback_recipients": "Optional. Notify entities told at once when a recipient could not be notified of the start of an event, picked like the recipients. An entity cannot be both a recipient and a fallback."
         }
       }
     },
@@ -22,7 +22,7 @@
     },
     "abort": {
       "already_configured": "This calendar already has a notifier.",
-      "no_notify_services": "No notify service is available. Set up an integration that provides one (for example the mobile app), then add the notifier again."
+      "no_notify_entities": "No notify entity exists. Set up an integration that provides one (for example the mobile app), then add the notifier again."
     }
   },
   "options": {
@@ -53,8 +53,8 @@
           "group": "Group the messages"
         },
         "data_description": {
-          "recipients": "Notify services that receive the reminders. Choose one in the list, then use the add button for the next one. The list shows the notify services that exist and the ones already saved, even when their service is not registered right now.",
-          "fallback_recipients": "Optional. Notify services told at once when a recipient could not be notified of the start of an event, chosen in the list like the recipients. A service cannot be both a recipient and a fallback.",
+          "recipients": "Notify entities that receive the reminders: the same list as the targets of the notify.send_message action in an automation. Pick one, then add the next. An entity already saved stays selected even when it is missing right now.",
+          "fallback_recipients": "Optional. Notify entities told at once when a recipient could not be notified of the start of an event, picked like the recipients. An entity cannot be both a recipient and a fallback.",
           "expiry_minutes": "How long a reminder is retried every minute after it was due. Write a duration with a unit, from 6min to 7d, for example 15min, 2h or 1d. A bare number is refused.",
           "missed_enabled": "Send a notice when the start of an event could not be notified. Each kind of event that is notified then needs its \"Reminder at the start\" (timed events) or \"Reminder on the day\" (all-day events): tick it on its reminders page before turning this on. Turning it off drops the notices that are queued and not yet sent.",
           "missed_expiry_minutes": "How long a missed notice is retried, written like the expiry, for example 12h or 1d (one day).",
@@ -123,7 +123,7 @@
       },
       "texts": {
         "title": "Texts",
-        "description": "The title and the global texts. Markers: {markers}. The missed text may also use {missed_by}, the name of the service that could not be notified.",
+        "description": "The title and the global texts. Markers: {markers}. The missed text may also use {missed_by}, the name of the notify entity that could not be notified.",
         "data": {
           "title_text": "Title",
           "ongoing_text": "Text of an event that already started",
@@ -149,7 +149,7 @@
       },
       "test_result": {
         "title": "Test result",
-        "description": "Test of \"{reminder}\" sent with a fictitious event. Result per service:\n\n{results}\n\nok means that the service accepted the message, not that it reached the device.",
+        "description": "Test of \"{reminder}\" sent with a fictitious event. Result per notify entity:\n\n{results}\n\nok means that the entity accepted the message, not that it reached the device.",
         "menu_options": {
           "test": "Test another reminder",
           "init": "Back to the menu"
@@ -265,7 +265,7 @@
         },
         "recipient": {
           "name": "Recipient",
-          "description": "The notify service, without the notify. prefix. Every recipient when left empty."
+          "description": "The notify entity, for example notify.mobile_app_pixel. Every recipient when left empty."
         }
       }
     },
