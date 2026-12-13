@@ -29,8 +29,8 @@ async def calendar(hass: HomeAssistant) -> Generator[FakeCalendar]:
 
 
 @pytest.fixture
-def notify(hass: HomeAssistant) -> FakeNotify:
-    """Register the fake notify services ``alice``, ``bob``, ``carol`` and ``backup``."""
+async def notify(hass: HomeAssistant) -> FakeNotify:
+    """Add the fake notify entities ``notify.alice``, ``notify.bob``, ``notify.carol`` and ``notify.backup``."""
     fake = FakeNotify()
-    fake.register(hass, NOTIFY_NAMES)
+    await fake.register(hass, NOTIFY_NAMES)
     return fake
