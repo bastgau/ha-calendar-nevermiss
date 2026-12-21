@@ -1,6 +1,7 @@
 {
   "domain": "calendar_nevermiss",
   "name": "Calendar NeverMiss",
+  "categories": ["productivity_information.calendars_todos"],
   "codeowners": ["@bastgau"],
   "config_flow": true,
   "dependencies": ["calendar", "notify"],
