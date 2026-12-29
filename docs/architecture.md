@@ -3709,6 +3709,9 @@ Revision 18 (13.7): no code change; the redacted lists now hold entity ids, and 
 Revision 17 (13.6): `TO_REDACT` also holds `hidden_words`, `hidden_pattern` and `replacements`. They are written
 from event titles (for example "Bastien - anniversaire"), which the diagnostics already leave out as personal data.
 
+`TO_REDACT` also holds `calendar_entity`, and the entry data goes through `async_redact_data` like the options: a
+calendar entity id often carries a person's name.
+
 ## 18. Translations
 
 Revision 18: the changed keys are listed in 13.7 ("Translations").
