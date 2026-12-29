@@ -1,7 +1,7 @@
 """Diagnostics of the Calendar NeverMiss integration.
 
-The report holds the configuration and the counters of the queue. The recipients and the hide and replace options (written
-from event titles) are redacted, and neither the titles of the events nor the recipient of the last error appear: they are
+The report holds the configuration and the counters of the queue. The calendar entity, the recipients and the hide and
+replace options (written from event titles) are redacted, and neither the titles of the events nor the recipient of the last error appear: they are
 personal data.
 """
 
@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.diagnostics import REDACTED, async_redact_data  # pyright: ignore[reportUnknownVariableType]
 
 from .const import (
+    CONF_CALENDAR_ENTITY,
     CONF_FALLBACK_RECIPIENTS,
     CONF_HIDDEN_PATTERN,
     CONF_HIDDEN_WORDS,
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from .coordinator import NeverMissConfigEntry
 
 TO_REDACT = {
+    CONF_CALENDAR_ENTITY,
     CONF_RECIPIENTS,
     CONF_FALLBACK_RECIPIENTS,
     CONF_HIDDEN_WORDS,
@@ -44,7 +46,7 @@ async def async_get_config_entry_diagnostics(
         entry (NeverMissConfigEntry): The config entry of the notifier.
 
     Returns:
-        dict[str, Any]: The entry data and options (recipients redacted) and the state of the queue.
+        dict[str, Any]: The entry data and options (personal data redacted) and the state of the queue.
 
     """
     coordinator = entry.runtime_data
@@ -53,7 +55,7 @@ async def async_get_config_entry_diagnostics(
     error = state.last_error
     return {
         "entry": {
-            "data": dict(entry.data),
+            "data": async_redact_data(dict(entry.data), TO_REDACT),
             "options": async_redact_data(dict(entry.options), TO_REDACT),
         },
         "state": {
