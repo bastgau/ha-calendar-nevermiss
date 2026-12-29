@@ -23,7 +23,7 @@ OPTIONS: dict[str, Any] = {"recipients": ["notify.alice", "notify.bob"], "fallba
 async def test_report_holds_counters_and_configuration_without_personal_data(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """Counters, dates and last error are there; recipients, hide/replace options, titles and recipients' ids are not."""
+    """Counters, dates and last error are there; calendar, recipients, hide/replace options and titles are not."""
     notify.failing["notify.alice"] = "notify.alice is unreachable"
     options = {
         **OPTIONS,
@@ -35,7 +35,7 @@ async def test_report_holds_counters_and_configuration_without_personal_data(
 
     report = await async_get_config_entry_diagnostics(hass, entry)
 
-    assert report["entry"]["data"] == {"calendar_entity": CALENDAR}
+    assert report["entry"]["data"] == {"calendar_entity": REDACTED}
     for key in ("recipients", "fallback_recipients", "hidden_words", "hidden_pattern", "replacements"):
         assert report["entry"]["options"][key] == REDACTED
     assert report["entry"]["options"]["title_text"] == "{calendar_name}"
@@ -54,7 +54,7 @@ async def test_report_holds_counters_and_configuration_without_personal_data(
         },
     }
     dump = json.dumps(report)
-    for private in ("notify.alice", "notify.bob", "notify.backup", "Meeting", "secret"):
+    for private in ("notify.alice", "notify.bob", "notify.backup", "Meeting", "secret", CALENDAR):
         assert private not in dump
     assert entry.options["recipients"] == ["notify.alice", "notify.bob"]
 
