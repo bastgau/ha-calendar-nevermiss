@@ -23,7 +23,7 @@ OPTIONS: dict[str, Any] = {"recipients": ["notify.alice", "notify.bob"], "fallba
 async def test_report_holds_counters_and_configuration_without_personal_data(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, calendar: FakeCalendar, notify: FakeNotify
 ) -> None:
-    """Counters, dates and last error are there; calendar, recipients, hide/replace options, titles and recipients' ids are not."""
+    """Counters, dates and last error are there; calendar, recipients, hide/replace options and titles are not."""
     notify.failing["notify.alice"] = "notify.alice is unreachable"
     options = {
         **OPTIONS,
